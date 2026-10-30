@@ -30,7 +30,8 @@ Library → Search release → Download → Import → Available
 ## Quick start
 
 ```bash
-docker compose up -d --build
+mkdir -p data books downloads   # once, so they are owned by your user
+docker compose up -d --build    # builds locally; `docker compose pull` uses the published image
 ```
 
 Open <http://localhost:8787>. On first launch Shelfarr creates:
@@ -41,19 +42,53 @@ Open <http://localhost:8787>. On first launch Shelfarr creates:
 | `./books`     | Library root (`{Author}/{Title} ({Year})`) |
 | `./downloads` | Scratch space for in-flight downloads      |
 
-Create the folders once before starting (`mkdir -p data books downloads`) so they are owned
-by your user. If your uid/gid is not 1000, set `PUID`/`PGID` to the output of `id -u` / `id -g`.
+`PUID`/`PGID` default to Unraid's `nobody:users` (`99:100`). On a normal desktop export your own
+ids first, or the container will not be able to write into `./books`:
+
+```bash
+export PUID=$(id -u) PGID=$(id -g)
+docker compose up -d --build
+```
+
+Without Compose, the same container by hand:
+
+```bash
+docker build -t shelfarr .
+docker run -d --name shelfarr --restart unless-stopped -p 8787:8787 \
+  -e PUID=$(id -u) -e PGID=$(id -g) \
+  -v "$PWD/data:/data" -v "$PWD/books:/books" -v "$PWD/downloads:/downloads" \
+  shelfarr
+```
+
+## Pulling the published image (private)
+
+Every push to `main`, or a manual run of the **Docker image** workflow, builds and pushes
+`ghcr.io/daprkid/the-library:latest` and `ghcr.io/daprkid/the-library:sha-<commit>` for
+`linux/amd64` and `linux/arm64`. The package inherits this repository's visibility, so it is
+**private**: an anonymous `docker pull` is refused, and the image is only usable by accounts
+you grant access to. Publishing uses the workflow's own `GITHUB_TOKEN`, so no personal token
+is needed for that side.
+
+```bash
+# once, on the machine that runs the container; classic PAT with read:packages
+echo "<token>" | docker login ghcr.io -u DaPrKid --password-stdin
+
+docker pull ghcr.io/daprkid/the-library:latest
+```
+
+The login is stored for the Docker daemon, so Unraid's Docker page and its update checks use
+it too once the credential exists.
 
 ### Unraid
 
-The image is published to GitHub Container Registry as `ghcr.io/daprkid/the-library:latest`
-(built by `.github/workflows/docker.yml` on every push to `main`).
+There is a Docker template at [`unraid/shelfarr.xml`](unraid/shelfarr.xml), but the repository
+is private, so its raw URL needs a token. Install the template on the server instead:
 
-**Using the template:** download [`unraid/shelfarr.xml`](unraid/shelfarr.xml), then in the Unraid
-web UI go to **Docker → Add Container** and paste the template URL:
-
-```
-https://raw.githubusercontent.com/DaPrKid/The-Library/main/unraid/shelfarr.xml
+```bash
+mkdir -p /boot/config/plugins/dockerMan/templates-user
+curl -fsSL -H "Authorization: Bearer <token>" \
+  https://raw.githubusercontent.com/DaPrKid/The-Library/main/unraid/shelfarr.xml \
+  -o /boot/config/plugins/dockerMan/templates-user/shelfarr.xml
 ```
 
 Only three paths need review before you hit Apply:
@@ -71,9 +106,16 @@ The container starts as root only to fix ownership of `/data` (recursively) and 
 of `/books` and `/downloads`, then runs the app as `PUID:PGID`. It does not recursively chown
 your existing library, so files created by another owner stay untouched.
 
-**Without the template:** create the container with the same port (`8787`), the three paths
-above and the `PUID`/`PGID`/`TZ` variables, using image
-`ghcr.io/daprkid/the-library:latest`.
+**Without the template**, one container straight from the published image:
+
+```bash
+docker run -d --name shelfarr --restart unless-stopped -p 8787:8787 \
+  -e PUID=99 -e PGID=100 -e TZ=Europe/London \
+  -v /mnt/user/appdata/shelfarr:/data \
+  -v /mnt/user/books:/books \
+  -v /mnt/user/downloads:/downloads \
+  ghcr.io/daprkid/the-library:latest
+```
 
 ### Without Docker
 
@@ -98,7 +140,7 @@ npm run web            # UI on :5173, proxies /api to :8787
 | Variable            | Default        | Description                                  |
 | ------------------- | -------------- | -------------------------------------------- |
 | `PORT`              | `8787`         | HTTP port                                     |
-| `PUID` / `PGID`     | `1000`         | Owner of `/data`, `/books` and `/downloads` (Unraid: `99`/`100`) |
+| `PUID` / `PGID`     | `99` / `100`   | Owner of `/data`, `/books` and `/downloads` (Unraid `nobody:users`) |
 | `UMASK`             | `022`          | Permission mask for newly created files       |
 | `TZ`                | `UTC`          | Container timezone                            |
 | `DATA_DIR`          | `./data`       | Database location                             |

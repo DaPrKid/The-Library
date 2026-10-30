@@ -1,17 +1,21 @@
 services:
   shelfarr:
-    build: .
+    build:
+      context: .
     image: ghcr.io/daprkid/the-library:latest
     container_name: shelfarr
-    restart: unless-stopped
     ports:
       - "8787:8787"
     environment:
-      PUID: ${PUID:-1000}
-      PGID: ${PGID:-1000}
-      UMASK: "022"
+      PORT: "8787"
+      DATA_DIR: /data
+      LIBRARY_PATH: /books
+      DOWNLOADS_PATH: /downloads
+      # Unraid defaults: nobody (99) / users (100). Override with PUID/PGID.
+      PUID: ${PUID:-99}
+      PGID: ${PGID:-100}
+      UMASK: ${UMASK:-022}
       TZ: ${TZ:-UTC}
-      PORT: 8787
     volumes:
       - ./data:/data           # database and settings
       - ./books:/books         # library root
@@ -21,3 +25,4 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+    restart: unless-stopped
