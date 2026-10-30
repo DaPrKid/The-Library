@@ -2,7 +2,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { all, get, run, now, bool, getSettings, setSettings, logEvent, paths } from './db.js';
-import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkInfo, searchBooks, sortName } from './metadata.js';
+import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkInfo, searchBooks, sortName, findAuthorKey, findWorkKey } from './metadata.js';
 import { searchAll, testIndexer, isFormatAllowed, cleanQuery } from './indexers.js';
 import { testClient, clientTypes } from './clients.js';
 import { grabRelease } from './grab.js';
@@ -33,22 +33,38 @@ function bookRow(book) {
   return { ...book, monitored: !!book.monitored, file: file || null, hasFile: !!file };
 }
 
-/** Insert any bibliography entries the author is missing; returns how many were new. */
-async function importAuthorWorks(authorId, authorKey, monitored) {
-  let works = [];
-  try {
-    works = await getAuthorWorks(authorKey);
-  } catch {
-    return 0;
+/**
+ * Find the author's working Open Library key. Older single-book adds stored a
+ * `local-…` id that never resolves, so fall back to looking the name up.
+ */
+async function resolveAuthorKey(author) {
+  const stored = String(author.foreign_id || '').replace(/^\/authors\//, '');
+  const candidates = [];
+  if (stored && !/^local-/.test(stored)) candidates.push(stored);
+  const byName = await findAuthorKey(author.name).catch(() => '');
+  if (byName && !candidates.includes(byName)) candidates.push(byName);
+  for (const key of candidates) {
+    try {
+      const works = await getAuthorWorks(key);
+      if (works.length) return { key, works };
+    } catch { /* try the next candidate */ }
   }
+  return { key: null, works: [] };
+}
+
+/** Insert any bibliography entries the author is missing; repairs a stale author id. */
+async function importAuthorWorks(author, monitored) {
+  const { key, works } = await resolveAuthorKey(author);
+  if (!key) return { added: 0, found: 0, key: null };
+  if (key !== author.foreign_id) run('UPDATE authors SET foreign_id = ? WHERE id = ?', key, author.id);
   const insert = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
   let added = 0;
   for (const work of works) {
-    const info = run(insert, authorId, work.foreignId, work.title, work.sortTitle, work.releaseDate,
+    const info = run(insert, author.id, work.foreignId, work.title, work.sortTitle, work.releaseDate,
       work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
     if (Number(info.changes) > 0) added += 1;
   }
-  return added;
+  return { added, found: works.length, key };
 }
 
 const bookWithFile = `
@@ -154,14 +170,18 @@ api.delete('/authors/:id', (req, res) => {
 api.post('/authors/:id/refresh', wrap(async (req, res) => {
   const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
   if (!author) return res.status(404).json({ error: 'Author not found' });
-  const details = await getAuthorInfo(author.foreign_id);
+  const imported = await importAuthorWorks(author, !!author.monitored);
+  if (!imported.key) {
+    return res.status(502).json({ error: `Could not find ${author.name} on Open Library — check the name` });
+  }
+  const details = await getAuthorInfo(imported.key);
   if (details) {
     run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
       details.description || '', details.imageUrl || '', author.id);
   }
-  const added = await importAuthorWorks(author.id, author.foreign_id, !!author.monitored);
+  const added = imported.added;
   logEvent('authorUpdated', author.name, `Refreshed bibliography: ${added} new book${added === 1 ? '' : 's'}`);
-  res.json({ ok: true, added, author: get(`${authorWithCounts} WHERE a.id = ?`, author.id) });
+  res.json({ ok: true, added, key: imported.key, author: get(`${authorWithCounts} WHERE a.id = ?`, author.id) });
 }));
 
 // ---------------- books ----------------
@@ -235,12 +255,13 @@ api.post('/books', wrap(async (req, res) => {
     if (work?.coverUrl && !coverUrl) run('UPDATE books SET cover_url = ? WHERE id = ?', work.coverUrl, bookId);
   }
   if (authorCreated) {
-    const details = await getAuthorInfo(author.foreign_id);
+    const imported = await importAuthorWorks(author, monitored);
+    booksAdded = imported.added;
+    const details = await getAuthorInfo(imported.key || author.foreign_id);
     if (details) {
       run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
         details.description || '', details.imageUrl || '', author.id);
     }
-    booksAdded = await importAuthorWorks(author.id, author.foreign_id, monitored);
   }
 
   // The book is committed before any search so a failed grab never loses the add.
@@ -270,9 +291,18 @@ api.get('/books/:id', (req, res) => {
 
 /** Fill in a book's description and cover from its Open Library work record. */
 api.post('/books/:id/refresh', wrap(async (req, res) => {
-  const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
+  const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
-  const info = await getWorkInfo(book.foreign_id);
+  let info = await getWorkInfo(book.foreign_id);
+  if (!info) {
+    const key = await findWorkKey(book.title, book.author_name).catch(() => '');
+    if (key) {
+      info = await getWorkInfo(key);
+      // Do not re-point this row at a work another row already holds.
+      const clash = get('SELECT id FROM books WHERE author_id = ? AND foreign_id = ? AND id <> ?', book.author_id, key, book.id);
+      if (info && !clash) run('UPDATE books SET foreign_id = ? WHERE id = ?', key, book.id);
+    }
+  }
   if (!info) return res.status(502).json({ error: 'Could not read this book from Open Library' });
   run('UPDATE books SET overview = ?, cover_url = ?, release_date = ? WHERE id = ?',
     info.overview || book.overview || '', book.cover_url || info.coverUrl || '',

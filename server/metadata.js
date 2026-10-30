@@ -54,7 +54,8 @@ export async function searchBooks(query) {
 }
 
 export async function getAuthorWorks(authorKey, limit = 60) {
-  const key = authorKey.replace(/^\/authors\//, '');
+  const key = String(authorKey || '').replace(/^\/authors\//, '');
+  if (!key || /^local-/.test(key)) throw new Error('No Open Library author id');
   const url = `${OPEN_LIBRARY}/authors/${key}/works.json?limit=${limit}`;
   const data = await fetchJson(url);
   const entries = data.entries || [];
@@ -70,6 +71,39 @@ export async function getAuthorWorks(authorKey, limit = 60) {
       coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
     };
   }).filter((w) => w.foreignId && w.title);
+}
+
+const normName = (s) => String(s || '').toLowerCase().replace(/[.,'’]/g, '').replace(/\s+/g, ' ').trim();
+
+/**
+ * Find an author's Open Library key from their name. Used to repair authors that
+ * were stored without a key (an old single-book add saved a `local-…` id).
+ */
+export async function findAuthorKey(name) {
+  const wanted = normName(name);
+  if (!wanted) return '';
+  const url = `${OPEN_LIBRARY}/search/authors.json?q=${encodeURIComponent(name)}&limit=10`;
+  const data = await fetchJson(url);
+  const docs = (data.docs || []).filter((d) => d.key && d.name);
+  const exact = docs.find((d) => normName(d.name) === wanted);
+  const pick = exact || docs[0];
+  return pick ? String(pick.key).replace(/^\/authors\//, '') : '';
+}
+
+/** Find a work key from a title (and author), for books stored without a usable key. */
+export async function findWorkKey(title, authorName = '') {
+  const q = authorName ? `${title} ${authorName}` : String(title || '');
+  if (!q.trim()) return '';
+  const url = `${OPEN_LIBRARY}/search.json?q=${encodeURIComponent(q)}&limit=5&fields=key,title,author_name`;
+  const data = await fetchJson(url);
+  const docs = (data.docs || []).filter((d) => d.key && d.title);
+  const wantedTitle = normName(title);
+  const wantedAuthor = normName(authorName);
+  const pick = docs.find((d) => normName(d.title) === wantedTitle
+    && (!wantedAuthor || normName((d.author_name || [])[0]) === wantedAuthor))
+    || docs.find((d) => normName(d.title) === wantedTitle)
+    || docs[0];
+  return pick ? String(pick.key).replace(/^\/works\//, '') : '';
 }
 
 /** Author record: biography and photo, for authors created by a single-book add. */
