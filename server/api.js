@@ -2,7 +2,8 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { all, get, run, now, bool, getSettings, setSettings, logEvent, paths } from './db.js';
-import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, searchBooks, sortName, findAuthorKey, findWorkKey } from './metadata.js';
+import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
+import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
 import { searchAll, testIndexer, isFormatAllowed, cleanQuery } from './indexers.js';
 import { testClient, clientTypes } from './clients.js';
 import { grabRelease } from './grab.js';
@@ -68,20 +69,45 @@ async function importAuthorWorks(author, monitored) {
 }
 
 /**
- * Series tags only exist on the work record (one request per book), so an author
- * refresh tops them up within a time budget rather than blocking for minutes on
- * a 300-book catalogue. `series_checked` keeps finished books from repeating.
+ * Fill in series and sparse metadata. Wikidata answers for a whole author in a
+ * single query, so it runs first and usually settles most of the catalogue;
+ * Open Library's per-work records then cover whatever Wikidata does not know,
+ * inside a time budget so a huge bibliography never turns one refresh into
+ * hundreds of requests.
  */
 async function enrichSeries(authorId, budgetMs = Number(process.env.SERIES_BUDGET_MS || 45000)) {
-  const pending = all(
-    "SELECT id, foreign_id FROM books WHERE author_id = ? AND series_checked = 0 AND foreign_id NOT LIKE 'local-%'",
+  const author = get('SELECT id, name FROM authors WHERE id = ?', authorId);
+  if (!author) return { checked: 0, series: 0, pending: 0, fromWikidata: 0 };
+  const started = Date.now();
+  let series = 0;
+  let fromWikidata = 0;
+
+  const catalogue = await wikidataCatalogue(author.name).catch(() => ({ entries: new Map() }));
+  if (catalogue.entries.size) {
+    for (const book of all('SELECT id, title, series, release_date FROM books WHERE author_id = ?', authorId)) {
+      const hit = catalogue.entries.get(normTitle(book.title));
+      if (!hit) continue;
+      if (hit.releaseDate && !book.release_date) {
+        run('UPDATE books SET release_date = ? WHERE id = ?', hit.releaseDate, book.id);
+      }
+      if (hit.series && !book.series) {
+        run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1 WHERE id = ?',
+          hit.series, hit.seriesIndex || '', hit.seriesRef || '', book.id);
+        series += 1;
+        fromWikidata += 1;
+      } else {
+        // Wikidata knows this book and gives it no series, so the per-book Open
+        // Library lookup would only repeat that answer.
+        run('UPDATE books SET series_checked = 1 WHERE id = ?', book.id);
+      }
+    }
+  }
+
+  const queue = all(
+    "SELECT id, title, foreign_id FROM books WHERE author_id = ? AND series_checked = 0 AND foreign_id NOT LIKE 'local-%'",
     authorId
   );
-  if (!pending.length) return { checked: 0, series: 0, pending: 0 };
-  const started = Date.now();
-  const queue = pending.slice();
   let checked = 0;
-  let series = 0;
   const worker = async () => {
     while (queue.length && Date.now() - started < budgetMs) {
       const book = queue.shift();
@@ -93,12 +119,33 @@ async function enrichSeries(authorId, budgetMs = Number(process.env.SERIES_BUDGE
       run("UPDATE books SET series_checked = 1, series = ?, series_index = ?, series_ref = ?, overview = COALESCE(NULLIF(overview, ''), ?), cover_url = COALESCE(NULLIF(cover_url, ''), ?) WHERE id = ?",
         details.series || '', details.seriesIndex || '', details.seriesRef || '',
         details.overview || '', details.coverUrl || '', book.id);
+      if (!details.overview) await googleBooksFill(book, author.name);
       checked += 1;
       if (details.series) series += 1;
     }
   };
-  await Promise.all(Array.from({ length: 5 }, worker));
-  return { checked, series, pending: queue.length };
+  if (queue.length) await Promise.all(Array.from({ length: 5 }, worker));
+  return { checked, series, pending: queue.length, fromWikidata };
+}
+
+/** Optional Google Books description/cover, only ever called when a key is set. */
+async function googleBooksFill(book, authorName) {
+  const extra = await googleBookInfo(book.title, authorName).catch(() => null);
+  if (!extra) return false;
+  run("UPDATE books SET overview = COALESCE(NULLIF(overview, ''), ?), cover_url = COALESCE(NULLIF(cover_url, ''), ?), release_date = COALESCE(release_date, ?) WHERE id = ?",
+    extra.overview || '', extra.coverUrl || '', normalizeDate(extra.releaseDate), book.id);
+  return true;
+}
+
+/** Wikipedia carries biographies Open Library lacks, so it fills author gaps. */
+async function fillAuthorFromWikipedia(authorId, name) {
+  const author = get('SELECT id, name, description, image_url FROM authors WHERE id = ?', authorId);
+  if (!author || (author.description && author.image_url)) return null;
+  const wiki = await wikipediaAuthor(name || author.name).catch(() => null);
+  if (!wiki) return null;
+  run("UPDATE authors SET description = COALESCE(NULLIF(description, ''), ?), image_url = COALESCE(NULLIF(image_url, ''), ?) WHERE id = ?",
+    wiki.overview || '', wiki.imageUrl || '', author.id);
+  return wiki;
 }
 
 const bookWithFile = `
@@ -171,6 +218,7 @@ api.post('/authors', wrap(async (req, res) => {
       work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
   }
   logEvent('authorAdded', name, `Added author with ${works.length} book${works.length === 1 ? '' : 's'}`, null);
+  await fillAuthorFromWikipedia(authorId, name);
   res.status(201).json({ id: authorId, booksAdded: works.length, warning });
 }));
 
@@ -180,7 +228,8 @@ api.put('/authors/:id', (req, res) => {
   const monitored = req.body.monitored === undefined ? !!author.monitored : !!req.body.monitored;
   run('UPDATE authors SET monitored = ? WHERE id = ?', bool(monitored), author.id);
   if (req.body.monitorBooks) run('UPDATE books SET monitored = ? WHERE author_id = ?', bool(monitored), author.id);
-  res.json({ ...get(`${authorWithCounts} WHERE a.id = ?`, author.id) });
+  const row = get(`${authorWithCounts} WHERE a.id = ?`, author.id);
+  res.json({ ...row, monitored: !!row.monitored });
 });
 
 api.delete('/authors/:id', (req, res) => {
@@ -213,6 +262,8 @@ api.post('/authors/:id/refresh', wrap(async (req, res) => {
     run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
       details.description || '', details.imageUrl || '', author.id);
   }
+  await fillAuthorFromWikipedia(author.id, author.name);
+
   const grouped = await enrichSeries(author.id);
   const added = imported.added;
   logEvent('authorUpdated', author.name, `Refreshed bibliography: ${added} new book${added === 1 ? '' : 's'}${grouped.series ? `, ${grouped.series} in series` : ''}`);
@@ -303,6 +354,7 @@ api.post('/books', wrap(async (req, res) => {
       run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
         details.description || '', details.imageUrl || '', author.id);
     }
+    await fillAuthorFromWikipedia(author.id, author.name);
   }
 
   // The book is committed before any search so a failed grab never loses the add.
@@ -352,6 +404,7 @@ api.post('/books/:id/refresh', wrap(async (req, res) => {
     run('UPDATE books SET series = ?, series_index = ?, series_ref = ? WHERE id = ?',
       info.series, info.seriesIndex, info.seriesRef, book.id);
   }
+  if (!info.overview) await googleBooksFill(book, book.author_name);
   res.json(bookRow(get(`${bookWithFile} WHERE b.id = ?`, book.id)));
 }));
 

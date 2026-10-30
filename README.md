@@ -13,8 +13,12 @@ Library → Search release → Download → Import → Available
 
 ## Features
 
-- **Author & book library** — search authors, import their bibliography from Open Library, or
-  add a single book; monitor authors or individual books, browse covers and release years.
+- **Author & book library** — search authors, import their full bibliography (every work, not
+  just the first page), or add a single book; monitor authors or individual books, browse covers
+  and release years, and see books grouped by series in volume order.
+- **Several metadata sources** — Open Library for bibliographies and covers, Wikidata for series
+  membership and publication dates, Wikipedia for author biographies. Google Books can add
+  descriptions and covers when you supply an API key.
 - **Indexers** — Project Gutenberg is built in (no API key), plus Newznab and Torznab for
   your own indexers. Releases are ranked by your preferred formats (EPUB → MOBI → AZW3 → PDF).
 - **Download clients** — built-in HTTP downloader (zero setup), qBittorrent and SABnzbd.
@@ -205,14 +209,20 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `QUEUE_TICK_MS`     | `3000`         | How often the queue worker polls clients      |
 | `AUTO_SEARCH_BATCH` | `5`            | Books searched per automatic-search run       |
 | `OPEN_LIBRARY_URL`  | `https://openlibrary.org` | Metadata endpoint                |
+| `GOOGLE_BOOKS_KEY`  | empty          | Optional Google Books API key; adds a description/cover source |
+| `SERIES_BUDGET_MS`  | `45000`        | Time per refresh spent filling series gaps from Open Library |
 
 Library root, download folder, naming template and preferred formats are also editable in
 **Settings → General** at runtime.
 
 ## How it works
 
-- **Metadata** comes from [Open Library](https://openlibrary.org) (authors, works, covers).
-  Adding an author imports their bibliography; each work becomes a monitored book.
+- **Metadata** comes from [Open Library](https://openlibrary.org) (bibliographies, works,
+  covers), [Wikidata](https://www.wikidata.org) (series membership, volume numbers, publication
+  dates — a single query per author) and [Wikipedia](https://en.wikipedia.org) (author
+  biographies when Open Library has none). Adding an author imports their whole bibliography;
+  each work becomes a monitored book. Set `GOOGLE_BOOKS_KEY` to add Google Books descriptions
+  and covers.
 - **Releases** come from enabled indexers. The built-in Project Gutenberg indexer uses the
   public [Gutendex](https://gutendex.com) API and serves real, legally distributable EPUBs.
   Newznab/Torznab indexers are queried over their standard `t=search` API.

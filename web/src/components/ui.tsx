@@ -8,19 +8,24 @@ export function useApi<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const [loading, setLoading] = useState(true);
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
+  const dataRef = useRef<T | null>(null);
 
   const reload = useCallback(() => {
     let cancelled = false;
-    setLoading(true);
+    // A reload keeps whatever is already on screen: blanking the page while
+    // refetching unmounts the list and throws the user back to the top.
+    if (dataRef.current === null) setLoading(true);
     loaderRef.current()
-      .then((result) => { if (!cancelled) { setData(result); setError(null); } })
+      .then((result) => { if (!cancelled) { dataRef.current = result; setData(result); setError(null); } })
       .catch((err) => { if (!cancelled) setError(err.message); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, deps);
 
+  const update = useCallback((next: T) => { dataRef.current = next; setData(next); }, []);
+
   useEffect(() => reload(), [reload]);
-  return { data, error, loading, reload, setData };
+  return { data, error, loading, reload, setData: update };
 }
 
 // ---------------- toasts ----------------
