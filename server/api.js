@@ -2,7 +2,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { all, get, run, now, bool, getSettings, setSettings, logEvent, paths } from './db.js';
-import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkInfo, searchBooks, sortName, findAuthorKey, findWorkKey } from './metadata.js';
+import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, searchBooks, sortName, findAuthorKey, findWorkKey } from './metadata.js';
 import { searchAll, testIndexer, isFormatAllowed, cleanQuery } from './indexers.js';
 import { testClient, clientTypes } from './clients.js';
 import { grabRelease } from './grab.js';
@@ -65,6 +65,40 @@ async function importAuthorWorks(author, monitored) {
     if (Number(info.changes) > 0) added += 1;
   }
   return { added, found: works.length, key };
+}
+
+/**
+ * Series tags only exist on the work record (one request per book), so an author
+ * refresh tops them up within a time budget rather than blocking for minutes on
+ * a 300-book catalogue. `series_checked` keeps finished books from repeating.
+ */
+async function enrichSeries(authorId, budgetMs = Number(process.env.SERIES_BUDGET_MS || 45000)) {
+  const pending = all(
+    "SELECT id, foreign_id FROM books WHERE author_id = ? AND series_checked = 0 AND foreign_id NOT LIKE 'local-%'",
+    authorId
+  );
+  if (!pending.length) return { checked: 0, series: 0, pending: 0 };
+  const started = Date.now();
+  const queue = pending.slice();
+  let checked = 0;
+  let series = 0;
+  const worker = async () => {
+    while (queue.length && Date.now() - started < budgetMs) {
+      const book = queue.shift();
+      const details = await getWorkDetails(book.foreign_id);
+      if (!details) {
+        run('UPDATE books SET series_checked = 1 WHERE id = ?', book.id);
+        continue;
+      }
+      run("UPDATE books SET series_checked = 1, series = ?, series_index = ?, series_ref = ?, overview = COALESCE(NULLIF(overview, ''), ?), cover_url = COALESCE(NULLIF(cover_url, ''), ?) WHERE id = ?",
+        details.series || '', details.seriesIndex || '', details.seriesRef || '',
+        details.overview || '', details.coverUrl || '', book.id);
+      checked += 1;
+      if (details.series) series += 1;
+    }
+  };
+  await Promise.all(Array.from({ length: 5 }, worker));
+  return { checked, series, pending: queue.length };
 }
 
 const bookWithFile = `
@@ -179,9 +213,14 @@ api.post('/authors/:id/refresh', wrap(async (req, res) => {
     run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
       details.description || '', details.imageUrl || '', author.id);
   }
+  const grouped = await enrichSeries(author.id);
   const added = imported.added;
-  logEvent('authorUpdated', author.name, `Refreshed bibliography: ${added} new book${added === 1 ? '' : 's'}`);
-  res.json({ ok: true, added, key: imported.key, author: get(`${authorWithCounts} WHERE a.id = ?`, author.id) });
+  logEvent('authorUpdated', author.name, `Refreshed bibliography: ${added} new book${added === 1 ? '' : 's'}${grouped.series ? `, ${grouped.series} in series` : ''}`);
+  res.json({
+    ok: true, added, key: imported.key,
+    seriesGrouped: grouped.series, seriesPending: grouped.pending,
+    author: get(`${authorWithCounts} WHERE a.id = ?`, author.id),
+  });
 }));
 
 // ---------------- books ----------------
@@ -249,10 +288,12 @@ api.post('/books', wrap(async (req, res) => {
   // author created on the way has no bibliography. Fill both from Open Library so
   // the book page is not empty and the author page is not stranded with one title.
   let booksAdded = 0;
-  if (!overview) {
-    const work = await getWorkInfo(foreignId);
-    if (work?.overview) run('UPDATE books SET overview = ? WHERE id = ?', work.overview, bookId);
-    if (work?.coverUrl && !coverUrl) run('UPDATE books SET cover_url = ? WHERE id = ?', work.coverUrl, bookId);
+  const work = await getWorkDetails(foreignId);
+  if (work) {
+    if (work.overview && !overview) run('UPDATE books SET overview = ? WHERE id = ?', work.overview, bookId);
+    if (work.coverUrl && !coverUrl) run('UPDATE books SET cover_url = ? WHERE id = ?', work.coverUrl, bookId);
+    run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1 WHERE id = ?',
+      work.series, work.seriesIndex, work.seriesRef, bookId);
   }
   if (authorCreated) {
     const imported = await importAuthorWorks(author, monitored);
@@ -293,20 +334,24 @@ api.get('/books/:id', (req, res) => {
 api.post('/books/:id/refresh', wrap(async (req, res) => {
   const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
-  let info = await getWorkInfo(book.foreign_id);
+  let info = await getWorkDetails(book.foreign_id);
   if (!info) {
     const key = await findWorkKey(book.title, book.author_name).catch(() => '');
     if (key) {
-      info = await getWorkInfo(key);
+      info = await getWorkDetails(key);
       // Do not re-point this row at a work another row already holds.
       const clash = get('SELECT id FROM books WHERE author_id = ? AND foreign_id = ? AND id <> ?', book.author_id, key, book.id);
       if (info && !clash) run('UPDATE books SET foreign_id = ? WHERE id = ?', key, book.id);
     }
   }
   if (!info) return res.status(502).json({ error: 'Could not read this book from Open Library' });
-  run('UPDATE books SET overview = ?, cover_url = ?, release_date = ? WHERE id = ?',
+  run('UPDATE books SET overview = ?, cover_url = ?, release_date = ?, series_checked = 1 WHERE id = ?',
     info.overview || book.overview || '', book.cover_url || info.coverUrl || '',
     book.release_date || info.releaseDate, book.id);
+  if (info.series) {
+    run('UPDATE books SET series = ?, series_index = ?, series_ref = ? WHERE id = ?',
+      info.series, info.seriesIndex, info.seriesRef, book.id);
+  }
   res.json(bookRow(get(`${bookWithFile} WHERE b.id = ?`, book.id)));
 }));
 

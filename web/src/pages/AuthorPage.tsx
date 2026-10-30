@@ -5,6 +5,18 @@ import type { Book } from '../lib/api';
 import { Cover, Empty, Loading, StatusBadge, Toggle, toast, useApi } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
 
+const seriesNameOf = (book: Book) => (book.series || '').trim();
+
+/** Reading order inside a series: by volume number, then by release date. */
+const bySeriesPosition = (a: Book, b: Book) => {
+  const aNumber = Number.parseFloat(a.series_index || '');
+  const bNumber = Number.parseFloat(b.series_index || '');
+  const aPos = Number.isFinite(aNumber) ? aNumber : Number.MAX_SAFE_INTEGER;
+  const bPos = Number.isFinite(bNumber) ? bNumber : Number.MAX_SAFE_INTEGER;
+  if (aPos !== bPos) return aPos - bPos;
+  return (a.release_date || '9999').localeCompare(b.release_date || '9999');
+};
+
 export default function AuthorPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -35,9 +47,14 @@ export default function AuthorPage() {
     setBusy(true);
     try {
       const res = await api.refreshAuthor(data.id);
-      toast(res.added
+      const parts = [res.added
         ? `Added ${res.added} book${res.added === 1 ? '' : 's'} from Open Library`
-        : `${data.name} is already up to date`, res.added ? 'success' : 'info');
+        : `${data.name} is already up to date`];
+      if (res.seriesGrouped) parts.push(`${res.seriesGrouped} sorted into series`);
+      toast(parts.join(' · '), res.added ? 'success' : 'info');
+      if (res.seriesPending) {
+        toast(`${res.seriesPending} book${res.seriesPending === 1 ? '' : 's'} still to check — press Refresh again to finish`, 'info');
+      }
       reload();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(false); }
@@ -76,6 +93,61 @@ export default function AuthorPage() {
   const available = books.filter((b) => b.hasFile).length;
   const initials = data.name.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 
+  // Books that belong to a series are grouped, read in volume order; everything
+  // else stays in the plain list underneath.
+  const seriesMap = new Map<string, Book[]>();
+  const standalone: Book[] = [];
+  for (const book of books) {
+    const name = seriesNameOf(book);
+    if (!name) { standalone.push(book); continue; }
+    const list = seriesMap.get(name);
+    if (list) list.push(book);
+    else seriesMap.set(name, [book]);
+  }
+  const seriesGroups = [...seriesMap.entries()]
+    .map(([name, list]) => ({ name, books: [...list].sort(bySeriesPosition) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const row = (book: Book) => (
+    <div key={book.id} className={book.hasFile ? 'book-row has-file' : 'book-row'}>
+      <Link to={`/book/${book.id}`} className="book-row-cover">
+        <Cover url={book.cover_url} title={book.title} size="sm" />
+      </Link>
+      <div className="book-row-main">
+        <div className="book-row-title">
+          <Link to={`/book/${book.id}`} className="book-title">{book.title}</Link>
+          {book.series_index && <span className="series-chip">#{book.series_index}</span>}
+          {book.release_date && <span className="muted small"> · {yearOf(book.release_date)}</span>}
+        </div>
+        <div className="book-row-sub muted small">
+          {book.hasFile
+            ? `${(book.file_format || '').toUpperCase()} · ${formatBytes(book.file_size)} · added ${formatDate(book.file_added_at)}`
+            : book.release_date ? `Released ${formatDate(book.release_date)}` : 'No release date'}
+        </div>
+        {book.hasFile && <div className="book-row-path" title={book.file_path}>{book.file_path}</div>}
+      </div>
+      <div className="book-row-status">
+        <StatusBadge status={book.hasFile ? 'available' : book.status} />
+      </div>
+      <div className="book-row-actions">
+        <button className="btn btn-sm" onClick={() => setSearching(book)}>Search</button>
+        {book.hasFile && <a className="btn btn-sm btn-ghost" href={bookFileUrl(book.id)}>File</a>}
+        {book.hasFile && <button className="btn btn-sm btn-ghost" onClick={() => removeFile(book)}>Delete file</button>}
+        <label className="monitor-check" title="Monitor book">
+          <input type="checkbox" checked={book.monitored} onChange={() => toggleBook(book)} />
+          <span className="small muted">Monitor</span>
+        </label>
+      </div>
+    </div>
+  );
+
+  const heading = (name: string, count: number) => (
+    <h2 className="series-heading">
+      <span>{name}</span>
+      <span className="muted small"> · {count} book{count === 1 ? '' : 's'}</span>
+    </h2>
+  );
+
   return (
     <div className="page">
       <nav className="breadcrumb"><Link to="/">Library</Link> <span>/</span> <span>{data.name}</span></nav>
@@ -94,7 +166,7 @@ export default function AuthorPage() {
             <span className="small">{data.monitored ? 'Monitored' : 'Unmonitored'}</span>
           </label>
           <div className="header-buttons">
-            <button className="btn btn-sm" onClick={refreshBibliography} disabled={busy} title="Import any missing books from Open Library">
+            <button className="btn btn-sm" onClick={refreshBibliography} disabled={busy} title="Import any missing books from Open Library and sort them into series">
               Refresh
             </button>
             <button className="btn btn-danger-ghost" onClick={removeAuthor} disabled={busy}>Remove</button>
@@ -105,39 +177,20 @@ export default function AuthorPage() {
       {books.length === 0 ? (
         <Empty title="No books for this author" hint="Open Library returned an empty bibliography for this author." />
       ) : (
-        <div className="book-list">
-          {books.map((book) => (
-            <div key={book.id} className={book.hasFile ? 'book-row has-file' : 'book-row'}>
-              <Link to={`/book/${book.id}`} className="book-row-cover">
-                <Cover url={book.cover_url} title={book.title} size="sm" />
-              </Link>
-              <div className="book-row-main">
-                <div className="book-row-title">
-                  <Link to={`/book/${book.id}`} className="book-title">{book.title}</Link>
-                  {book.release_date && <span className="muted small"> · {yearOf(book.release_date)}</span>}
-                </div>
-                <div className="book-row-sub muted small">
-                  {book.hasFile
-                    ? `${(book.file_format || '').toUpperCase()} · ${formatBytes(book.file_size)} · added ${formatDate(book.file_added_at)}`
-                    : book.release_date ? `Released ${formatDate(book.release_date)}` : 'No release date'}
-                </div>
-                {book.hasFile && <div className="book-row-path" title={book.file_path}>{book.file_path}</div>}
-              </div>
-              <div className="book-row-status">
-                <StatusBadge status={book.hasFile ? 'available' : book.status} />
-              </div>
-              <div className="book-row-actions">
-                <button className="btn btn-sm" onClick={() => setSearching(book)}>Search</button>
-                {book.hasFile && <a className="btn btn-sm btn-ghost" href={bookFileUrl(book.id)}>File</a>}
-                {book.hasFile && <button className="btn btn-sm btn-ghost" onClick={() => removeFile(book)}>Delete file</button>}
-                <label className="monitor-check" title="Monitor book">
-                  <input type="checkbox" checked={book.monitored} onChange={() => toggleBook(book)} />
-                  <span className="small muted">Monitor</span>
-                </label>
-              </div>
-            </div>
+        <>
+          {seriesGroups.map((group) => (
+            <section key={group.name} className="series-group">
+              {heading(group.name, group.books.length)}
+              <div className="book-list">{group.books.map(row)}</div>
+            </section>
           ))}
-        </div>
+          {standalone.length > 0 && (
+            <section className="series-group">
+              {seriesGroups.length > 0 && heading('Standalone', standalone.length)}
+              <div className="book-list">{standalone.map(row)}</div>
+            </section>
+          )}
+        </>
       )}
 
       {searching && (

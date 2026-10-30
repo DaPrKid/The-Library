@@ -36,6 +36,8 @@ export interface Book {
   release_date: string | null;
   overview?: string;
   cover_url?: string;
+  series?: string | null;
+  series_index?: string | null;
   monitored: boolean;
   status: 'wanted' | 'downloading' | 'available' | 'missing';
   hasFile: boolean;
@@ -193,7 +195,9 @@ export const api = {
   updateAuthor: (id: number, body: Record<string, unknown>) =>
     request<Author>(`/authors/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   refreshAuthor: (id: number) =>
-    request<{ ok: boolean; added: number; author: Author }>(`/authors/${id}/refresh`, { method: 'POST' }),
+    request<{ ok: boolean; added: number; key?: string; seriesGrouped?: number; seriesPending?: number; author: Author }>(
+      `/authors/${id}/refresh`, { method: 'POST' }
+    ),
   deleteAuthor: (id: number, deleteFiles: boolean) =>
     request<{ ok: boolean }>(`/authors/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
 

@@ -53,24 +53,40 @@ export async function searchBooks(query) {
   })).filter((b) => b.foreignId && b.title);
 }
 
-export async function getAuthorWorks(authorKey, limit = 60) {
+const WORKS_PAGE = 100;
+const WORKS_MAX = 1000;
+
+/**
+ * The author's whole bibliography. Open Library pages it 100 at a time, so a
+ * prolific author needs several requests; `max` stops one page load from
+ * turning into hundreds of calls.
+ */
+export async function getAuthorWorks(authorKey, { pageSize = WORKS_PAGE, max = WORKS_MAX } = {}) {
   const key = String(authorKey || '').replace(/^\/authors\//, '');
   if (!key || /^local-/.test(key)) throw new Error('No Open Library author id');
-  const url = `${OPEN_LIBRARY}/authors/${key}/works.json?limit=${limit}`;
-  const data = await fetchJson(url);
-  const entries = data.entries || [];
-  return entries.map((w) => {
-    const coverId = Array.isArray(w.covers) ? w.covers.find((c) => c > 0) : null;
-    const date = clean(w.first_publish_date || '') || null;
-    return {
-      foreignId: (w.key || '').replace(/^\/works\//, ''),
-      title: clean(w.title),
-      sortTitle: clean(w.title).toLowerCase().replace(/^(the|a|an)\s+/, ''),
-      releaseDate: normalizeDate(date),
-      overview: typeof w.description === 'string' ? clean(w.description) : (w.description?.value || ''),
-      coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
-    };
-  }).filter((w) => w.foreignId && w.title);
+  const works = [];
+  for (let offset = 0; offset < max; offset += pageSize) {
+    const limit = Math.min(pageSize, max - offset);
+    const data = await fetchJson(`${OPEN_LIBRARY}/authors/${key}/works.json?limit=${limit}&offset=${offset}`);
+    const entries = data.entries || [];
+    for (const w of entries) {
+      const foreignId = (w.key || '').replace(/^\/works\//, '');
+      const title = clean(w.title);
+      if (!foreignId || !title) continue;
+      const coverId = Array.isArray(w.covers) ? w.covers.find((c) => c > 0) : null;
+      works.push({
+        foreignId,
+        title,
+        sortTitle: title.toLowerCase().replace(/^(the|a|an)\s+/, ''),
+        releaseDate: normalizeDate(clean(w.first_publish_date || '') || null),
+        overview: typeof w.description === 'string' ? clean(w.description) : (w.description?.value || ''),
+        coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
+      });
+    }
+    if (entries.length < limit) break;
+    if (Number.isFinite(data.size) && offset + entries.length >= data.size) break;
+  }
+  return works;
 }
 
 const normName = (s) => String(s || '').toLowerCase().replace(/[.,'’]/g, '').replace(/\s+/g, ' ').trim();
@@ -124,23 +140,51 @@ export async function getAuthorInfo(authorKey) {
   }
 }
 
-/** Work record: description, cover and first publication date for one book. */
-export async function getWorkInfo(workKey) {
-  const key = String(workKey || '').replace(/^\/works\//, '');
-  if (!key) return null;
+/** Series names are small read-only records; caching them keeps enrichment cheap. */
+const seriesNames = new Map();
+
+async function getSeriesName(seriesKey) {
+  const key = String(seriesKey || '').replace(/^\/series\//, '');
+  if (!key) return '';
+  if (seriesNames.has(key)) return seriesNames.get(key);
+  let name = '';
   try {
-    const data = await fetchJson(`${OPEN_LIBRARY}/works/${key}.json`);
-    const description = typeof data.description === 'string' ? data.description : (data.description?.value || '');
-    const coverId = Array.isArray(data.covers) ? data.covers.find((c) => c > 0) : null;
-    return {
-      title: clean(data.title || ''),
-      overview: clean(description),
-      releaseDate: normalizeDate(clean(data.first_publish_date || '')),
-      coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
-    };
+    name = clean((await fetchJson(`${OPEN_LIBRARY}/series/${key}.json`)).name || '');
+  } catch { name = ''; }
+  seriesNames.set(key, name);
+  return name;
+}
+
+/**
+ * Everything a work record carries: description, cover, date and — unlike the
+ * bibliography list and the search API — the series it belongs to.
+ */
+export async function getWorkDetails(workKey) {
+  const key = String(workKey || '').replace(/^\/works\//, '');
+  if (!key || /^local-/.test(key)) return null;
+  let data;
+  try {
+    data = await fetchJson(`${OPEN_LIBRARY}/works/${key}.json`);
   } catch {
     return null;
   }
+  const entry = Array.isArray(data.series) ? data.series.find((s) => s?.series?.key) : null;
+  const seriesRef = entry ? String(entry.series.key).replace(/^\/series\//, '') : '';
+  const description = typeof data.description === 'string' ? data.description : (data.description?.value || '');
+  const coverId = Array.isArray(data.covers) ? data.covers.find((c) => c > 0) : null;
+  return {
+    title: clean(data.title || ''),
+    overview: clean(description),
+    releaseDate: normalizeDate(clean(data.first_publish_date || '')),
+    coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
+    series: seriesRef ? await getSeriesName(seriesRef) : '',
+    seriesIndex: entry?.position ? clean(String(entry.position)) : '',
+    seriesRef,
+  };
+}
+
+export async function getWorkInfo(workKey) {
+  return getWorkDetails(workKey);
 }
 
 export function normalizeDate(value) {

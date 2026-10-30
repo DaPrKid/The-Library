@@ -153,6 +153,13 @@ function ensureColumn(table, column, definition) {
 // Tracks the last automatic search attempt per book so misses cool down.
 ensureColumn('books', 'last_search_at', 'last_search_at TEXT');
 
+// Series grouping. Open Library keeps series on the work record only, so it is
+// filled in separately and `series_checked` stops those lookups repeating.
+ensureColumn('books', 'series', 'series TEXT');
+ensureColumn('books', 'series_index', 'series_index TEXT');
+ensureColumn('books', 'series_ref', 'series_ref TEXT');
+ensureColumn('books', 'series_checked', 'series_checked INTEGER NOT NULL DEFAULT 0');
+
 // ---------- settings ----------
 const DEFAULTS = {
   rootFolder: paths.library,
