@@ -182,7 +182,7 @@ const qs = (params: Record<string, string | number | undefined>) => {
 };
 
 export const api = {
-  health: () => request<{ name: string; counts: Record<string, number> }>('/health'),
+  health: () => request<{ name: string; version: string; counts: Record<string, number> }>('/health'),
   me: () => request<{ user: { id: number; email: string; username: string; role: string } }>('/auth/me'),
 
   authors: () => request<Author[]>('/authors'),

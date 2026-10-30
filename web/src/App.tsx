@@ -55,7 +55,7 @@ export default function App() {
               <button type="submit" className="signout">Sign out</button>
             </form>
           </div>
-          <div className="version">Shelfarr 1.0 · v{health.data ? '1.0.0' : '—'}</div>
+          <div className="version">Shelfarr · v{health.data?.version ?? '—'}</div>
         </div>
       </aside>
 

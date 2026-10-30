@@ -62,12 +62,13 @@ docker run -d --name shelfarr --restart unless-stopped -p 8787:8787 \
 
 ## Pulling the published image (private)
 
-Every push to `main`, or a manual run of the **Docker image** workflow, builds and pushes
-`ghcr.io/daprkid/the-library:latest` and `ghcr.io/daprkid/the-library:sha-<commit>` for
-`linux/amd64` and `linux/arm64`. The package inherits this repository's visibility, so it is
-**private**: an anonymous `docker pull` is refused, and the image is only usable by accounts
-you grant access to. Publishing uses the workflow's own `GITHUB_TOKEN`, so no personal token
-is needed for that side.
+Pushing a `v*` tag, or a manual run of the **Docker image** workflow, builds and pushes
+`ghcr.io/daprkid/the-library` for `linux/amd64` and `linux/arm64`. Tags are the bare version
+(`v1.1.0` → `1.1.0`), `latest` for tagged releases and the default branch, and
+`sha-<commit>`; pushes to `main` refresh `latest` and the commit tag only. The package
+inherits this repository's visibility, so it is **private**: an anonymous `docker pull` is
+refused, and the image is only usable by accounts you grant access to. Publishing uses the
+workflow's own `GITHUB_TOKEN`, so no personal token is needed for that side.
 
 ```bash
 # once, on the machine that runs the container; classic PAT with read:packages
@@ -78,6 +79,38 @@ docker pull ghcr.io/daprkid/the-library:latest
 
 The login is stored for the Docker daemon, so Unraid's Docker page and its update checks use
 it too once the credential exists.
+
+### Updating to a new build
+
+Every version is its own immutable image, so an update is pull → remove the old container →
+start the new one with the same arguments. Nothing of yours lives inside the container: the
+database, settings and library are all in the volumes, so `docker rm` is safe.
+
+```bash
+docker pull ghcr.io/daprkid/the-library:1.1.0
+docker stop shelfarr
+docker rm shelfarr
+docker run -d --name shelfarr --restart unless-stopped -p 8787:8787 \
+  -e PUID=99 -e PGID=100 -e TZ=Europe/London \
+  -v /mnt/user/appdata/shelfarr:/data \
+  -v /mnt/user/books:/books \
+  -v /mnt/user/downloads:/downloads \
+  ghcr.io/daprkid/the-library:1.1.0
+```
+
+Reuse the flags the container was created with; changing a path here points it at a different
+library. On Unraid you can skip the commands instead: edit the container, change the
+Repository tag to the new version, and hit **Apply** — that recreates it for you. Drop the
+`1.1.0` for `latest` if you would rather always take the newest build.
+
+### Cutting a release
+
+```bash
+npm version patch   # or minor / major: updates package.json and creates the v* tag
+git push && git push --tags
+```
+
+The tag triggers the workflow, which pushes `<version>`, `latest` and `sha-<commit>`.
 
 ### First run
 

@@ -11,6 +11,9 @@ import { runAutoSearch, automationState } from './autosearch.js';
 export const api = express.Router();
 api.use(express.json({ limit: '1mb' }));
 
+// The version comes from package.json so the UI never drifts from the release.
+const { version: APP_VERSION } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
 const asInt = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
 const sanitizeFolder = (name) => String(name).replace(/[<>:"/\\|?*]/g, '').trim();
 const sortTitleOf = (title) => String(title).toLowerCase().replace(/^(the|a|an)\s+/, '').replace(/\s+/g, ' ').trim();
@@ -40,7 +43,7 @@ const bookWithFile = `
 api.get('/health', (_req, res) => {
   res.json({
     name: 'Shelfarr',
-    version: '1.0.0',
+    version: APP_VERSION,
     time: new Date().toISOString(),
     counts: {
       authors: get('SELECT COUNT(*) AS n FROM authors').n,
