@@ -79,6 +79,22 @@ docker pull ghcr.io/daprkid/the-library:latest
 The login is stored for the Docker daemon, so Unraid's Docker page and its update checks use
 it too once the credential exists.
 
+### First run
+
+The image ships no accounts. On first start every page redirects to `/setup`, where you
+create the administrator with an **email, username and password** — the first account is
+always the admin. Sign in afterwards with either the username or the email.
+
+Sessions live in the database and last 7 days (`SESSION_TTL_HOURS`), so restarting the
+container keeps you signed in; signing out deletes the session server-side. Passwords are
+hashed with scrypt and stored as `scrypt$<salt>$<hash>` — never in plain text — and the
+cookie is `HttpOnly`, `SameSite=Lax`, and marked `Secure` when the request arrives over
+HTTPS. Failed sign-ins are rate limited to 8 per 15 minutes per address.
+
+Prefer no browser step? Set `ADMIN_PASSWORD` (plus optionally `ADMIN_EMAIL` and
+`ADMIN_USERNAME`) and the administrator is seeded into the empty database at boot; `/setup`
+then redirects to `/login`.
+
 ### Unraid
 
 There is a Docker template at [`unraid/shelfarr.xml`](unraid/shelfarr.xml), but the repository
@@ -140,6 +156,11 @@ npm run web            # UI on :5173, proxies /api to :8787
 | Variable            | Default        | Description                                  |
 | ------------------- | -------------- | -------------------------------------------- |
 | `PORT`              | `8787`         | HTTP port                                     |
+| `ADMIN_EMAIL` / `ADMIN_USERNAME` / `ADMIN_PASSWORD` | empty | Optional first-admin bootstrap; without it `/setup` creates the account |
+| `SESSION_TTL_HOURS` | `168`          | How long a sign-in lasts                      |
+| `COOKIE_SECURE`     | `false`        | Force the Secure cookie flag (automatic behind HTTPS) |
+| `COOKIE_SAMESITE`   | `lax`          | Cookie SameSite policy                        |
+| `LOGIN_RATE_LIMIT` / `LOGIN_RATE_WINDOW_MINUTES` | `8` / `15` | Failed sign-ins allowed per address |
 | `PUID` / `PGID`     | `99` / `100`   | Owner of `/data`, `/books` and `/downloads` (Unraid `nobody:users`) |
 | `UMASK`             | `022`          | Permission mask for newly created files       |
 | `TZ`                | `UTC`          | Container timezone                            |
@@ -170,7 +191,10 @@ Library root, download folder, naming template and preferred formats are also ed
 
 ### API
 
-All endpoints live under `/api` and return JSON:
+All endpoints live under `/api` and return JSON. Everything requires a session cookie
+except `/health` (used by the container healthcheck) and `/auth/me` (which reports the
+signed-in user, or 401). `POST /setup`, `/login` and `/logout` are form endpoints on the
+server-rendered pages, not part of this JSON API.
 
 ```
 GET    /health
@@ -193,8 +217,9 @@ GET    /automation              POST /automation/search
 
 ## Notes and limitations
 
-- **No authentication.** Shelfarr is designed for a trusted LAN or a reverse proxy that
-  adds auth. Do not expose it directly to the internet.
+- **One administrator account.** Shelfarr has a single account, created on first run, with
+  no per-user roles or permissions. Everything behind it is full access, so share the login
+  only with people you trust, and put a TLS reverse proxy in front of it if it leaves the LAN.
 - **No DRM handling.** Release files are imported as-is.
 - **Public-domain only out of the box.** The built-in indexer serves Project Gutenberg;
   anything else requires indexers and download clients you configure yourself. Only use
@@ -219,6 +244,10 @@ server/
   grab.js       Shared grab path (queue row + client hand-off)
   autosearch.js Background search of missing monitored books
   queue.js      Download polling, import/naming, history
+  auth.js       Sessions, cookie handling, API guard
+  login.js      /setup, /login and /logout pages
+  passwords.js  scrypt hashing and verification
+  ratelimit.js  Failed sign-in throttle
 web/            React + TypeScript UI (Vite)
 Dockerfile      Multi-stage build → node:24-alpine runtime
 docker/         entrypoint.sh (PUID/PGID/UMASK handling)

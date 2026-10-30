@@ -88,6 +88,10 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-si
 .stat-value { font-size: 17px; font-weight: 700; }
 .stat-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.07em; }
 .version { width: 100%; margin-top: 10px; font-size: 10.5px; color: #5c6a78; }
+.account { width: 100%; margin-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.account-name { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signout { border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font: inherit; font-size: 11px; padding: 4px 9px; border-radius: 6px; cursor: pointer; }
+.signout:hover { border-color: var(--accent); color: var(--accent); }
 
 .main { flex: 1 1 auto; min-width: 0; }
 .page { max-width: 1180px; margin: 0 auto; padding: 30px 32px 64px; }

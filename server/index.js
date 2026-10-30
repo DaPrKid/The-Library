@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { api } from './api.js';
+import { apiGuard, currentUser } from './auth.js';
+import { authPages } from './login.js';
+import { countUsers, deleteExpiredSessions, paths } from './db.js';
 import { startQueueWorker } from './queue.js';
 import { startAutoSearchWorker } from './autosearch.js';
-import { paths } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -13,15 +15,30 @@ const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '0.0.0.0';
 
 app.disable('x-powered-by');
-app.use('/api', api);
+
+// Sign-in, first-run setup and sign-out are plain server-rendered pages; the
+// SPA is only reachable once a session exists.
+app.use(authPages);
+
+// Every API route needs a session except /api/health, which the container
+// HEALTHCHECK calls without a cookie.
+app.use('/api', apiGuard, api);
+
+function requireSession(req, res, next) {
+  if (countUsers() === 0) return res.redirect(303, '/setup');
+  if (!currentUser(req)) return res.redirect(303, '/login');
+  next();
+}
 
 // Serve the built frontend when it exists (production / Docker image).
 const webDist = path.resolve(__dirname, '../web/dist');
 if (fs.existsSync(webDist)) {
-  app.use(express.static(webDist, { index: 'index.html' }));
-  app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(webDist, 'index.html')));
+  // Assets stay public so the login page never depends on the bundle, but the
+  // HTML shell (and therefore the app) requires a session.
+  app.use(express.static(webDist, { index: false }));
+  app.get(/^\/(?!api\/).*/, requireSession, (_req, res) => res.sendFile(path.join(webDist, 'index.html')));
 } else {
-  app.get('/', (_req, res) => {
+  app.get('/', requireSession, (_req, res) => {
     res.type('html').send(`<!doctype html><html><body style="font-family:system-ui;background:#11161c;color:#e6edf3;padding:48px">
       <h1>Shelfarr API is running</h1>
       <p>The web UI has not been built yet. Run <code>npm run build</code>, or start the dev UI with <code>npm run web</code>.</p>
@@ -35,10 +52,18 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: err.message });
 });
 
+deleteExpiredSessions();
+setInterval(deleteExpiredSessions, 60 * 60 * 1000).unref();
+
 const server = app.listen(PORT, HOST, () => {
   console.log(`Shelfarr listening on http://${HOST}:${PORT}`);
   console.log(`Library:   ${paths.library}`);
   console.log(`Downloads: ${paths.downloads}`);
+
+  if (countUsers() === 0) {
+    console.warn(`No accounts yet: open http://<host>:${PORT}/setup to create the first administrator.`);
+  }
+
   startQueueWorker();
   startAutoSearchWorker();
 });

@@ -1,0 +1,141 @@
+import { randomBytes } from 'node:crypto';
+import { deleteSession, insertSession, sessionUser } from './db.js';
+
+export const SESSION_COOKIE = 'shelfarr_session';
+
+const ttlHours = Number(process.env.SESSION_TTL_HOURS ?? 168);
+export const sessionTtlMs = (Number.isFinite(ttlHours) && ttlHours > 0 ? ttlHours : 168) * 60 * 60 * 1000;
+
+const sameSiteEnv = String(process.env.COOKIE_SAMESITE ?? 'lax').toLowerCase();
+const cookieSameSite = sameSiteEnv === 'none' ? 'none' : 'lax';
+const cookieSecureEnv = ['1', 'true', 'yes'].includes(String(process.env.COOKIE_SECURE ?? '').toLowerCase());
+
+export class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function parseCookies(header = '') {
+  const cookies = {};
+
+  for (const part of String(header).split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+
+    const name = part.slice(0, index).trim();
+    if (!name) continue;
+
+    try {
+      cookies[name] = decodeURIComponent(part.slice(index + 1).trim());
+    } catch {
+      cookies[name] = part.slice(index + 1).trim();
+    }
+  }
+
+  return cookies;
+}
+
+export function createSession(userId) {
+  const token = randomBytes(32).toString('base64url');
+  insertSession(token, userId, new Date(Date.now() + sessionTtlMs).toISOString());
+  return token;
+}
+
+export function sessionCookie(token, req) {
+  const forwardedProto = String(req?.headers['x-forwarded-proto'] ?? '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+
+  const secure = cookieSecureEnv || forwardedProto === 'https';
+  // Browsers reject SameSite=None on a non-secure cookie, so fall back to Lax.
+  const sameSite = cookieSameSite === 'none' && !secure ? 'lax' : cookieSameSite;
+
+  const parts = [
+    `${SESSION_COOKIE}=${token}`,
+    'Path=/',
+    'HttpOnly',
+    `SameSite=${sameSite.charAt(0).toUpperCase()}${sameSite.slice(1)}`,
+    `Max-Age=${Math.floor(sessionTtlMs / 1000)}`,
+  ];
+
+  if (secure) parts.push('Secure');
+  // CHIPS: keeps the session usable inside a third-party iframe.
+  if (secure && sameSite === 'none') parts.push('Partitioned');
+
+  return parts.join('; ');
+}
+
+export function clearedSessionCookie() {
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+export function sessionToken(req) {
+  return parseCookies(req.headers.cookie)[SESSION_COOKIE] ?? null;
+}
+
+export function currentUser(req) {
+  const token = sessionToken(req);
+  if (!token) return null;
+  return sessionUser(token) ?? null;
+}
+
+export function endSession(req) {
+  const token = sessionToken(req);
+  if (token) deleteSession(token);
+}
+
+/** Public shape of a user — never leaks the password hash. */
+export function publicUser(user) {
+  if (!user) return null;
+  return { id: user.id, email: user.email, username: user.username, role: user.role };
+}
+
+/**
+ * Rejects cross-site mutations. Browsers attach Sec-Fetch-Site to every
+ * request and page scripts cannot set it, so it is the primary signal; the
+ * Origin/Host comparison is the fallback for older clients.
+ */
+export function isSameOrigin(req) {
+  const site = req.headers['sec-fetch-site'];
+
+  if (typeof site === 'string' && site.length > 0) {
+    return site === 'same-origin' || site === 'none';
+  }
+
+  const origin = req.headers.origin;
+  if (!origin) return true;
+
+  let originHost;
+  try {
+    originHost = new URL(origin).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+
+  return [req.headers['x-forwarded-host'], req.headers.host].some((header) => {
+    if (!header) return false;
+    const host = String(header).split(',')[0].trim().toLowerCase();
+    return host === originHost || host.split(':')[0] === originHost;
+  });
+}
+
+/**
+ * Guards every API route except the health probe, which the Docker
+ * HEALTHCHECK calls without a session.
+ */
+export function apiGuard(req, res, next) {
+  if (req.path === '/health') return next();
+
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !isSameOrigin(req)) {
+    return res.status(403).json({ error: 'Cross-origin requests are not allowed' });
+  }
+
+  const user = currentUser(req);
+  if (!user) return res.status(401).json({ error: 'Sign in to continue' });
+
+  req.user = user;
+  next();
+}

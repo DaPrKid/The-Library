@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { hashPassword } from './passwords.js';
 
 const DATA_DIR = path.resolve(process.env.DATA_DIR || 'data');
 const LIBRARY_DIR = path.resolve(process.env.LIBRARY_PATH || path.join(DATA_DIR, 'library'));
@@ -115,9 +116,26 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE,
+  username TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_books_author ON books(author_id);
 CREATE INDEX IF NOT EXISTS idx_queue_status ON queue(status);
 CREATE INDEX IF NOT EXISTS idx_history_created ON history(created_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 `);
 
 export const all = (sql, ...params) => db.prepare(sql).all(...params);
@@ -172,10 +190,143 @@ export function logEvent(eventType, title, message, bookId = null) {
   );
 }
 
+// ---------- users and sessions ----------
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function mapUser(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    email: row.email,
+    username: row.username,
+    role: row.role,
+    createdAt: row.created_at,
+    passwordHash: row.password_hash,
+  };
+}
+
+export function countUsers() {
+  return get('SELECT COUNT(*) AS n FROM users').n;
+}
+
+export function findUserByEmail(email) {
+  return mapUser(get('SELECT * FROM users WHERE lower(email) = lower(?)', String(email)));
+}
+
+export function findUserByUsername(username) {
+  return mapUser(get('SELECT * FROM users WHERE lower(username) = lower(?)', String(username).trim()));
+}
+
+/** Sign-in lookup: the username or the email address both identify an account. */
+export function findUserByLogin(identifier) {
+  const value = String(identifier ?? '').trim();
+  if (!value) return null;
+
+  return mapUser(
+    get(
+      'SELECT * FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?)',
+      value,
+      value
+    )
+  );
+}
+
+export function findUserById(id) {
+  return mapUser(get('SELECT * FROM users WHERE id = ?', Number(id)));
+}
+
+export function createUser({ email, username, password, role = 'user' }) {
+  const cleanEmail = String(email).trim().toLowerCase();
+  const info = run(
+    'INSERT INTO users(email, username, password_hash, role, created_at) VALUES(?,?,?,?,?)',
+    cleanEmail,
+    String(username).trim(),
+    hashPassword(String(password ?? '')),
+    role,
+    now()
+  );
+  return findUserById(Number(info.lastInsertRowid));
+}
+
+/** Creates the very first account, which is always the administrator. */
+export function createFirstAdmin({ email, username, password }) {
+  if (countUsers() > 0) throw new Error('Setup is already complete');
+
+  const cleanEmail = String(email ?? '').trim();
+  const cleanName = String(username ?? '').trim() || cleanEmail.split('@')[0];
+
+  const fail = (status, message) => {
+    const error = new Error(message);
+    error.status = status;
+    return error;
+  };
+
+  if (!cleanEmail) throw fail(400, 'Email is required');
+  if (!EMAIL_PATTERN.test(cleanEmail)) throw fail(400, 'Enter a valid email address');
+  if (String(password ?? '').length < 6) throw fail(400, 'Password must be at least 6 characters');
+  if (cleanName.length < 2) throw fail(400, 'Username must be at least 2 characters');
+  if (findUserByEmail(cleanEmail)) throw fail(409, 'That email is already registered');
+  if (findUserByUsername(cleanName)) throw fail(409, 'That username is taken');
+
+  return createUser({ email: cleanEmail, username: cleanName, password: String(password ?? ''), role: 'admin' });
+}
+
+export function updateUserPassword(id, password) {
+  run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(String(password ?? '')), Number(id));
+}
+
+export function insertSession(token, userId, expiresAt) {
+  run(
+    'INSERT INTO sessions(token, user_id, created_at, expires_at) VALUES(?,?,?,?)',
+    String(token),
+    Number(userId),
+    now(),
+    String(expiresAt)
+  );
+}
+
+export function sessionUser(token) {
+  return mapUser(
+    get(
+      `SELECT u.* FROM sessions s
+        JOIN users u ON u.id = s.user_id
+        WHERE s.token = ? AND s.expires_at > ?`,
+      String(token),
+      now()
+    )
+  );
+}
+
+export function deleteSession(token) {
+  run('DELETE FROM sessions WHERE token = ?', String(token));
+}
+
+export function deleteOtherSessions(userId, keepToken) {
+  return Number(
+    run('DELETE FROM sessions WHERE user_id = ? AND token != ?', Number(userId), String(keepToken)).changes
+  );
+}
+
+export function deleteExpiredSessions() {
+  return Number(run('DELETE FROM sessions WHERE expires_at <= ?', now()).changes);
+}
+
 // ---------- first run ----------
 function seed() {
   const count = get('SELECT COUNT(*) AS n FROM settings').n;
   if (count === 0) setSettings(DEFAULTS);
+
+  // Optional hands-off bootstrap. Without ADMIN_PASSWORD the database stays
+  // empty and /setup creates the first administrator in the browser.
+  const adminPassword = String(process.env.ADMIN_PASSWORD ?? '');
+  if (countUsers() === 0 && adminPassword) {
+    createUser({
+      email: String(process.env.ADMIN_EMAIL ?? '').trim() || 'admin@shelfarr.local',
+      username: String(process.env.ADMIN_USERNAME ?? '').trim() || 'admin',
+      password: adminPassword,
+      role: 'admin',
+    });
+  }
 
   if (get('SELECT COUNT(*) AS n FROM indexers').n === 0) {
     run(

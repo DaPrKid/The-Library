@@ -18,7 +18,9 @@ const nav = [
 
 export default function App() {
   const health = useApi(() => api.health(), []);
+  const me = useApi(() => api.me(), []);
   const counts = health.data?.counts;
+  const username = me.data?.user.username;
 
   return (
     <div className="shell">
@@ -46,6 +48,12 @@ export default function App() {
           <div className="stat"><span className="stat-value">{counts?.authors ?? '—'}</span><span className="stat-label">authors</span></div>
           <div className="stat"><span className="stat-value">{counts?.books ?? '—'}</span><span className="stat-label">books</span></div>
           <div className="stat"><span className="stat-value">{counts?.files ?? '—'}</span><span className="stat-label">files</span></div>
+          <div className="account">
+            <span className="account-name" title={username ?? ''}>{username ?? 'Signed in'}</span>
+            <form method="post" action="/logout">
+              <button type="submit" className="signout">Sign out</button>
+            </form>
+          </div>
           <div className="version">Shelfarr 1.0 · v{health.data ? '1.0.0' : '—'}</div>
         </div>
       </aside>

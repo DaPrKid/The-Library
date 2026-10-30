@@ -159,6 +159,13 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   });
+  // The API is session-guarded; an expired cookie sends the browser to the
+  // server-rendered sign-in page instead of rendering empty screens.
+  if (res.status === 401) {
+    window.location.href = '/login';
+    throw new Error('Sign in to continue');
+  }
+
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) throw new Error(data?.error || `Request failed (${res.status})`);
@@ -176,6 +183,7 @@ const qs = (params: Record<string, string | number | undefined>) => {
 
 export const api = {
   health: () => request<{ name: string; counts: Record<string, number> }>('/health'),
+  me: () => request<{ user: { id: number; email: string; username: string; role: string } }>('/auth/me'),
 
   authors: () => request<Author[]>('/authors'),
   lookupAuthors: (q: string) => request<AuthorLookup[]>(`/authors/lookup${qs({ q })}`),

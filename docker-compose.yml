@@ -14,6 +14,10 @@ services:
       # Unraid defaults: nobody (99) / users (100). Override with PUID/PGID.
       PUID: ${PUID:-99}
       PGID: ${PGID:-100}
+      # Optional hands-off bootstrap. Leave ADMIN_PASSWORD empty and the first
+      # administrator is created in the browser at /setup on first start.
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       UMASK: ${UMASK:-022}
       TZ: ${TZ:-UTC}
     volumes:
