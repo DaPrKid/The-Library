@@ -30,6 +30,19 @@ export default function AuthorPage() {
     } catch (err) { toast((err as Error).message, 'error'); }
   };
 
+  const refreshBibliography = async () => {
+    if (!data) return;
+    setBusy(true);
+    try {
+      const res = await api.refreshAuthor(data.id);
+      toast(res.added
+        ? `Added ${res.added} book${res.added === 1 ? '' : 's'} from Open Library`
+        : `${data.name} is already up to date`, res.added ? 'success' : 'info');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(false); }
+  };
+
   const removeAuthor = async () => {
     if (!data) return;
     const deleteFiles = confirm(`Remove ${data.name} from the library?\n\nOK = also delete book files from disk.\nCancel = keep files.`);
@@ -80,7 +93,12 @@ export default function AuthorPage() {
             <Toggle checked={data.monitored} onChange={toggleAuthor} label="Monitor author" />
             <span className="small">{data.monitored ? 'Monitored' : 'Unmonitored'}</span>
           </label>
-          <button className="btn btn-danger-ghost" onClick={removeAuthor} disabled={busy}>Remove</button>
+          <div className="header-buttons">
+            <button className="btn btn-sm" onClick={refreshBibliography} disabled={busy} title="Import any missing books from Open Library">
+              Refresh
+            </button>
+            <button className="btn btn-danger-ghost" onClick={removeAuthor} disabled={busy}>Remove</button>
+          </div>
         </div>
       </header>
 

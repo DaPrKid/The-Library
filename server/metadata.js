@@ -47,8 +47,7 @@ export async function searchBooks(query) {
     foreignId: (d.key || '').replace(/^\/works\//, ''),
     title: clean(d.title),
     authorKey: d.author_key?.[0] || '',
-    authorName: clean(d.author_name?.[0] || ''),
-    releaseDate: d.first_publish_year ? `${d.first_publish_year}-01-01` : null,
+    authorName: clean(d.author_name?.[0] || ''),      releaseDate: d.first_publish_year ? `${d.first_publish_year}-01-01` : null,
     coverUrl: d.cover_i ? `${COVERS}/b/id/${d.cover_i}-L.jpg` : '',
     overview: '',
   })).filter((b) => b.foreignId && b.title);
@@ -71,6 +70,43 @@ export async function getAuthorWorks(authorKey, limit = 60) {
       coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
     };
   }).filter((w) => w.foreignId && w.title);
+}
+
+/** Author record: biography and photo, for authors created by a single-book add. */
+export async function getAuthorInfo(authorKey) {
+  const key = String(authorKey || '').replace(/^\/authors\//, '');
+  if (!key) return null;
+  try {
+    const data = await fetchJson(`${OPEN_LIBRARY}/authors/${key}.json`);
+    const description = typeof data.bio === 'string' ? data.bio : (data.bio?.value || '');
+    const photoId = Array.isArray(data.photos) ? data.photos.find((p) => p > 0) : null;
+    return {
+      name: clean(data.name || ''),
+      description: clean(description),
+      imageUrl: photoId ? `${COVERS}/a/id/${photoId}-L.jpg` : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Work record: description, cover and first publication date for one book. */
+export async function getWorkInfo(workKey) {
+  const key = String(workKey || '').replace(/^\/works\//, '');
+  if (!key) return null;
+  try {
+    const data = await fetchJson(`${OPEN_LIBRARY}/works/${key}.json`);
+    const description = typeof data.description === 'string' ? data.description : (data.description?.value || '');
+    const coverId = Array.isArray(data.covers) ? data.covers.find((c) => c > 0) : null;
+    return {
+      title: clean(data.title || ''),
+      overview: clean(description),
+      releaseDate: normalizeDate(clean(data.first_publish_date || '')),
+      coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function normalizeDate(value) {

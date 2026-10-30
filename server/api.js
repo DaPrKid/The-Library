@@ -2,7 +2,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { all, get, run, now, bool, getSettings, setSettings, logEvent, paths } from './db.js';
-import { searchAuthors, getAuthorWorks, searchBooks, sortName } from './metadata.js';
+import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkInfo, searchBooks, sortName } from './metadata.js';
 import { searchAll, testIndexer, isFormatAllowed, cleanQuery } from './indexers.js';
 import { testClient, clientTypes } from './clients.js';
 import { grabRelease } from './grab.js';
@@ -31,6 +31,24 @@ const authorWithCounts = `
 function bookRow(book) {
   const file = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
   return { ...book, monitored: !!book.monitored, file: file || null, hasFile: !!file };
+}
+
+/** Insert any bibliography entries the author is missing; returns how many were new. */
+async function importAuthorWorks(authorId, authorKey, monitored) {
+  let works = [];
+  try {
+    works = await getAuthorWorks(authorKey);
+  } catch {
+    return 0;
+  }
+  const insert = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
+  let added = 0;
+  for (const work of works) {
+    const info = run(insert, authorId, work.foreignId, work.title, work.sortTitle, work.releaseDate,
+      work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
+    if (Number(info.changes) > 0) added += 1;
+  }
+  return added;
 }
 
 const bookWithFile = `
@@ -132,6 +150,20 @@ api.delete('/authors/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+/** Pull the author's current bibliography and biography from Open Library. */
+api.post('/authors/:id/refresh', wrap(async (req, res) => {
+  const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
+  if (!author) return res.status(404).json({ error: 'Author not found' });
+  const details = await getAuthorInfo(author.foreign_id);
+  if (details) {
+    run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
+      details.description || '', details.imageUrl || '', author.id);
+  }
+  const added = await importAuthorWorks(author.id, author.foreign_id, !!author.monitored);
+  logEvent('authorUpdated', author.name, `Refreshed bibliography: ${added} new book${added === 1 ? '' : 's'}`);
+  res.json({ ok: true, added, author: get(`${authorWithCounts} WHERE a.id = ?`, author.id) });
+}));
+
 // ---------------- books ----------------
 api.get('/books', (req, res) => {
   const { filter = 'all', authorId } = req.query;
@@ -193,6 +225,24 @@ api.post('/books', wrap(async (req, res) => {
   const bookId = Number(info.lastInsertRowid);
   logEvent('bookAdded', title, `Added to ${author.name}`, bookId);
 
+  // A single-book add has gaps: the search result carries no description, and an
+  // author created on the way has no bibliography. Fill both from Open Library so
+  // the book page is not empty and the author page is not stranded with one title.
+  let booksAdded = 0;
+  if (!overview) {
+    const work = await getWorkInfo(foreignId);
+    if (work?.overview) run('UPDATE books SET overview = ? WHERE id = ?', work.overview, bookId);
+    if (work?.coverUrl && !coverUrl) run('UPDATE books SET cover_url = ? WHERE id = ?', work.coverUrl, bookId);
+  }
+  if (authorCreated) {
+    const details = await getAuthorInfo(author.foreign_id);
+    if (details) {
+      run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
+        details.description || '', details.imageUrl || '', author.id);
+    }
+    booksAdded = await importAuthorWorks(author.id, author.foreign_id, monitored);
+  }
+
   // The book is committed before any search so a failed grab never loses the add.
   let queued = null;
   let warning = null;
@@ -209,7 +259,7 @@ api.post('/books', wrap(async (req, res) => {
     }
   }
 
-  res.status(201).json({ id: bookId, authorId: author.id, authorCreated, monitored: !!monitored, queued, warning });
+  res.status(201).json({ id: bookId, authorId: author.id, authorCreated, booksAdded, monitored: !!monitored, queued, warning });
 }));
 
 api.get('/books/:id', (req, res) => {
@@ -217,6 +267,18 @@ api.get('/books/:id', (req, res) => {
   if (!book) return res.status(404).json({ error: 'Book not found' });
   res.json(bookRow(book));
 });
+
+/** Fill in a book's description and cover from its Open Library work record. */
+api.post('/books/:id/refresh', wrap(async (req, res) => {
+  const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+  const info = await getWorkInfo(book.foreign_id);
+  if (!info) return res.status(502).json({ error: 'Could not read this book from Open Library' });
+  run('UPDATE books SET overview = ?, cover_url = ?, release_date = ? WHERE id = ?',
+    info.overview || book.overview || '', book.cover_url || info.coverUrl || '',
+    book.release_date || info.releaseDate, book.id);
+  res.json(bookRow(get(`${bookWithFile} WHERE b.id = ?`, book.id)));
+}));
 
 api.put('/books/:id', (req, res) => {
   const book = get('SELECT * FROM books WHERE id = ?', req.params.id);

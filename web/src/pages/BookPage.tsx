@@ -19,6 +19,17 @@ export default function BookPage() {
     } catch (err) { toast((err as Error).message, 'error'); }
   };
 
+  const fetchDetails = async () => {
+    if (!data) return;
+    setBusy(true);
+    try {
+      await api.refreshBook(data.id);
+      toast('Details updated from Open Library', 'success');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(false); }
+  };
+
   const removeFile = async () => {
     if (!data) return;
     if (!confirm(`Delete the file for "${data.title}" from disk?`)) return;
@@ -56,6 +67,9 @@ export default function BookPage() {
           </div>
           <div className="book-detail-actions">
             <button className="btn btn-sm" onClick={() => setSearching(true)}>Search releases</button>
+            {!data.overview && (
+              <button className="btn btn-sm btn-ghost" onClick={fetchDetails} disabled={busy}>Fetch details</button>
+            )}
             {data.hasFile && <a className="btn btn-sm btn-ghost" href={bookFileUrl(data.id)}>Download file</a>}
             {data.hasFile && (
               <button className="btn btn-sm btn-danger-ghost" onClick={removeFile} disabled={busy}>Delete file</button>

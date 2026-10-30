@@ -192,6 +192,8 @@ export const api = {
     request<{ id: number; booksAdded: number; warning?: string }>('/authors', { method: 'POST', body: JSON.stringify(body) }),
   updateAuthor: (id: number, body: Record<string, unknown>) =>
     request<Author>(`/authors/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  refreshAuthor: (id: number) =>
+    request<{ ok: boolean; added: number; author: Author }>(`/authors/${id}/refresh`, { method: 'POST' }),
   deleteAuthor: (id: number, deleteFiles: boolean) =>
     request<{ ok: boolean }>(`/authors/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
 
@@ -201,11 +203,12 @@ export const api = {
   addBook: (body: {
     foreignId: string; title: string; authorKey?: string; authorName?: string;
     releaseDate?: string | null; coverUrl?: string; monitored?: boolean; searchNow?: boolean;
-  }) => request<{ id: number; authorId: number; authorCreated: boolean; queued: QueueItem | null; warning?: string }>(
+  }) => request<{ id: number; authorId: number; authorCreated: boolean; booksAdded: number; queued: QueueItem | null; warning?: string }>(
     '/books', { method: 'POST', body: JSON.stringify(body) }
   ),
   updateBook: (id: number, body: Record<string, unknown>) =>
     request<Book>(`/books/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  refreshBook: (id: number) => request<Book>(`/books/${id}/refresh`, { method: 'POST' }),
   deleteBookFile: (id: number) => request<{ ok: boolean }>(`/books/${id}/file`, { method: 'DELETE' }),
   releases: (id: number, q?: string) =>
     request<{ book: { id: number; title: string; author: string }; query: string; releases: Release[]; rejected: number; errors: { indexer: string; error: string }[] }>(
