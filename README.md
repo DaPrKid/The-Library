@@ -1,0 +1,186 @@
+# Shelfarr
+
+**Book manager and automation — a Sonarr/Readarr-style app for ebooks.**
+
+Shelfarr watches authors, tracks which books you own, finds releases for the ones you are
+missing and moves finished downloads into a tidy library folder. It ships as a single
+Docker container with a built-in downloader and a public-domain indexer, so it works
+end-to-end on first run without any external accounts.
+
+```
+Library → Search release → Download → Import → Available
+```
+
+## Features
+
+- **Author & book library** — search authors, import their bibliography from Open Library, or
+  add a single book; monitor authors or individual books, browse covers and release years.
+- **Indexers** — Project Gutenberg is built in (no API key), plus Newznab and Torznab for
+  your own indexers. Releases are ranked by your preferred formats (EPUB → MOBI → AZW3 → PDF).
+- **Download clients** — built-in HTTP downloader (zero setup), qBittorrent and SABnzbd.
+- **Queue & import** — progress polling, automatic import into
+  `{Author}/{Title} ({Year})`, configurable naming template, failure states in Activity.
+- **Wanted** — every monitored book that is missing, with one-click manual search.
+- **Automatic search** — a background worker searches missing monitored books, grabs the best
+  release in your preferred format and cools down books that have no release yet.
+- **Calendar** — releases inside a rolling ±90 day window.
+- **History** — grabs, imports, failures and library changes.
+- **Single container** — SQLite database (Node's built-in driver), no external services.
+
+## Quick start
+
+```bash
+docker compose up -d --build
+```
+
+Open <http://localhost:8787>. On first launch Shelfarr creates:
+
+| Path          | Purpose                                   |
+| ------------- | ----------------------------------------- |
+| `./data`      | SQLite database and settings              |
+| `./books`     | Library root (`{Author}/{Title} ({Year})`) |
+| `./downloads` | Scratch space for in-flight downloads      |
+
+Create the folders once before starting (`mkdir -p data books downloads`) so they are owned
+by your user. If your uid/gid is not 1000, set `PUID`/`PGID` to the output of `id -u` / `id -g`.
+
+### Unraid
+
+The image is published to GitHub Container Registry as `ghcr.io/daprkid/the-library:latest`
+(built by `.github/workflows/docker.yml` on every push to `main`).
+
+**Using the template:** download [`unraid/shelfarr.xml`](unraid/shelfarr.xml), then in the Unraid
+web UI go to **Docker → Add Container** and paste the template URL:
+
+```
+https://raw.githubusercontent.com/DaPrKid/The-Library/main/unraid/shelfarr.xml
+```
+
+Only three paths need review before you hit Apply:
+
+| Template field | Default                   | Notes                                                        |
+| -------------- | ------------------------- | ------------------------------------------------------------ |
+| Appdata        | `/mnt/user/appdata/shelfarr` | Database and settings — keep it on the cache/appdata share. |
+| Books          | `/mnt/user/books`         | Library root; imported books go below this folder.           |
+| Downloads      | `/mnt/user/downloads`     | Scratch space; point it at an existing downloads share if you have one. |
+
+Set **PUID=99** and **PGID=100** (Unraid's `nobody:users`) so imported files stay writable
+from other containers and shares, then open `http://<tower-ip>:8787`.
+
+The container starts as root only to fix ownership of `/data` (recursively) and the top level
+of `/books` and `/downloads`, then runs the app as `PUID:PGID`. It does not recursively chown
+your existing library, so files created by another owner stay untouched.
+
+**Without the template:** create the container with the same port (`8787`), the three paths
+above and the `PUID`/`PGID`/`TZ` variables, using image
+`ghcr.io/daprkid/the-library:latest`.
+
+### Without Docker
+
+Requires Node.js 24+ (Shelfarr uses the built-in `node:sqlite` driver and has no native
+dependencies to compile).
+
+```bash
+npm install
+npm run build          # builds the React UI into web/dist
+npm start              # http://localhost:8787
+```
+
+For UI development run the API and Vite separately:
+
+```bash
+npm run dev            # API on :8787 with --watch
+npm run web            # UI on :5173, proxies /api to :8787
+```
+
+## Configuration
+
+| Variable            | Default        | Description                                  |
+| ------------------- | -------------- | -------------------------------------------- |
+| `PORT`              | `8787`         | HTTP port                                     |
+| `PUID` / `PGID`     | `1000`         | Owner of `/data`, `/books` and `/downloads` (Unraid: `99`/`100`) |
+| `UMASK`             | `022`          | Permission mask for newly created files       |
+| `TZ`                | `UTC`          | Container timezone                            |
+| `DATA_DIR`          | `./data`       | Database location                             |
+| `LIBRARY_PATH`      | `$DATA_DIR/library` | Default library root                     |
+| `DOWNLOADS_PATH`    | `$DATA_DIR/downloads` | Default download scratch folder        |
+| `INDEXER_TIMEOUT`   | `30000`        | Indexer request timeout in ms                 |
+| `CLIENT_TIMEOUT`    | `15000`        | Download client API timeout in ms             |
+| `QUEUE_TICK_MS`     | `3000`         | How often the queue worker polls clients      |
+| `AUTO_SEARCH_BATCH` | `5`            | Books searched per automatic-search run       |
+| `OPEN_LIBRARY_URL`  | `https://openlibrary.org` | Metadata endpoint                |
+
+Library root, download folder, naming template and preferred formats are also editable in
+**Settings → General** at runtime.
+
+## How it works
+
+- **Metadata** comes from [Open Library](https://openlibrary.org) (authors, works, covers).
+  Adding an author imports their bibliography; each work becomes a monitored book.
+- **Releases** come from enabled indexers. The built-in Project Gutenberg indexer uses the
+  public [Gutendex](https://gutendex.com) API and serves real, legally distributable EPUBs.
+  Newznab/Torznab indexers are queried over their standard `t=search` API.
+- **Grabbing** sends the release URL to a download client. The built-in client streams it
+  to the downloads folder; qBittorrent and SABnzbd are polled for progress.
+- **Importing** runs in a background worker every few seconds. On completion the file is
+  moved to the library as `{Author}/{Title} ({Year})`.{format}`, recorded in the database
+  and the book becomes **Available**. Downloads that never produce a file are marked failed.
+
+### API
+
+All endpoints live under `/api` and return JSON:
+
+```
+GET    /health
+GET    /authors                 GET /authors/:id          POST /authors
+PUT    /authors/:id             DELETE /authors/:id?deleteFiles=true
+GET    /authors/lookup?q=
+GET    /books?filter=wanted|available|downloading
+POST   /books                   GET /books/lookup?q=
+GET    /books/:id               PUT /books/:id            DELETE /books/:id
+GET    /books/:id/file          DELETE /books/:id/file
+GET    /books/:id/releases?q=
+POST   /releases/grab
+GET    /queue                   DELETE /queue/:id
+GET    /history                 GET /calendar
+GET|POST /indexers              PUT|DELETE /indexers/:id   POST /indexers/test
+GET|POST /clients               PUT|DELETE /clients/:id    POST /clients/test
+GET|PUT /settings               POST /system/prune
+GET    /automation              POST /automation/search
+```
+
+## Notes and limitations
+
+- **No authentication.** Shelfarr is designed for a trusted LAN or a reverse proxy that
+  adds auth. Do not expose it directly to the internet.
+- **No DRM handling.** Release files are imported as-is.
+- **Public-domain only out of the box.** The built-in indexer serves Project Gutenberg;
+  anything else requires indexers and download clients you configure yourself. Only use
+  sources you are entitled to.
+- The importer accepts a downloaded file or a folder containing one `epub/mobi/azw3/pdf/cbz`
+  file. Multi-file or nested archives are not unpacked.
+- **Automatic search is on by default.** A background worker searches up to 5 missing
+  monitored books per run, then waits for *Settings → Automation → interval* (60 minutes by
+  default). Books with no release cool down for 24 hours. Adding a book with "search right
+  away" grabs it immediately. Turn the setting off to keep grabbing fully manual.
+
+## Project layout
+
+```
+server/
+  index.js      Express app + static UI hosting
+  api.js        REST endpoints
+  db.js         Schema, settings, seed data (node:sqlite)
+  metadata.js   Open Library lookups
+  indexers.js   Gutenberg / Newznab / Torznab search + XML parsing
+  clients.js    Built-in downloader, qBittorrent, SABnzbd
+  grab.js       Shared grab path (queue row + client hand-off)
+  autosearch.js Background search of missing monitored books
+  queue.js      Download polling, import/naming, history
+web/            React + TypeScript UI (Vite)
+Dockerfile      Multi-stage build → node:24-alpine runtime
+docker/         entrypoint.sh (PUID/PGID/UMASK handling)
+docker-compose.yml
+unraid/         shelfarr.xml Unraid Docker template
+.github/        docker.yml workflow publishing the image to GHCR
+```

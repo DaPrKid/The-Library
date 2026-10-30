@@ -1,0 +1,150 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+
+/** Minimal data hook: fetch on mount and expose a reload function. */
+export function useApi<T>(loader: () => Promise<T>, deps: unknown[] = []) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const loaderRef = useRef(loader);
+  loaderRef.current = loader;
+
+  const reload = useCallback(() => {
+    let cancelled = false;
+    setLoading(true);
+    loaderRef.current()
+      .then((result) => { if (!cancelled) { setData(result); setError(null); } })
+      .catch((err) => { if (!cancelled) setError(err.message); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, deps);
+
+  useEffect(() => reload(), [reload]);
+  return { data, error, loading, reload, setData };
+}
+
+// ---------------- toasts ----------------
+type ToastKind = 'info' | 'success' | 'error';
+type Toast = { id: number; message: string; kind: ToastKind };
+let toastListeners: ((toast: Toast) => void)[] = [];
+let toastId = 0;
+
+export function toast(message: string, kind: ToastKind = 'info') {
+  const item = { id: ++toastId, message, kind };
+  toastListeners.forEach((fn) => fn(item));
+}
+
+export function ToastHost() {
+  const [items, setItems] = useState<Toast[]>([]);
+  useEffect(() => {
+    const listener = (item: Toast) => {
+      setItems((prev) => [...prev, item]);
+      setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== item.id)), 5200);
+    };
+    toastListeners.push(listener);
+    return () => { toastListeners = toastListeners.filter((fn) => fn !== listener); };
+  }, []);
+  return (
+    <div className="toasts">
+      {items.map((item) => (
+        <div key={item.id} className={`toast toast-${item.kind}`}>{item.message}</div>
+      ))}
+    </div>
+  );
+}
+
+// ---------------- shared UI ----------------
+export function Modal({ title, onClose, children, footer, wide }: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+  wide?: boolean;
+}) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+  }, [onClose]);
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+        <header className="modal-header">
+          <h2>{title}</h2>
+          <button className="icon-btn" onClick={onClose} aria-label="Close">×</button>
+        </header>
+        <div className="modal-body">{children}</div>
+        {footer && <footer className="modal-footer">{footer}</footer>}
+      </div>
+    </div>
+  );
+}
+
+export function StatusBadge({ status }: { status: string }) {
+  const label: Record<string, string> = {
+    available: 'Available',
+    downloading: 'Downloading',
+    wanted: 'Missing',
+    missing: 'Missing',
+    imported: 'Imported',
+    failed: 'Failed',
+    queued: 'Queued',
+  };
+  return <span className={`badge badge-${status}`}>{label[status] || status}</span>;
+}
+
+export function Progress({ value }: { value: number }) {
+  return (
+    <div className="progress" role="progressbar" aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={100}>
+      <div className="progress-bar" style={{ width: `${Math.max(2, Math.min(100, value))}%` }} />
+    </div>
+  );
+}
+
+export function Empty({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
+  return (
+    <div className="empty">
+      <div className="empty-mark">✦</div>
+      <h3>{title}</h3>
+      {hint && <p>{hint}</p>}
+      {action}
+    </div>
+  );
+}
+
+export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (next: boolean) => void; label?: string }) {
+  return (
+    <button
+      type="button"
+      className={`toggle ${checked ? 'on' : ''}`}
+      role="switch"
+      aria-checked={checked}
+      aria-label={label || 'Toggle'}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="toggle-knob" />
+    </button>
+  );
+}
+
+export function Cover({ url, title, size = 'md' }: { url?: string; title: string; size?: 'sm' | 'md' | 'lg' }) {
+  const [failed, setFailed] = useState(false);
+  const initials = title.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  if (url && !failed) {
+    return <img className={`cover cover-${size}`} src={url} alt="" loading="lazy" onError={() => setFailed(true)} />;
+  }
+  return <div className={`cover cover-${size} cover-fallback`}>{initials || '?'}</div>;
+}
+
+export function Spinner() {
+  return <div className="spinner" aria-label="Loading" />;
+}
+
+export function Loading({ label = 'Loading…' }: { label?: string }) {
+  return <div className="loading"><Spinner /><span>{label}</span></div>;
+}

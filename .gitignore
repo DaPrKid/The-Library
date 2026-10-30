@@ -1,0 +1,14 @@
+node_modules/
+web/node_modules/
+web/dist/
+data/
+books/
+downloads/
+.env
+*.log
+.DS_Store
+web/tsconfig.tsbuildinfo
+*.tsbuildinfo
+
+# local GitHub CLI credentials (never commit)
+.ghconfig/

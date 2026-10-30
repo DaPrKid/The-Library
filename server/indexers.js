@@ -1,0 +1,196 @@
+// Indexers: Project Gutenberg (built-in, keyless), Newznab and Torznab.
+import { getSettings } from './db.js';
+
+const TIMEOUT = Number(process.env.INDEXER_TIMEOUT || 30000);
+
+/** Turn a catalog title into something an indexer search handles well. */
+export function cleanQuery(title = '') {
+  let t = String(title).replace(/\([^)]*\)/g, ' ');
+  const main = t.split(';')[0];
+  if (main.trim().split(/\s+/).length >= 2) t = main;
+  const colon = t.split(':');
+  if (colon.length > 1 && colon[0].trim().split(/\s+/).length >= 2) t = colon[0];
+  return t.replace(/[.,!?]+$/, '').replace(/\s+/g, ' ').trim();
+}
+
+const FORMAT_HINTS = [
+  ['epub', /\.epub\b|epub/i],
+  ['mobi', /\.mobi\b|mobi/i],
+  ['azw3', /\.azw3\b|azw3/i],
+  ['pdf', /\.pdf\b|pdf/i],
+  ['cbz', /\.cbz\b|comic/i],
+];
+
+export function detectFormat(text = '') {
+  for (const [format, re] of FORMAT_HINTS) if (re.test(text)) return format;
+  return 'epub';
+}
+
+/** Rank releases by the user's preferred format order, then by size. */
+export function rankReleases(releases, preferredFormat) {
+  const order = String(preferredFormat || '')
+    .split(',').map((f) => f.trim().toLowerCase()).filter(Boolean);
+  return releases.sort((a, b) => {
+    const ai = order.indexOf(a.format);
+    const bi = order.indexOf(b.format);
+    const ar = ai === -1 ? order.length + 1 : ai;
+    const br = bi === -1 ? order.length + 1 : bi;
+    if (ar !== br) return ar - br;
+    return (b.size || 0) - (a.size || 0);
+  });
+}
+
+export function isFormatAllowed(release, preferredFormat) {
+  const allowed = String(preferredFormat || '').split(',').map((f) => f.trim().toLowerCase()).filter(Boolean);
+  if (!allowed.length) return true;
+  return allowed.includes(String(release.format || '').toLowerCase());
+}
+
+async function fetchText(url, headers = {}) {
+  let lastError;
+  // Public indexers rate limit aggressively; one polite retry smooths over 429/503.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'Shelfarr/1.0', ...headers },
+        signal: AbortSignal.timeout(TIMEOUT),
+        redirect: 'follow',
+      });
+      if (res.status === 429 || res.status === 503) {
+        lastError = new Error(`Indexer is rate limited (HTTP ${res.status}). Try again in a moment.`);
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        continue;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(url).host}`);
+      return await res.text();
+    } catch (err) {
+      lastError = err;
+      if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+        throw new Error(`No response within ${Math.round(TIMEOUT / 1000)}s`);
+      }
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+  }
+  throw lastError;
+}
+
+const decode = (s = '') => s
+  .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+  .replace(/&amp;/g, '&')
+  .trim();
+
+function tag(block, name) {
+  const m = block.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i'));
+  return m ? decode(m[1]) : '';
+}
+
+function attr(block, name, attribute = 'value') {
+  const patterns = [
+    new RegExp(`<(?:[\\w]+:)?attr[^>]*name="${name}"[^>]*${attribute}="([^"]*)"`, 'i'),
+    new RegExp(`<[\\w:]*${name}[^>]*${attribute}="([^"]*)"`, 'i'),
+  ];
+  for (const re of patterns) {
+    const m = block.match(re);
+    if (m) return decode(m[1]);
+  }
+  return '';
+}
+
+/** Small parser for Newznab/Torznab RSS <item> blocks. */
+export function parseNewznab(xml) {
+  const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)].map((m) => m[1]);
+  return items.map((block) => {
+    const title = tag(block, 'title');
+    const link = attr(block, 'enclosure', 'url') || tag(block, 'link');
+    const size = Number(attr(block, 'size') || tag(block, 'size') || 0);
+    const guid = tag(block, 'guid') || link;
+    return {
+      title,
+      size,
+      downloadUrl: link,
+      guid,
+      pubDate: tag(block, 'pubDate') || null,
+      format: detectFormat(`${title} ${tag(block, 'category')}`),
+      category: tag(block, 'category'),
+    };
+  }).filter((r) => r.title && r.downloadUrl);
+}
+
+async function searchGutenberg(indexer, query) {
+  const base = (indexer.url || 'https://gutendex.com').replace(/\/+$/, '');
+  const data = JSON.parse(await fetchText(`${base}/books?search=${encodeURIComponent(query)}`));
+  return (data.results || []).slice(0, 15).map((book) => {
+    const formats = book.formats || {};
+    const epub = formats['application/epub+zip'];
+    const fb2 = formats['application/x-mobipocket-ebook'];
+    const pdf = formats['application/pdf'];
+    const fileUrl = epub || fb2 || pdf;
+    if (!fileUrl) return null;
+    const author = book.authors?.[0]?.name || 'Unknown';
+    const format = epub ? 'epub' : fb2 ? 'mobi' : 'pdf';
+    return {
+      title: `${book.title} - ${author}`,
+      bookTitle: book.title,
+      authorName: author,
+      size: 0,
+      downloadUrl: fileUrl,
+      guid: `gutenberg-${book.id}-${format}`,
+      pubDate: null,
+      format,
+      category: 'Books/Ebooks',
+      indexerId: indexer.id,
+      indexerName: indexer.name,
+      source: 'Project Gutenberg',
+      language: book.languages?.[0] || '',
+      downloads: book.download_count || 0,
+    };
+  }).filter(Boolean);
+}
+
+async function searchNewznab(indexer, query) {
+  const base = (indexer.url || '').replace(/\/+$/, '');
+  if (!base) throw new Error('Indexer URL is not configured');
+  const cats = indexer.categories || '7000,7020';
+  const url = `${base}/api?t=search&extended=1&apikey=${encodeURIComponent(indexer.api_key || '')}`
+    + `&q=${encodeURIComponent(query)}&cat=${encodeURIComponent(cats)}`;
+  return parseNewznab(await fetchText(url)).map((r) => ({
+    ...r,
+    indexerId: indexer.id,
+    indexerName: indexer.name,
+    source: indexer.name,
+  }));
+}
+
+export async function searchIndexer(indexer, query) {
+  if (!indexer.enabled) return [];
+  if (indexer.type === 'gutenberg') return searchGutenberg(indexer, query);
+  if (indexer.type === 'newznab' || indexer.type === 'torznab') return searchNewznab(indexer, query);
+  return [];
+}
+
+/** Search every enabled indexer for a book, collecting per-indexer errors. */
+export async function searchAll(indexers, query) {
+  const preferred = getSettings().preferredFormat;
+  const results = await Promise.all(indexers.map(async (indexer) => {
+    try {
+      return { indexer, releases: await searchIndexer(indexer, query) };
+    } catch (err) {
+      return { indexer, releases: [], error: err.message };
+    }
+  }));
+
+  const releases = rankReleases(results.flatMap((r) => r.releases), preferred);
+  const errors = results.filter((r) => r.error).map((r) => ({ indexer: r.indexer.name, error: r.error }));
+  return { releases, errors };
+}
+
+export async function testIndexer(indexer) {
+  try {
+    const releases = await searchIndexer({ ...indexer, enabled: 1 }, 'the time machine');
+    return { ok: true, message: `Connected. ${releases.length} result${releases.length === 1 ? '' : 's'} for a test query.` };
+  } catch (err) {
+    return { ok: false, message: err.message };
+  }
+}

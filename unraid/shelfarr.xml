@@ -1,0 +1,81 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Shelfarr</Name>
+  <Repository>ghcr.io/daprkid/the-library:latest</Repository>
+  <Registry>https://github.com/DaPrKid/The-Library/pkgs/container/the-library</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/DaPrKid/The-Library/issues</Support>
+  <Project>https://github.com/DaPrKid/The-Library</Project>
+  <Overview>Shelfarr is a Sonarr/Readarr-style book manager: track authors and books, search indexers, download and import ebooks into a tidy library. Includes a built-in public-domain indexer (Project Gutenberg) and a built-in downloader, so it works with no extra accounts.</Overview>
+  <Category>MediaApp:Books Tools:Utilities</Category>
+  <WebUI>http://[IP]:[PORT:8787]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/DaPrKid/The-Library/main/unraid/shelfarr.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/DaPrKid/The-Library/main/unraid/icon.png</Icon>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Description>Shelfarr keeps a library of authors and books, knows which monitored books are missing, and can search for releases automatically in the background (Settings → Automation). Finished downloads are imported as {Author}/{Title} ({Year}).{format} into your books share. The container runs as PUID/PGID so files on the array stay owned by your user.</Description>
+  <Networking>
+    <Mode>bridge</Mode>
+    <Publish>
+      <Port>
+        <HostPort>8787</HostPort>
+        <ContainerPort>8787</ContainerPort>
+        <Protocol>tcp</Protocol>
+      </Port>
+    </Publish>
+  </Networking>
+  <Data>
+    <Volume>
+      <HostDir>/mnt/user/appdata/shelfarr</HostDir>
+      <ContainerDir>/data</ContainerDir>
+      <Mode>rw</Mode>
+    </Volume>
+    <Volume>
+      <HostDir>/mnt/user/books</HostDir>
+      <ContainerDir>/books</ContainerDir>
+      <Mode>rw</Mode>
+    </Volume>
+    <Volume>
+      <HostDir>/mnt/user/downloads</HostDir>
+      <ContainerDir>/downloads</ContainerDir>
+      <Mode>rw</Mode>
+    </Volume>
+  </Data>
+  <Environment>
+    <Variable>
+      <Value>1000</Value>
+      <Name>PUID</Name>
+      <Mode/>
+    </Variable>
+    <Variable>
+      <Value>1000</Value>
+      <Name>PGID</Name>
+      <Mode/>
+    </Variable>
+    <Variable>
+      <Value>022</Value>
+      <Name>UMASK</Name>
+      <Mode/>
+    </Variable>
+    <Variable>
+      <Value>UTC</Value>
+      <Name>TZ</Name>
+      <Mode/>
+    </Variable>
+  </Environment>
+  <Config Name="Web UI port" Target="8787" Default="8787" Mode="tcp" Description="Port for the Shelfarr web interface." Type="Port" Display="always" Required="true" Mask="false">8787</Config>
+  <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/shelfarr" Mode="rw" Description="SQLite database and settings. Keep this on the cache/appdata share." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/shelfarr</Config>
+  <Config Name="Books" Target="/books" Default="/mnt/user/books" Mode="rw" Description="Library root. Imported books land in {Author}/{Title} ({Year}).{format} below this folder." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/books</Config>
+  <Config Name="Downloads" Target="/downloads" Default="/mnt/user/downloads" Mode="rw" Description="Scratch space for in-flight downloads. Finished files are moved into Books." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/downloads</Config>
+  <Config Name="PUID" Target="PUID" Default="1000" Mode="" Description="User ID that owns the library. On Unraid use 99 for nobody." Type="Variable" Display="always" Required="true" Mask="false">1000</Config>
+  <Config Name="PGID" Target="PGID" Default="1000" Mode="" Description="Group ID that owns the library. On Unraid use 100 for users." Type="Variable" Display="always" Required="true" Mask="false">1000</Config>
+  <Config Name="UMASK" Target="UMASK" Default="022" Mode="" Description="File creation mask for imported books." Type="Variable" Display="advanced" Required="false" Mask="false">022</Config>
+  <Config Name="TZ" Target="TZ" Default="UTC" Mode="" Description="Container timezone, for example Europe/London." Type="Variable" Display="always" Required="false" Mask="false">UTC</Config>
+</Container>

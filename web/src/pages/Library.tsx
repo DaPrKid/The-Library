@@ -1,0 +1,134 @@
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api, yearOf } from '../lib/api';
+import type { Author, Book } from '../lib/api';
+import { AddAuthor } from '../components/AddAuthor';
+import { AddBook } from '../components/AddBook';
+import { ReleaseSearch } from '../components/AddAuthor';
+import { Cover, Empty, Loading, StatusBadge } from '../components/ui';
+import { useApi } from '../components/ui';
+
+export default function Library() {
+  const authors = useApi(() => api.authors(), []);
+  const books = useApi(() => api.books(), []);
+  const [tab, setTab] = useState<'authors' | 'books'>('authors');
+  const [filter, setFilter] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [addingBook, setAddingBook] = useState(false);
+  const [searching, setSearching] = useState<Book | null>(null);
+
+  const filteredAuthors = useMemo(() => {
+    const list = authors.data || [];
+    if (!filter.trim()) return list;
+    const q = filter.toLowerCase();
+    return list.filter((a) => a.name.toLowerCase().includes(q));
+  }, [authors.data, filter]);
+
+  const filteredBooks = useMemo(() => {
+    const list = books.data || [];
+    const q = filter.trim().toLowerCase();
+    return q ? list.filter((b) => `${b.title} ${b.author_name}`.toLowerCase().includes(q)) : list;
+  }, [books.data, filter]);
+
+  const refresh = () => { authors.reload(); books.reload(); };
+
+  const stats = useMemo(() => {
+    const list = books.data || [];
+    return {
+      books: list.length,
+      available: list.filter((b) => b.hasFile).length,
+      missing: list.filter((b) => b.monitored && !b.hasFile).length,
+    };
+  }, [books.data]);
+
+  return (
+    <div className="page">
+      <header className="page-header">
+        <div>
+          <h1>Library</h1>
+          <p className="muted small">{stats.books} books · {stats.available} available · {stats.missing} missing</p>
+        </div>
+        <div className="page-actions">
+          <input className="input input-search" placeholder="Filter library" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <button className="btn" onClick={() => setAddingBook(true)}>+ Add book</button>
+          <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add author</button>
+        </div>
+      </header>
+
+      <div className="tabs">
+        <button className={tab === 'authors' ? 'tab active' : 'tab'} onClick={() => setTab('authors')}>Authors</button>
+        <button className={tab === 'books' ? 'tab active' : 'tab'} onClick={() => setTab('books')}>Books</button>
+      </div>
+
+      {(authors.loading || books.loading) && <Loading />}
+      {(authors.error || books.error) && <div className="alert alert-error">{authors.error || books.error}</div>}
+
+      {tab === 'authors' && !authors.loading && (
+        filteredAuthors.length === 0 ? (
+          <Empty title={filter ? 'No authors match that filter' : 'Your library is empty'}
+            hint={filter ? 'Try a different name.' : 'Add an author to import their bibliography and start automating.'}
+            action={!filter ? <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add your first author</button> : undefined} />
+        ) : (
+          <div className="author-grid">
+            {filteredAuthors.map((author) => <AuthorCard key={author.id} author={author} />)}
+          </div>
+        )
+      )}
+
+      {tab === 'books' && !books.loading && (
+        filteredBooks.length === 0 ? (
+          <Empty title="No books yet" hint="Add an author to pull in their bibliography, or add a single book."
+            action={<button className="btn btn-primary" onClick={() => setAddingBook(true)}>+ Add a book</button>} />
+        ) : (
+          <div className="book-grid">
+            {filteredBooks.map((book) => (
+              <div key={book.id} className="book-card">
+                <Cover url={book.cover_url} title={book.title} />
+                <div className="book-meta">
+                  <div className="book-title" title={book.title}>{book.title}</div>
+                  <div className="muted small">{book.author_name}{book.release_date ? ` · ${yearOf(book.release_date)}` : ''}</div>
+                  <div className="book-footer">
+                    <StatusBadge status={book.status} />
+                    {book.hasFile ? (
+                      <a className="btn btn-xs" href={`/api/books/${book.id}/file`}>Download</a>
+                    ) : (
+                      <button className="btn btn-xs" onClick={() => setSearching(book)}>Search</button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      )}
+
+      {adding && <AddAuthor onClose={() => setAdding(false)} onAdded={refresh} />}
+      {addingBook && <AddBook onClose={() => setAddingBook(false)} onAdded={refresh} />}
+      {searching && <ReleaseSearch bookId={searching.id} bookTitle={searching.title} onClose={() => { setSearching(null); refresh(); }} />}
+    </div>
+  );
+}
+
+function AuthorCard({ author }: { author: Author }) {
+  const initials = author.name.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  const missing = (author.book_count || 0) - (author.file_count || 0);
+  return (
+    <Link to={`/author/${author.id}`} className="author-card">
+      {author.image_url ? (
+        <img className="author-avatar" src={author.image_url} alt="" loading="lazy" />
+      ) : (
+        <div className="author-avatar author-avatar-fallback">{initials}</div>
+      )}
+      <div className="author-meta">
+        <div className="author-name">{author.name}</div>
+        <div className="muted small">
+          {author.book_count || 0} book{(author.book_count || 0) === 1 ? '' : 's'} · {author.file_count || 0} file{(author.file_count || 0) === 1 ? '' : 's'}
+        </div>
+        <div className="author-tags">
+          {author.monitored ? <span className="dot dot-on" title="Monitored" /> : <span className="dot" title="Unmonitored" />}
+          {missing > 0 && <span className="chip chip-warn">{missing} missing</span>}
+        </div>
+      </div>
+    </Link>
+  );
+}

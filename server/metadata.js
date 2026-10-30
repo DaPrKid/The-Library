@@ -1,0 +1,88 @@
+// Metadata lookups backed by the Open Library API (no key required).
+const OPEN_LIBRARY = process.env.OPEN_LIBRARY_URL || 'https://openlibrary.org';
+const COVERS = 'https://covers.openlibrary.org';
+const TIMEOUT = Number(process.env.METADATA_TIMEOUT || 12000);
+
+async function fetchJson(url) {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'Shelfarr/1.0 (book manager)' },
+    signal: AbortSignal.timeout(TIMEOUT),
+  });
+  if (!res.ok) throw new Error(`Open Library responded ${res.status}`);
+  return res.json();
+}
+
+export function sortName(name = '') {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length < 2) return name.trim();
+  const last = parts.pop();
+  return `${last}, ${parts.join(' ')}`;
+}
+
+const clean = (s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
+
+export async function searchAuthors(query) {
+  const url = `${OPEN_LIBRARY}/search/authors.json?q=${encodeURIComponent(query)}&limit=10`;
+  const data = await fetchJson(url);
+  return (data.docs || []).map((d) => {
+    const key = (d.key || '').replace(/^\/authors\//, '');
+    return {
+      foreignId: key,
+      name: clean(d.name),
+      sortName: sortName(clean(d.name)),
+      description: clean(d.top_work ? `Known for "${d.top_work}".` : ''),
+      workCount: d.work_count || 0,
+      topWork: clean(d.top_work),
+      birthDate: d.birth_date || '',
+      deathDate: d.death_date || '',
+      imageUrl: '',
+    };
+  }).filter((a) => a.foreignId && a.name);
+}
+
+export async function searchBooks(query) {
+  const url = `${OPEN_LIBRARY}/search.json?q=${encodeURIComponent(query)}&limit=15&fields=key,title,author_name,author_key,first_publish_year,cover_i,subject,edition_count`;
+  const data = await fetchJson(url);
+  return (data.docs || []).map((d) => ({
+    foreignId: (d.key || '').replace(/^\/works\//, ''),
+    title: clean(d.title),
+    authorKey: d.author_key?.[0] || '',
+    authorName: clean(d.author_name?.[0] || ''),
+    releaseDate: d.first_publish_year ? `${d.first_publish_year}-01-01` : null,
+    coverUrl: d.cover_i ? `${COVERS}/b/id/${d.cover_i}-L.jpg` : '',
+    overview: '',
+  })).filter((b) => b.foreignId && b.title);
+}
+
+export async function getAuthorWorks(authorKey, limit = 60) {
+  const key = authorKey.replace(/^\/authors\//, '');
+  const url = `${OPEN_LIBRARY}/authors/${key}/works.json?limit=${limit}`;
+  const data = await fetchJson(url);
+  const entries = data.entries || [];
+  return entries.map((w) => {
+    const coverId = Array.isArray(w.covers) ? w.covers.find((c) => c > 0) : null;
+    const date = clean(w.first_publish_date || '') || null;
+    return {
+      foreignId: (w.key || '').replace(/^\/works\//, ''),
+      title: clean(w.title),
+      sortTitle: clean(w.title).toLowerCase().replace(/^(the|a|an)\s+/, ''),
+      releaseDate: normalizeDate(date),
+      overview: typeof w.description === 'string' ? clean(w.description) : (w.description?.value || ''),
+      coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
+    };
+  }).filter((w) => w.foreignId && w.title);
+}
+
+export function normalizeDate(value) {
+  if (!value) return null;
+  const s = String(value).trim();
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const yearMonth = s.match(/^(\d{4})-(\d{2})$/);
+  if (yearMonth) return `${yearMonth[1]}-${yearMonth[2]}-01`;
+  const year = s.match(/^(\d{4})$/);
+  if (year) return `${year[1]}-01-01`;
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+  return null;
+}

@@ -1,0 +1,468 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { all, get, run, now, bool, getSettings, setSettings, logEvent, paths } from './db.js';
+import { searchAuthors, getAuthorWorks, searchBooks, sortName } from './metadata.js';
+import { searchAll, testIndexer, isFormatAllowed, cleanQuery } from './indexers.js';
+import { testClient, clientTypes } from './clients.js';
+import { grabRelease } from './grab.js';
+import { runAutoSearch, automationState } from './autosearch.js';
+
+export const api = express.Router();
+api.use(express.json({ limit: '1mb' }));
+
+const asInt = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+const sanitizeFolder = (name) => String(name).replace(/[<>:"/\\|?*]/g, '').trim();
+const sortTitleOf = (title) => String(title).toLowerCase().replace(/^(the|a|an)\s+/, '').replace(/\s+/g, ' ').trim();
+const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((err) => {
+  console.error(`[api] ${req.method} ${req.path}:`, err.message);
+  if (!res.headersSent) res.status(500).json({ error: err.message });
+});
+
+const authorWithCounts = `
+  SELECT a.*,
+    (SELECT COUNT(*) FROM books b WHERE b.author_id = a.id) AS book_count,
+    (SELECT COUNT(*) FROM book_files f JOIN books b ON b.id = f.book_id WHERE b.author_id = a.id) AS file_count
+  FROM authors a`;
+
+function bookRow(book) {
+  const file = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
+  return { ...book, monitored: !!book.monitored, file: file || null, hasFile: !!file };
+}
+
+const bookWithFile = `
+  SELECT b.*, a.name AS author_name,
+    f.path AS file_path, f.size AS file_size, f.format AS file_format, f.added_at AS file_added_at
+  FROM books b JOIN authors a ON a.id = b.author_id
+  LEFT JOIN book_files f ON f.book_id = b.id`;
+
+// ---------------- status ----------------
+api.get('/health', (_req, res) => {
+  res.json({
+    name: 'Shelfarr',
+    version: '1.0.0',
+    time: new Date().toISOString(),
+    counts: {
+      authors: get('SELECT COUNT(*) AS n FROM authors').n,
+      books: get('SELECT COUNT(*) AS n FROM books').n,
+      files: get('SELECT COUNT(*) AS n FROM book_files').n,
+      queued: get("SELECT COUNT(*) AS n FROM queue WHERE status IN ('queued','downloading')").n,
+    },
+  });
+});
+
+// ---------------- authors ----------------
+api.get('/authors', (_req, res) => {
+  const authors = all(`${authorWithCounts} ORDER BY a.sort_name COLLATE NOCASE`);
+  res.json(authors.map((a) => ({ ...a, monitored: !!a.monitored })));
+});
+
+api.get('/authors/lookup', wrap(async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) return res.json([]);
+  const results = await searchAuthors(q);
+  const existing = new Set(all('SELECT foreign_id FROM authors').map((r) => r.foreign_id));
+  res.json(results.map((r) => ({ ...r, alreadyAdded: existing.has(r.foreignId) })));
+}));
+
+api.get('/authors/:id', (req, res) => {
+  const author = get(`${authorWithCounts} WHERE a.id = ?`, req.params.id);
+  if (!author) return res.status(404).json({ error: 'Author not found' });
+  const books = all(`${bookWithFile} WHERE b.author_id = ? ORDER BY COALESCE(b.release_date, '9999') ASC, b.sort_title`, req.params.id);
+  res.json({ ...author, monitored: !!author.monitored, books: books.map(bookRow) });
+});
+
+api.post('/authors', wrap(async (req, res) => {
+  const { foreignId, name, monitored = true } = req.body || {};
+  if (!foreignId || !name) return res.status(400).json({ error: 'foreignId and name are required' });
+  if (get('SELECT id FROM authors WHERE foreign_id = ?', foreignId)) {
+    return res.status(409).json({ error: 'Author is already in the library' });
+  }
+
+  let works = [];
+  let warning = null;
+  try {
+    works = await getAuthorWorks(foreignId);
+  } catch (err) {
+    warning = `Author added, but fetching their bibliography failed: ${err.message}`;
+  }
+
+  const info = run(
+    'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
+    foreignId, name, sortName(name), req.body.description || '', req.body.imageUrl || '',
+    bool(monitored), path.join(getSettings().rootFolder, name.replace(/[<>:"/\\|?*]/g, '')),
+    now()
+  );
+  const authorId = Number(info.lastInsertRowid);
+  const insertBook = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
+  for (const work of works) {
+    run(insertBook, authorId, work.foreignId, work.title, work.sortTitle, work.releaseDate,
+      work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
+  }
+  logEvent('authorAdded', name, `Added author with ${works.length} book${works.length === 1 ? '' : 's'}`, null);
+  res.status(201).json({ id: authorId, booksAdded: works.length, warning });
+}));
+
+api.put('/authors/:id', (req, res) => {
+  const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
+  if (!author) return res.status(404).json({ error: 'Author not found' });
+  const monitored = req.body.monitored === undefined ? !!author.monitored : !!req.body.monitored;
+  run('UPDATE authors SET monitored = ? WHERE id = ?', bool(monitored), author.id);
+  if (req.body.monitorBooks) run('UPDATE books SET monitored = ? WHERE author_id = ?', bool(monitored), author.id);
+  res.json({ ...get(`${authorWithCounts} WHERE a.id = ?`, author.id) });
+});
+
+api.delete('/authors/:id', (req, res) => {
+  const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
+  if (!author) return res.status(404).json({ error: 'Author not found' });
+  if (req.query.deleteFiles === 'true') {
+    for (const file of all('SELECT f.path FROM book_files f JOIN books b ON b.id = f.book_id WHERE b.author_id = ?', author.id)) {
+      try { fs.rmSync(file.path, { force: true }); } catch { /* ignore */ }
+    }
+    const folder = path.join(getSettings().rootFolder, author.folder || author.name);
+    if (folder.startsWith(getSettings().rootFolder) && fs.existsSync(folder)) {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  }
+  run('DELETE FROM authors WHERE id = ?', author.id);
+  logEvent('authorDeleted', author.name, 'Removed author from the library');
+  res.json({ ok: true });
+});
+
+// ---------------- books ----------------
+api.get('/books', (req, res) => {
+  const { filter = 'all', authorId } = req.query;
+  const clauses = [];
+  const params = [];
+  if (authorId) { clauses.push('b.author_id = ?'); params.push(authorId); }
+  if (filter === 'wanted') {
+    clauses.push("(b.monitored = 1 AND f.id IS NULL AND b.status IN ('wanted','missing'))");
+  } else if (filter === 'available') {
+    clauses.push('f.id IS NOT NULL');
+  } else if (filter === 'downloading') {
+    clauses.push("b.status = 'downloading'");
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = all(`${bookWithFile} ${where} ORDER BY COALESCE(b.release_date,'9999') ASC`, ...params);
+  res.json(rows.map(bookRow));
+});
+
+api.get('/books/lookup', wrap(async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) return res.json([]);
+  const results = await searchBooks(q);
+  const existing = new Set(all('SELECT foreign_id FROM books').map((r) => r.foreign_id));
+  res.json(results.map((r) => ({ ...r, alreadyAdded: existing.has(r.foreignId) })));
+}));
+
+/** Add a single book; its author is created on the way if needed. */
+api.post('/books', wrap(async (req, res) => {
+  const {
+    foreignId, title, authorKey, authorName, releaseDate = null,
+    coverUrl = '', overview = '', monitored = true, searchNow = false,
+  } = req.body || {};
+  if (!foreignId || !title) return res.status(400).json({ error: 'foreignId and title are required' });
+
+  let author = authorKey ? get('SELECT * FROM authors WHERE foreign_id = ?', authorKey) : null;
+  let authorCreated = false;
+  if (!author) {
+    const name = String(authorName || '').trim();
+    if (!name) return res.status(400).json({ error: 'authorName is required when the author is new' });
+    const info = run(
+      'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
+      authorKey || `local-${Date.now()}`, name, sortName(name), '', '',
+      bool(true), path.join(getSettings().rootFolder, sanitizeFolder(name)), now()
+    );
+    author = get('SELECT * FROM authors WHERE id = ?', Number(info.lastInsertRowid));
+    authorCreated = true;
+    logEvent('authorAdded', name, 'Added author with a single book');
+  }
+
+  const duplicate = get('SELECT * FROM books WHERE author_id = ? AND foreign_id = ?', author.id, foreignId);
+  if (duplicate) {
+    return res.status(409).json({ error: `“${duplicate.title}” is already in the library`, bookId: duplicate.id });
+  }
+
+  const info = run(
+    'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    author.id, foreignId, title, sortTitleOf(title), releaseDate, overview, coverUrl, bool(monitored), 'wanted', now()
+  );
+  const bookId = Number(info.lastInsertRowid);
+  logEvent('bookAdded', title, `Added to ${author.name}`, bookId);
+
+  // The book is committed before any search so a failed grab never loses the add.
+  let queued = null;
+  let warning = null;
+  if (searchNow) {
+    try {
+      const settings = getSettings();
+      const { releases, errors } = await searchAll(indexerRows(), cleanQuery(title));
+      const allowed = releases.filter((r) => isFormatAllowed(r, settings.preferredFormat));
+      if (allowed.length) queued = await grabRelease(bookId, allowed[0], null);
+      else if (errors.length) warning = `Book added, but the search failed: ${errors[0].indexer}: ${errors[0].error}`;
+      else warning = 'Book added, but no releases were found yet — it is in Wanted.';
+    } catch (err) {
+      warning = `Book added, but the release search failed: ${err.message}`;
+    }
+  }
+
+  res.status(201).json({ id: bookId, authorId: author.id, authorCreated, monitored: !!monitored, queued, warning });
+}));
+
+api.get('/books/:id', (req, res) => {
+  const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+  res.json(bookRow(book));
+});
+
+api.put('/books/:id', (req, res) => {
+  const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+  if (req.body.monitored !== undefined) {
+    run('UPDATE books SET monitored = ? WHERE id = ?', bool(req.body.monitored), book.id);
+  }
+  res.json(bookRow(get(`${bookWithFile} WHERE b.id = ?`, book.id)));
+});
+
+api.delete('/books/:id', (req, res) => {
+  const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+  run('DELETE FROM books WHERE id = ?', book.id);
+  res.json({ ok: true });
+});
+
+api.delete('/books/:id/file', (req, res) => {
+  const file = get('SELECT * FROM book_files WHERE book_id = ?', req.params.id);
+  if (!file) return res.status(404).json({ error: 'Book has no file' });
+  try { fs.rmSync(file.path, { force: true }); } catch { /* ignore */ }
+  run('DELETE FROM book_files WHERE id = ?', file.id);
+  run("UPDATE books SET status = 'wanted' WHERE id = ?", req.params.id);
+  logEvent('fileDeleted', null, `Deleted ${path.basename(file.path)}`, Number(req.params.id));
+  res.json({ ok: true });
+});
+
+api.get('/books/:id/file', (req, res) => {
+  const file = get('SELECT * FROM book_files WHERE book_id = ?', req.params.id);
+  if (!file || !fs.existsSync(file.path)) return res.status(404).json({ error: 'File not found on disk' });
+  res.download(file.path, path.basename(file.path));
+});
+
+// ---------------- search + grab ----------------
+function indexerRows() {
+  return all('SELECT * FROM indexers WHERE enabled = 1 ORDER BY priority ASC, name COLLATE NOCASE');
+}
+
+api.get('/books/:id/releases', wrap(async (req, res) => {
+  const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+  const settings = getSettings();
+  const query = String(req.query.q || '').trim() || cleanQuery(book.title);
+  const { releases, errors } = await searchAll(indexerRows(), query);
+  const filtered = releases.filter((r) => isFormatAllowed(r, settings.preferredFormat));
+  res.json({
+    book: { id: book.id, title: book.title, author: book.author_name },
+    query,
+    releases: filtered,
+    rejected: releases.length - filtered.length,
+    errors,
+  });
+}));
+
+api.post('/releases/grab', wrap(async (req, res) => {
+  try {
+    const row = await grabRelease(req.body?.bookId, req.body?.release, req.body?.clientId);
+    res.status(201).json(row);
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message, queueId: err.queueId });
+    throw err;
+  }
+}));
+
+// ---------------- queue ----------------
+api.get('/queue', (_req, res) => {
+  const rows = all(`
+    SELECT q.*, c.name AS client_name, c.type AS client_type, b.cover_url
+    FROM queue q
+    LEFT JOIN clients c ON c.id = q.client_id
+    LEFT JOIN books b ON b.id = q.book_id
+    WHERE q.status IN ('queued','downloading','failed')
+    ORDER BY q.id DESC`);
+  res.json(rows);
+});
+
+api.delete('/queue/:id', wrap(async (req, res) => {
+  const row = get('SELECT * FROM queue WHERE id = ?', req.params.id);
+  if (!row) return res.status(404).json({ error: 'Queue item not found' });
+  const client = row.client_id ? get('SELECT * FROM clients WHERE id = ?', row.client_id) : null;
+  if (client && row.status !== 'imported') {
+    const { removeFromClient } = await import('./clients.js');
+    await removeFromClient(row, client);
+  }
+  if (req.query.blocklist === 'true') logEvent('blocklisted', row.book_title, `Blocked release ${row.title}`, row.book_id);
+  run('DELETE FROM queue WHERE id = ?', row.id);
+  if (row.book_id) {
+    run("UPDATE books SET status = 'wanted' WHERE id = ? AND NOT EXISTS (SELECT 1 FROM book_files WHERE book_id = ?)", row.book_id, row.book_id);
+  }
+  logEvent('queueRemoved', row.book_title, `Removed ${row.title} from the queue`, row.book_id);
+  res.json({ ok: true });
+}));
+
+api.post('/queue/:id/import', wrap(async (req, res) => {
+  const row = get('SELECT * FROM queue WHERE id = ?', req.params.id);
+  if (!row) return res.status(404).json({ error: 'Queue item not found' });
+  if (!row.download_path) return res.status(400).json({ error: 'Download has no local path yet' });
+  const { tickQueue } = await import('./queue.js');
+  run("UPDATE queue SET status = 'downloading', progress = 99, updated_at = ? WHERE id = ?", now(), row.id);
+  await tickQueue();
+  res.json(get('SELECT * FROM queue WHERE id = ?', row.id));
+}));
+
+// ---------------- history ----------------
+api.get('/history', (req, res) => {
+  const limit = Math.min(Number(req.query.limit) || 100, 500);
+  res.json(all('SELECT * FROM history ORDER BY created_at DESC LIMIT ?', limit));
+});
+
+// ---------------- calendar ----------------
+api.get('/calendar', (req, res) => {
+  const start = String(req.query.start || new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10));
+  const end = String(req.query.end || new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10));
+  const rows = all(`${bookWithFile} WHERE b.release_date IS NOT NULL AND b.release_date >= ? AND b.release_date <= ?
+    ORDER BY b.release_date ASC`, start, end);
+  const grouped = {};
+  for (const row of rows.map(bookRow)) {
+    const key = row.release_date.slice(0, 10);
+    (grouped[key] ||= []).push(row);
+  }
+  res.json({ start, end, days: Object.entries(grouped).map(([date, books]) => ({ date, books })) });
+});
+
+// ---------------- indexers ----------------
+api.get('/indexers', (_req, res) => {
+  res.json(all('SELECT * FROM indexers ORDER BY priority ASC, name COLLATE NOCASE').map((i) => ({ ...i, enabled: !!i.enabled })));
+});
+
+api.post('/indexers', (req, res) => {
+  const { name, type = 'newznab', url = '', apiKey = '', categories = '7000,7020', enabled = true, priority = 25 } = req.body || {};
+  if (!name) return res.status(400).json({ error: 'Name is required' });
+  const info = run('INSERT INTO indexers(name, type, url, api_key, categories, enabled, priority, added_at) VALUES(?,?,?,?,?,?,?,?)',
+    name, type, url, apiKey, categories, bool(enabled), asInt(priority) || 25, now());
+  res.status(201).json(get('SELECT * FROM indexers WHERE id = ?', Number(info.lastInsertRowid)));
+});
+
+api.put('/indexers/:id', (req, res) => {
+  const indexer = get('SELECT * FROM indexers WHERE id = ?', req.params.id);
+  if (!indexer) return res.status(404).json({ error: 'Indexer not found' });
+  run(`UPDATE indexers SET name = ?, type = ?, url = ?, api_key = ?, categories = ?, enabled = ?, priority = ? WHERE id = ?`,
+    req.body.name ?? indexer.name, req.body.type ?? indexer.type, req.body.url ?? indexer.url,
+    req.body.apiKey ?? indexer.api_key, req.body.categories ?? indexer.categories,
+    req.body.enabled === undefined ? indexer.enabled : bool(req.body.enabled),
+    asInt(req.body.priority) ?? indexer.priority, indexer.id);
+  res.json(get('SELECT * FROM indexers WHERE id = ?', indexer.id));
+});
+
+api.delete('/indexers/:id', (req, res) => {
+  run('DELETE FROM indexers WHERE id = ?', req.params.id);
+  res.json({ ok: true });
+});
+
+api.post('/indexers/test', wrap(async (req, res) => {
+  const existing = req.body.id ? get('SELECT * FROM indexers WHERE id = ?', req.body.id) : null;
+  const candidate = {
+    id: existing?.id || 0,
+    name: req.body.name || existing?.name || 'Test',
+    type: req.body.type || existing?.type || 'newznab',
+    url: req.body.url ?? existing?.url ?? '',
+    api_key: req.body.apiKey ?? existing?.api_key ?? '',
+    categories: req.body.categories ?? existing?.categories ?? '7000,7020',
+    enabled: 1,
+  };
+  res.json(await testIndexer(candidate));
+}));
+
+// ---------------- download clients ----------------
+api.get('/clients', (_req, res) => {
+  res.json(all('SELECT * FROM clients ORDER BY id').map((c) => ({ ...c, enabled: !!c.enabled, password: c.password ? '********' : '' })));
+});
+
+api.get('/client-types', (_req, res) => {
+  res.json(Object.entries(clientTypes).map(([type, cfg]) => ({ type, label: cfg.label })));
+});
+
+api.post('/clients', (req, res) => {
+  const { name, type = 'qbittorrent', host = '', port = 0, username = '', password = '', category = 'shelfarr', urlBase = '', enabled = true } = req.body || {};
+  if (!name) return res.status(400).json({ error: 'Name is required' });
+  if (!clientTypes[type]) return res.status(400).json({ error: 'Unknown client type' });
+  const info = run('INSERT INTO clients(name, type, host, port, username, password, category, url_base, enabled, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    name, type, host, asInt(port) || 0, username, password, category, urlBase, bool(enabled), now());
+  res.status(201).json(get('SELECT id, name, type, host, port, username, category, url_base, enabled, added_at FROM clients WHERE id = ?', Number(info.lastInsertRowid)));
+});
+
+api.put('/clients/:id', (req, res) => {
+  const client = get('SELECT * FROM clients WHERE id = ?', req.params.id);
+  if (!client) return res.status(404).json({ error: 'Client not found' });
+  const password = req.body.password && req.body.password !== '********' ? req.body.password : client.password;
+  run('UPDATE clients SET name = ?, type = ?, host = ?, port = ?, username = ?, password = ?, category = ?, url_base = ?, enabled = ? WHERE id = ?',
+    req.body.name ?? client.name, req.body.type ?? client.type, req.body.host ?? client.host,
+    asInt(req.body.port) ?? client.port, req.body.username ?? client.username, password,
+    req.body.category ?? client.category, req.body.urlBase ?? client.url_base,
+    req.body.enabled === undefined ? client.enabled : bool(req.body.enabled), client.id);
+  res.json(get('SELECT * FROM clients WHERE id = ?', client.id));
+});
+
+api.delete('/clients/:id', (req, res) => {
+  run('DELETE FROM clients WHERE id = ?', req.params.id);
+  res.json({ ok: true });
+});
+
+api.post('/clients/test', wrap(async (req, res) => {
+  const existing = req.body.id ? get('SELECT * FROM clients WHERE id = ?', req.body.id) : null;
+  const candidate = {
+    type: req.body.type || existing?.type,
+    host: req.body.host ?? existing?.host ?? '',
+    port: asInt(req.body.port) ?? existing?.port ?? 0,
+    username: req.body.username ?? existing?.username ?? '',
+    password: (!req.body.password || req.body.password === '********') ? existing?.password ?? '' : req.body.password,
+    category: req.body.category ?? existing?.category ?? 'shelfarr',
+    url_base: req.body.urlBase ?? existing?.url_base ?? '',
+  };
+  res.json(await testClient(candidate));
+}));
+
+// ---------------- settings ----------------
+api.get('/settings', (_req, res) => {
+  res.json({ ...getSettings(), dataFolder: paths.data });
+});
+
+api.put('/settings', (req, res) => {
+  const allowed = ['rootFolder', 'downloadsFolder', 'namingTemplate', 'preferredFormat', 'autoSearch',
+    'autoSearchInterval', 'autoSearchRetryHours', 'grabDelay'];
+  const patch = {};
+  for (const key of allowed) if (req.body[key] !== undefined) patch[key] = req.body[key];
+  res.json(setSettings(patch));
+});
+
+// ---------------- automation ----------------
+api.get('/automation', (_req, res) => {
+  res.json(automationState());
+});
+
+api.post('/automation/search', wrap(async (req, res) => {
+  const limit = Math.min(Math.max(asInt(req.body?.limit) || 5, 1), 50);
+  res.json(await runAutoSearch({ limit, force: true }));
+}));
+
+// ---------------- system ----------------
+api.post('/system/prune', (_req, res) => {
+  const removed = run("DELETE FROM queue WHERE status = 'imported'");
+  res.json({ removed: Number(removed.changes) });
+});
+
+api.get('/system/path-check', (req, res) => {
+  const target = String(req.query.path || '');
+  try {
+    res.json({ path: target, exists: fs.existsSync(target), writable: fs.existsSync(target) && fs.accessSync(target, fs.constants.W_OK) === undefined });
+  } catch {
+    res.json({ path: target, exists: fs.existsSync(target), writable: false });
+  }
+});

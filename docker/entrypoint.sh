@@ -1,0 +1,40 @@
+#!/bin/sh
+# Runs as root, makes the volume folders writable by PUID:PGID, then drops privileges.
+# Mirrors the linuxserver.io convention Unraid users expect.
+set -eu
+
+PUID="${PUID:-1000}"
+PGID="${PGID:-1000}"
+UMASK="${UMASK:-022}"
+APP_HOME=/app
+
+umask "$UMASK"
+
+if [ "$(id -u)" = "0" ]; then
+  RUN_GROUP="$(awk -F: -v g="$PGID" '$3 == g { print $1; exit }' /etc/group)"
+  if [ -z "$RUN_GROUP" ]; then
+    RUN_GROUP=shelfarr
+    addgroup -g "$PGID" "$RUN_GROUP"
+  fi
+
+  RUN_USER="$(awk -F: -v u="$PUID" '$3 == u { print $1; exit }' /etc/passwd)"
+  if [ -z "$RUN_USER" ]; then
+    RUN_USER=shelfarr
+    adduser -D -H -u "$PUID" -G "$RUN_GROUP" -h "$APP_HOME" -s /sbin/nologin "$RUN_USER"
+  elif [ "$RUN_USER" != "root" ]; then
+    # Keep the primary group in sync with PGID (e.g. the image's node:node user).
+    sed -i "s|^${RUN_USER}:\([^:]*:\)[0-9]*:|\1${PGID}:|" /etc/passwd
+  fi
+
+  mkdir -p /data /books /downloads
+  # /data is the appdata folder (small), so fix it recursively.
+  chown -R "$PUID:$PGID" /data
+  # Library and downloads can be huge or on a slow array: only fix the roots.
+  chown "$PUID:$PGID" /books /downloads
+
+  echo "Shelfarr: running as ${RUN_USER} (${PUID}:${PGID}), umask ${UMASK}"
+  exec su-exec "$RUN_USER" "$@"
+fi
+
+echo "Shelfarr: container started as uid $(id -u); PUID/PGID are ignored (not running as root)"
+exec "$@"
