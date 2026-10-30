@@ -417,6 +417,18 @@ api.put('/books/:id', (req, res) => {
   res.json(bookRow(get(`${bookWithFile} WHERE b.id = ?`, book.id)));
 });
 
+/** Monitor or unmonitor a whole series without one request per book. */
+api.post('/books/monitor', (req, res) => {
+  const ids = Array.isArray(req.body.ids)
+    ? req.body.ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)
+    : [];
+  if (!ids.length) return res.status(400).json({ error: 'No books selected' });
+  const monitored = req.body.monitored !== false;
+  run(`UPDATE books SET monitored = ? WHERE id IN (${ids.map(() => '?').join(', ')})`,
+    bool(monitored), ...ids);
+  res.json({ ids, monitored, updated: ids.length });
+});
+
 api.delete('/books/:id', (req, res) => {
   const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });

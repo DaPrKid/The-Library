@@ -212,6 +212,10 @@ export const api = {
   ),
   updateBook: (id: number, body: Record<string, unknown>) =>
     request<Book>(`/books/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  monitorBooks: (ids: number[], monitored: boolean) =>
+    request<{ ids: number[]; monitored: boolean; updated: number }>(
+      '/books/monitor', { method: 'POST', body: JSON.stringify({ ids, monitored }) }
+    ),
   refreshBook: (id: number) => request<Book>(`/books/${id}/refresh`, { method: 'POST' }),
   deleteBookFile: (id: number) => request<{ ok: boolean }>(`/books/${id}/file`, { method: 'DELETE' }),
   releases: (id: number, q?: string) =>

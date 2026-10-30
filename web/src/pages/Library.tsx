@@ -24,22 +24,26 @@ export default function Library() {
     return list.filter((a) => a.name.toLowerCase().includes(q));
   }, [authors.data, filter]);
 
+  // The Library is the shelf, not the bibliography: only books on disk, or ones
+  // you chose to monitor, belong here. The rest of an author's bibliography
+  // stays on their page until you ask for it.
+  const shelf = useMemo(
+    () => (books.data || []).filter((b) => b.hasFile || b.monitored),
+    [books.data],
+  );
+
   const filteredBooks = useMemo(() => {
-    const list = books.data || [];
     const q = filter.trim().toLowerCase();
-    return q ? list.filter((b) => `${b.title} ${b.author_name}`.toLowerCase().includes(q)) : list;
-  }, [books.data, filter]);
+    return q ? shelf.filter((b) => `${b.title} ${b.author_name}`.toLowerCase().includes(q)) : shelf;
+  }, [shelf, filter]);
 
   const refresh = () => { authors.reload(); books.reload(); };
 
-  const stats = useMemo(() => {
-    const list = books.data || [];
-    return {
-      books: list.length,
-      available: list.filter((b) => b.hasFile).length,
-      missing: list.filter((b) => b.monitored && !b.hasFile).length,
-    };
-  }, [books.data]);
+  const stats = useMemo(() => ({
+    books: shelf.length,
+    available: shelf.filter((b) => b.hasFile).length,
+    missing: shelf.filter((b) => b.monitored && !b.hasFile).length,
+  }), [shelf]);
 
   return (
     <div className="page">
@@ -77,7 +81,7 @@ export default function Library() {
 
       {tab === 'books' && !books.loading && (
         filteredBooks.length === 0 ? (
-          <Empty title="No books yet" hint="Add an author to pull in their bibliography, or add a single book."
+          <Empty title="Nothing on the shelf" hint="Books you own or monitor appear here. Add an author to import their bibliography, or add a single book."
             action={<button className="btn btn-primary" onClick={() => setAddingBook(true)}>+ Add a book</button>} />
         ) : (
           <div className="book-grid">

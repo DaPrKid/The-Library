@@ -23,6 +23,8 @@ export default function AuthorPage() {
   const { data, error, loading, reload } = useApi(() => api.author(id!), [id]);
   const [searching, setSearching] = useState<Book | null>(null);
   const [busy, setBusy] = useState(false);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [seriesBusy, setSeriesBusy] = useState<string | null>(null);
 
   const toggleAuthor = async () => {
     if (!data) return;
@@ -40,6 +42,20 @@ export default function AuthorPage() {
       await api.updateBook(book.id, { monitored: !book.monitored });
       reload();
     } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  /** Monitor (or stop monitoring) every book in a series in a single request. */
+  const monitorSeries = async (name: string, list: Book[]) => {
+    const monitor = list.some((book) => !book.monitored);
+    setSeriesBusy(name);
+    try {
+      await api.monitorBooks(list.map((book) => book.id), monitor);
+      toast(monitor
+        ? `Monitoring ${list.length} book${list.length === 1 ? '' : 's'} in ${name}`
+        : `Stopped monitoring ${name}`, 'success');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSeriesBusy(null); }
   };
 
   const refreshBibliography = async () => {
@@ -141,12 +157,39 @@ export default function AuthorPage() {
     </div>
   );
 
-  const heading = (name: string, count: number) => (
-    <h2 className="series-heading">
-      <span>{name}</span>
-      <span className="muted small"> · {count} book{count === 1 ? '' : 's'}</span>
-    </h2>
-  );
+  const seriesHeader = (name: string, list: Book[], key: string) => {
+    const hidden = !!collapsed[key];
+    const owned = list.filter((book) => book.hasFile).length;
+    const watching = list.filter((book) => book.monitored).length;
+    const allMonitored = list.length > 0 && watching === list.length;
+    return (
+      <div className="series-bar">
+        <button
+          type="button"
+          className={hidden ? 'series-toggle collapsed' : 'series-toggle'}
+          onClick={() => setCollapsed((prev) => ({ ...prev, [key]: !hidden }))}
+          aria-expanded={!hidden}
+          title={hidden ? `Show ${name}` : `Hide ${name}`}
+        >
+          <span className="series-caret" aria-hidden="true">▾</span>
+          <span className="series-title">{name}</span>
+          <span className="series-counts muted small">
+            {list.length} book{list.length === 1 ? '' : 's'} · {owned} owned
+            {watching ? ` · ${watching} monitored` : ''}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="btn btn-xs"
+          disabled={seriesBusy !== null}
+          onClick={() => monitorSeries(name, list)}
+          title={allMonitored ? `Stop monitoring every book in ${name}` : `Monitor every book in ${name}`}
+        >
+          {seriesBusy === name ? 'Working…' : allMonitored ? 'Unmonitor series' : 'Monitor series'}
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div className="page">
@@ -179,16 +222,22 @@ export default function AuthorPage() {
       ) : (
         <>
           {seriesGroups.map((group) => (
-            <section key={group.name} className="series-group">
-              {heading(group.name, group.books.length)}
-              <div className="book-list">{group.books.map(row)}</div>
+            <section key={group.name} className={collapsed[group.name] ? 'series-group is-collapsed' : 'series-group'}>
+              {seriesHeader(group.name, group.books, group.name)}
+              {!collapsed[group.name] && <div className="book-list">{group.books.map(row)}</div>}
             </section>
           ))}
           {standalone.length > 0 && (
-            <section className="series-group">
-              {seriesGroups.length > 0 && heading('Standalone', standalone.length)}
-              <div className="book-list">{standalone.map(row)}</div>
-            </section>
+            seriesGroups.length > 0 ? (
+              <section className={collapsed.__standalone ? 'series-group is-collapsed' : 'series-group'}>
+                {seriesHeader('Standalone', standalone, '__standalone')}
+                {!collapsed.__standalone && <div className="book-list">{standalone.map(row)}</div>}
+              </section>
+            ) : (
+              <section className="series-group">
+                <div className="book-list">{standalone.map(row)}</div>
+              </section>
+            )
           )}
         </>
       )}

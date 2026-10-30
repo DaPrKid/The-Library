@@ -15,7 +15,9 @@ Library → Search release → Download → Import → Available
 
 - **Author & book library** — search authors, import their full bibliography (every work, not
   just the first page), or add a single book; monitor authors or individual books, browse covers
-  and release years, and see books grouped by series in volume order.
+  and release years, and see books grouped into collapsible series you can monitor in one click.
+  The Library lists only what is on disk or what you monitor; the rest of a bibliography stays
+  on the author page.
 - **Several metadata sources** — Open Library for bibliographies and covers, Wikidata for series
   membership and publication dates, Wikipedia for author biographies. Google Books can add
   descriptions and covers when you supply an API key.

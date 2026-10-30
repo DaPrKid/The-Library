@@ -1,6 +1,6 @@
 {
   "name": "shelfarr",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
   "description": "Shelfarr - Book manager and automation (Sonarr for ebooks)",
   "type": "module",
