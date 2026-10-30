@@ -196,6 +196,7 @@ export const api = {
     request<{ ok: boolean }>(`/authors/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
 
   books: (params: { filter?: string; authorId?: number } = {}) => request<Book[]>(`/books${qs(params)}`),
+  book: (id: number | string) => request<Book>(`/books/${id}`),
   lookupBooks: (q: string) => request<BookLookup[]>(`/books/lookup${qs({ q })}`),
   addBook: (body: {
     foreignId: string; title: string; authorKey?: string; authorName?: string;

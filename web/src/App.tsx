@@ -3,6 +3,7 @@ import { api } from './lib/api';
 import { ToastHost, useApi } from './components/ui';
 import Library from './pages/Library';
 import AuthorPage from './pages/AuthorPage';
+import BookPage from './pages/BookPage';
 import Wanted from './pages/Wanted';
 import Calendar from './pages/Calendar';
 import Activity from './pages/Activity';
@@ -62,6 +63,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Library />} />
           <Route path="/author/:id" element={<AuthorPage />} />
+          <Route path="/book/:id" element={<BookPage />} />
           <Route path="/wanted" element={<Wanted />} />
           <Route path="/calendar" element={<Calendar />} />
           <Route path="/activity" element={<Activity />} />

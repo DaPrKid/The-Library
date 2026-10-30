@@ -83,9 +83,11 @@ export default function Library() {
           <div className="book-grid">
             {filteredBooks.map((book) => (
               <div key={book.id} className="book-card">
-                <Cover url={book.cover_url} title={book.title} />
+                <Link to={`/book/${book.id}`} className="book-card-cover">
+                  <Cover url={book.cover_url} title={book.title} />
+                </Link>
                 <div className="book-meta">
-                  <div className="book-title" title={book.title}>{book.title}</div>
+                  <Link to={`/book/${book.id}`} className="book-title" title={book.title}>{book.title}</Link>
                   <div className="muted small">{book.author_name}{book.release_date ? ` · ${yearOf(book.release_date)}` : ''}</div>
                   <div className="book-footer">
                     <StatusBadge status={book.status} />

@@ -90,10 +90,12 @@ export default function AuthorPage() {
         <div className="book-list">
           {books.map((book) => (
             <div key={book.id} className={book.hasFile ? 'book-row has-file' : 'book-row'}>
-              <Cover url={book.cover_url} title={book.title} size="sm" />
+              <Link to={`/book/${book.id}`} className="book-row-cover">
+                <Cover url={book.cover_url} title={book.title} size="sm" />
+              </Link>
               <div className="book-row-main">
                 <div className="book-row-title">
-                  <span className="book-title">{book.title}</span>
+                  <Link to={`/book/${book.id}`} className="book-title">{book.title}</Link>
                   {book.release_date && <span className="muted small"> · {yearOf(book.release_date)}</span>}
                 </div>
                 <div className="book-row-sub muted small">

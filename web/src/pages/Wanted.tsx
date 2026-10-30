@@ -44,10 +44,10 @@ export default function Wanted() {
               {books.map((book) => (
                 <tr key={book.id}>
                   <td>
-                    <div className="row-with-cover">
+                    <Link to={`/book/${book.id}`} className="row-with-cover">
                       <Cover url={book.cover_url} title={book.title} size="sm" />
-                      <Link to={`/author/${book.author_id}`} className="link-strong">{book.title}</Link>
-                    </div>
+                      <span className="link-strong">{book.title}</span>
+                    </Link>
                   </td>
                   <td className="muted">{book.author_name}</td>
                   <td className="muted">{book.release_date ? formatDate(book.release_date) : '—'}</td>
