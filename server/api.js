@@ -2,10 +2,13 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { all, get, run, now, bool, db, getSettings, setSettings, logEvent, paths, createUser, findUserById, updateUserPassword } from './db.js';
+import {
+  all, get, run, now, bool, db, getSettings, setSettings, logEvent, paths, createUser, findUserById,
+  updateUserPassword, createApiToken, listApiTokens, deleteApiToken,
+} from './db.js';
 import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, getWorkEdition, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
-import { searchAll, testIndexer, isFormatAllowed, cleanQuery } from './indexers.js';
+import { searchAll, testIndexer, isFormatAllowed, cleanQuery, clearQuarantine } from './indexers.js';
 import { testClient, clientTypes } from './clients.js';
 import { grabRelease } from './grab.js';
 import { runAutoSearch, automationState } from './autosearch.js';
@@ -16,7 +19,7 @@ import {
   findDuplicates, seriesOverview, libraryBusy,
 } from './library.js';
 import { sendBookToKindle, sendTestNotification } from './notify.js';
-import { runBackup, backupReport } from './backup.js';
+import { runBackup, backupReport, verifyBackup, restoreBackup } from './backup.js';
 import { pruneEmptyDirs } from './paths.js';
 
 export const api = express.Router();
@@ -649,7 +652,7 @@ api.get('/indexers', (_req, res) => {
   res.json(all('SELECT * FROM indexers ORDER BY priority ASC, name COLLATE NOCASE').map((i) => ({ ...i, enabled: !!i.enabled })));
 });
 
-api.post('/indexers', (req, res) => {
+api.post('/indexers', adminOnly, (req, res) => {
   const { name, type = 'newznab', url = '', apiKey = '', categories = '7000,7020', enabled = true, priority = 25 } = req.body || {};
   if (!name) return res.status(400).json({ error: 'Name is required' });
   const info = run('INSERT INTO indexers(name, type, url, api_key, categories, enabled, priority, added_at) VALUES(?,?,?,?,?,?,?,?)',
@@ -657,7 +660,7 @@ api.post('/indexers', (req, res) => {
   res.status(201).json(get('SELECT * FROM indexers WHERE id = ?', Number(info.lastInsertRowid)));
 });
 
-api.put('/indexers/:id', (req, res) => {
+api.put('/indexers/:id', adminOnly, (req, res) => {
   const indexer = get('SELECT * FROM indexers WHERE id = ?', req.params.id);
   if (!indexer) return res.status(404).json({ error: 'Indexer not found' });
   run(`UPDATE indexers SET name = ?, type = ?, url = ?, api_key = ?, categories = ?, enabled = ?, priority = ? WHERE id = ?`,
@@ -665,10 +668,13 @@ api.put('/indexers/:id', (req, res) => {
     req.body.apiKey ?? indexer.api_key, req.body.categories ?? indexer.categories,
     req.body.enabled === undefined ? indexer.enabled : bool(req.body.enabled),
     asInt(req.body.priority) ?? indexer.priority, indexer.id);
+  // Turning an indexer back on is the user's decision; the failure count that
+  // quarantined it should not immediately do it again.
+  if (req.body.enabled === true || req.body.enabled === 1) clearQuarantine(indexer.id);
   res.json(get('SELECT * FROM indexers WHERE id = ?', indexer.id));
 });
 
-api.delete('/indexers/:id', (req, res) => {
+api.delete('/indexers/:id', adminOnly, (req, res) => {
   run('DELETE FROM indexers WHERE id = ?', req.params.id);
   res.json({ ok: true });
 });
@@ -684,7 +690,10 @@ api.post('/indexers/test', wrap(async (req, res) => {
     categories: req.body.categories ?? existing?.categories ?? '7000,7020',
     enabled: 1,
   };
-  res.json(await testIndexer(candidate));
+  const result = await testIndexer(candidate);
+  // A working test proves the indexer is back, so lift its quarantine.
+  if (result.ok && existing) clearQuarantine(existing.id);
+  res.json(result);
 }));
 
 // ---------------- download clients ----------------
@@ -696,7 +705,7 @@ api.get('/client-types', (_req, res) => {
   res.json(Object.entries(clientTypes).map(([type, cfg]) => ({ type, label: cfg.label })));
 });
 
-api.post('/clients', (req, res) => {
+api.post('/clients', adminOnly, (req, res) => {
   const { name, type = 'qbittorrent', host = '', port = 0, username = '', password = '', category = 'shelfarr', urlBase = '', enabled = true } = req.body || {};
   if (!name) return res.status(400).json({ error: 'Name is required' });
   if (!clientTypes[type]) return res.status(400).json({ error: 'Unknown client type' });
@@ -830,6 +839,16 @@ api.get('/system/backups', wrap(async (_req, res) => {
 
 api.post('/system/backups/run', adminOnly, wrap(async (_req, res) => {
   res.json(await runBackup({ reason: 'manual' }));
+}));
+
+/** Opens one copy read-only and reports whether it is usable. */
+api.post('/system/backups/verify', adminOnly, wrap(async (req, res) => {
+  res.json(verifyBackup(req.body?.file));
+}));
+
+/** Swaps a verified copy in, keeping the current database as a safety copy. */
+api.post('/system/backups/restore', adminOnly, wrap(async (req, res) => {
+  res.json(await restoreBackup(req.body?.file));
 }));
 
 api.post('/system/notify-test', adminOnly, wrap(async (_req, res) => {
@@ -989,6 +1008,26 @@ api.post('/books/:id/match', wrap(async (req, res) => {
 api.post('/books/:id/send-to-kindle', wrap(async (req, res) => {
   res.json(await sendBookToKindle(req.params.id));
 }));
+
+// ---------------- API tokens ----------------
+api.get('/system/tokens', adminOnly, (_req, res) => {
+  res.json(listApiTokens());
+});
+
+api.post('/system/tokens', adminOnly, (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  if (name.length < 2) return res.status(400).json({ error: 'Give the token a name so you can recognise it later' });
+  const scope = req.body?.scope === 'full' ? 'full' : 'read';
+  const token = createApiToken({ name, scope, createdBy: req.user?.id || null });
+  logEvent('apiToken', name, `Created a ${scope === 'full' ? 'read/write' : 'read-only'} API token`);
+  // The secret is returned once and never stored in recoverable form.
+  res.status(201).json({ token, name, scope });
+});
+
+api.delete('/system/tokens/:id', adminOnly, (req, res) => {
+  if (!deleteApiToken(req.params.id)) return res.status(404).json({ error: 'That token no longer exists' });
+  res.json({ ok: true });
+});
 
 // ---------------- users ----------------
 api.get('/users', adminOnly, (_req, res) => {

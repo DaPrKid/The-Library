@@ -52,6 +52,18 @@ Library → Search release → Download → Import → Available
   cancelled between files, and resumes after a container restart instead of starting over.
 - **Scheduled backups** — a rolling set of database copies in a folder of your choice, pruned
   to the newest N, on an interval you set.
+- **Backups you can go back to** — every copy is checked with SQLite's own integrity check as
+  it is written, can be re-checked from Maintenance, and can be restored there. The database
+  in use is saved as a `pre-restore-*.db` copy first, so a restore chosen in haste can itself
+  be undone.
+- **Whole archives, not just the first book** — a multi-book zip fills every waiting book whose
+  title appears in a filename, and anything it cannot place is kept in `downloads/_unmatched`
+  instead of disappearing with the archive.
+- **Indexers that go quiet are switched off** — enough failed searches in a row disable an
+  indexer and send the failure notification. Testing it successfully, or turning it back on,
+  clears the quarantine.
+- **Scriptable API** — bearer tokens with read-only or read/write scope, hashed at rest and
+  revocable, so automation does not need a browser session.
 - **Honest retries** — a download client that fails to answer is retried with a growing delay
   before the release is called dead.
 - **Shelf housekeeping** — duplicate books and the volume numbers missing from a series are
@@ -240,6 +252,8 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `CLIENT_TIMEOUT`    | `15000`        | Download client API timeout in ms             |
 | `QUEUE_TICK_MS`     | `3000`         | How often the queue worker polls clients      |
 | `QUEUE_MAX_ATTEMPTS` | `3`           | Tries before a failing download is given up on |
+| `QUEUE_MAX_ARCHIVE_BOOKS` | `50`      | Books imported from one archive before the rest are ignored |
+| `INDEXER_FAIL_THRESHOLD` | `5`        | Failed searches in a row before an indexer is switched off |
 | `QUEUE_RETRY_MS`    | `60000`        | Base delay for retries; doubles each attempt up to 30 minutes |
 | `RESUME_JOB_DELAY_MS` | `10000`      | Wait before resuming an interrupted library job at boot |
 | `BACKUP_CHECK_MS`   | `900000`       | How often the backup worker checks whether one is due |
@@ -304,6 +318,8 @@ POST   /library/backfill        GET  /library/backfill        POST /library/back
 GET    /library/duplicates      GET  /library/series          POST /library/series/search
 GET    /books/:id/matches       POST /books/:id/match
 GET    /system/backups          POST /system/backups/run      POST /system/notify-test
+POST   /system/backups/verify   POST /system/backups/restore
+GET    /system/tokens           POST /system/tokens           DELETE /system/tokens/:id
 GET|POST /indexers              PUT|DELETE /indexers/:id   POST /indexers/test
 GET|POST /clients               PUT|DELETE /clients/:id    POST /clients/test
 GET|PUT /settings               POST /system/prune
@@ -316,6 +332,18 @@ DELETE /users/:id               GET  /system/path-check
 The OPDS catalogue is not under `/api`: it lives at `/opds` and accepts either a browser
 session or the token generated in **Settings → Maintenance**.
 
+### API tokens
+
+Create one under **Settings → Maintenance → API tokens** and send it as a bearer credential:
+
+```bash
+curl -H "Authorization: Bearer shr_…" http://localhost:8787/api/system/status
+```
+
+A read-only token may only `GET`; a read/write token acts as an administrator, so treat it like
+the admin password. Only a hash is stored — the secret is shown once and cannot be recovered,
+only revoked. Revoking invalidates it immediately.
+
 ## Notes and limitations
 
 - **Accounts are all-or-nothing.** The administrator can add viewer accounts, but a viewer
@@ -327,9 +355,11 @@ session or the token generated in **Settings → Maintenance**.
 - **Public-domain only out of the box.** The built-in indexer serves Project Gutenberg;
   anything else requires indexers and download clients you configure yourself. Only use
   sources you are entitled to.
-- The importer accepts a downloaded file, a folder containing one `epub/mobi/azw3/pdf/cbz`
-  file, or a `.zip` holding one. A zip with several books imports the first and the rest go
-  with the scratch folder; `.rar` and `.7z` are not unpacked, so let the client extract those.
+- The importer accepts a downloaded file, a folder of `epub/mobi/azw3/pdf/cbz` files, or a
+  `.zip` of them. Every book in an archive is imported: the release's own book first, then any
+  waiting book whose title appears in a filename. Files that match nothing are moved to
+  `downloads/_unmatched/<release>/` rather than deleted. `.rar` and `.7z` are not unpacked, so
+  let the client extract those.
 - **Automatic search is on by default.** A background worker searches up to 5 missing
   monitored books per run, then waits for *Settings → Automation → interval* (60 minutes by
   default). Books with no release cool down for 24 hours. Adding a book with "search right

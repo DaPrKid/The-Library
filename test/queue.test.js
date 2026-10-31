@@ -88,6 +88,34 @@ test('import clears only the imported file, never other downloads', async () => 
   assert.equal(fs.existsSync(folder), true);
 });
 
+test('a multi-book archive fills every waiting book and keeps what it cannot match', async () => {
+  const primaryId = seedBook('Pack Primary');
+  const secondId = seedBook('Pack Second');
+  const archive = path.join(downloads(), 'pack-release', 'pack.zip');
+  fs.mkdirSync(path.dirname(archive), { recursive: true });
+  fs.writeFileSync(archive, Buffer.from(zipSync({
+    'Pack Primary.epub': strToU8('one'),
+    'Pack Second.epub': strToU8('two'),
+    'Nobody Knows This (1999).epub': strToU8('three'),
+  })));
+
+  await importRelease(queueRow(primaryId), archive, 'epub');
+
+  const first = get('SELECT path FROM book_files WHERE book_id = ?', primaryId);
+  const second = get('SELECT path FROM book_files WHERE book_id = ?', secondId);
+  assert.match(first.path, /Pack Primary \(2012\)\.epub$/);
+  assert.match(second.path, /Pack Second \(2012\)\.epub$/);
+  assert.ok(fs.existsSync(first.path));
+  assert.ok(fs.existsSync(second.path));
+  assert.equal(fs.existsSync(archive), false, 'the unpacked archive should be gone');
+
+  // The file nobody claimed belongs to a book the library does not have yet, so
+  // it is kept where the person can see it rather than deleted with the archive.
+  const kept = fs.readdirSync(path.join(downloads(), '_unmatched'), { recursive: true })
+    .map(String).filter((name) => name.endsWith('Nobody Knows This (1999).epub'));
+  assert.equal(kept.length, 1);
+});
+
 test('retry delays grow and are capped', () => {
   assert.equal(retryDelayMs(1), 60_000);
   assert.equal(retryDelayMs(2), 120_000);

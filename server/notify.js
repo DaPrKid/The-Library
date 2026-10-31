@@ -36,6 +36,9 @@ const EVENT_TOGGLES = {
   imported: 'notifyOnImport',
   downloadFailed: 'notifyOnFailure',
   upgraded: 'notifyOnUpgrade',
+  // An indexer going dark is a failure the person running the box needs to hear
+  // about, so it follows the same switch as a failed download.
+  indexerDown: 'notifyOnFailure',
 };
 
 export function eventEnabled(event, settings = getSettings()) {

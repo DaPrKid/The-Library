@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hashPassword } from './passwords.js';
@@ -13,11 +14,13 @@ fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
 
 export const paths = { data: DATA_DIR, library: LIBRARY_DIR, downloads: DOWNLOADS_DIR };
 
-export const db = new DatabaseSync(path.join(DATA_DIR, 'shelfarr.db'));
+export const dbPath = path.join(DATA_DIR, 'shelfarr.db');
+export let db = new DatabaseSync(dbPath);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
-db.exec(`
+// Kept as a string because it is re-applied after a backup is restored.
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS authors (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   foreign_id TEXT UNIQUE NOT NULL,
@@ -142,11 +145,25 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT NOT NULL
 );
 
+-- Bearer credentials for scripts. Only the hash is stored, so a token is shown
+-- once when it is created and can never be recovered afterwards.
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  scope TEXT NOT NULL DEFAULT 'read',
+  created_at TEXT NOT NULL,
+  created_by INTEGER,
+  last_used_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_books_author ON books(author_id);
 CREATE INDEX IF NOT EXISTS idx_queue_status ON queue(status);
 CREATE INDEX IF NOT EXISTS idx_history_created ON history(created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-`);
+`;
+
+db.exec(SCHEMA);
 
 export const all = (sql, ...params) => db.prepare(sql).all(...params);
 export const get = (sql, ...params) => db.prepare(sql).get(...params);
@@ -160,6 +177,8 @@ function ensureColumn(table, column, definition) {
   if (!exists) db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
 }
 
+// Migrations are re-applied after a restore, so they must stay idempotent.
+function migrate() {
 // Tracks the last automatic search attempt per book so misses cool down.
 ensureColumn('books', 'last_search_at', 'last_search_at TEXT');
 
@@ -190,6 +209,9 @@ ensureColumn('indexers', 'last_ok_at', 'last_ok_at TEXT');
 ensureColumn('indexers', 'last_failed_at', 'last_failed_at TEXT');
 ensureColumn('indexers', 'last_error', 'last_error TEXT');
 ensureColumn('indexers', 'fail_count', 'fail_count INTEGER NOT NULL DEFAULT 0');
+// An indexer that keeps failing is switched off instead of being queried forever.
+ensureColumn('indexers', 'quarantined_at', 'quarantined_at TEXT');
+ensureColumn('indexers', 'quarantine_reason', 'quarantine_reason TEXT');
 
 // Long jobs (the metadata backfill) live in the database so a restart during a
 // four-hour run resumes instead of forgetting it.
@@ -210,6 +232,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 
 // `grabDelay` was stored and editable but read by nothing; it is gone for good.
 db.exec("DELETE FROM settings WHERE key = 'grabDelay'");
+}
+migrate();
 
 // ---------- settings ----------
 const DEFAULTS = {
@@ -418,6 +442,52 @@ function seed() {
   }
 }
 seed();
+
+/** Closes the handle so the file can be replaced by a restore. */
+export function closeDatabase() {
+  try { db.close(); } catch { /* already closed */ }
+}
+
+/** Reopens the database in place, re-applying the schema and migrations. */
+export function reopenDatabase() {
+  closeDatabase();
+  db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec(SCHEMA);
+  migrate();
+  seed();
+  return db;
+}
+
+// ---------- API tokens ----------
+const hashToken = (token) => createHash('sha256').update(String(token)).digest('hex');
+
+/** Creates a token and returns the secret once; only its hash is stored. */
+export function createApiToken({ name, scope = 'read', createdBy = null }) {
+  const token = `shr_${randomBytes(24).toString('base64url')}`;
+  run('INSERT INTO api_tokens(name, token_hash, scope, created_at, created_by) VALUES(?,?,?,?,?)',
+    String(name), hashToken(token), scope === 'full' ? 'full' : 'read', now(), createdBy);
+  return token;
+}
+
+export function listApiTokens() {
+  return all('SELECT id, name, scope, created_at, last_used_at FROM api_tokens ORDER BY id');
+}
+
+export function findApiToken(token) {
+  const value = String(token || '');
+  if (!value.startsWith('shr_')) return null;
+  return get('SELECT * FROM api_tokens WHERE token_hash = ?', hashToken(value)) || null;
+}
+
+export function touchApiToken(id) {
+  run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', now(), Number(id));
+}
+
+export function deleteApiToken(id) {
+  return Number(run('DELETE FROM api_tokens WHERE id = ?', Number(id)).changes);
+}
 
 export function defaultSettings() {
   return DEFAULTS;

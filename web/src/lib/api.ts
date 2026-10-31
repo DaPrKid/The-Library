@@ -136,6 +136,8 @@ export interface Indexer {
   last_failed_at?: string | null;
   last_error?: string | null;
   fail_count?: number;
+  quarantined_at?: string | null;
+  quarantine_reason?: string | null;
 }
 
 export interface DownloadClient {
@@ -255,6 +257,32 @@ export interface BackupReport {
   intervalHours: number;
   lastBackupAt: string | null;
   files: { name: string; path: string; size: number; modifiedAt: string }[];
+  safety: string[];
+}
+
+export interface BackupCheck {
+  file: string;
+  ok: boolean;
+  size: number;
+  modifiedAt: string;
+  books?: number;
+  error?: string;
+}
+
+export interface RestoreResult {
+  ok: boolean;
+  file: string;
+  books: number;
+  safety: string;
+  size: number;
+}
+
+export interface ApiToken {
+  id: number;
+  name: string;
+  scope: 'read' | 'full';
+  created_at: string;
+  last_used_at: string | null;
 }
 
 export interface SystemStatus {
@@ -381,6 +409,16 @@ export const api = {
   runBackup: () => request<{ ok?: boolean; skipped?: string; file?: string; size?: number; removed?: string[] }>(
     '/system/backups/run', { method: 'POST' }
   ),
+  verifyBackup: (file: string) =>
+    request<BackupCheck>('/system/backups/verify', { method: 'POST', body: JSON.stringify({ file }) }),
+  restoreBackup: (file: string) =>
+    request<RestoreResult>('/system/backups/restore', { method: 'POST', body: JSON.stringify({ file }) }),
+  tokens: () => request<ApiToken[]>('/system/tokens'),
+  createToken: (name: string, scope: string) =>
+    request<{ token: string; name: string; scope: string }>('/system/tokens', {
+      method: 'POST', body: JSON.stringify({ name, scope }),
+    }),
+  deleteToken: (id: number) => request<{ ok: boolean }>(`/system/tokens/${id}`, { method: 'DELETE' }),
   testNotification: () =>
     request<{ ok: boolean; results: Record<string, string> }>('/system/notify-test', { method: 'POST' }),
   systemStatus: () => request<SystemStatus>('/system/status'),

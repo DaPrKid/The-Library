@@ -9,7 +9,9 @@ process.env.DATA_DIR = path.join(dir, 'data');
 process.env.LIBRARY_PATH = path.join(dir, 'books');
 process.env.DOWNLOADS_PATH = path.join(dir, 'downloads');
 
-const { rankReleases, parseNewznab, cleanQuery, detectFormat } = await import('../server/indexers.js');
+const { rankReleases, parseNewznab, cleanQuery, detectFormat, recordHealth, clearQuarantine, QUARANTINE_THRESHOLD } =
+  await import('../server/indexers.js');
+const { run, get, now } = await import('../server/db.js');
 
 test('format beats indexer priority', () => {
   const releases = [
@@ -68,6 +70,37 @@ test('cleans a title into a search query', () => {
   assert.equal(cleanQuery('The Long Earth: A Novel'), 'The Long Earth');
   // A one-word title keeps its subtitle, because the query would be too vague otherwise.
   assert.equal(cleanQuery('Mort: A Novel of Discworld'), 'Mort: A Novel of Discworld');
+});
+
+test('an indexer that keeps failing is switched off and can be brought back', () => {
+  const id = Number(run(
+    'INSERT INTO indexers(name, type, url, api_key, categories, enabled, priority, added_at) VALUES(?,?,?,?,?,?,?,?)',
+    'Flaky Indexer', 'newznab', 'https://example.test', '', '7000', 1, 20, now()
+  ).lastInsertRowid);
+
+  for (let attempt = 0; attempt < QUARANTINE_THRESHOLD; attempt += 1) {
+    recordHealth({ id }, 'HTTP 500 from example.test');
+  }
+
+  const broken = get('SELECT * FROM indexers WHERE id = ?', id);
+  assert.equal(broken.enabled, 0, 'a repeatedly failing indexer should stop being queried');
+  assert.ok(broken.quarantined_at);
+  assert.match(broken.quarantine_reason, /failed searches/);
+
+  clearQuarantine(id);
+  const recovered = get('SELECT * FROM indexers WHERE id = ?', id);
+  assert.equal(recovered.enabled, 1);
+  assert.equal(recovered.quarantined_at, null);
+  assert.equal(recovered.fail_count, 0);
+
+  // One success after a few failures must not disable anything.
+  const healthy = Number(run(
+    'INSERT INTO indexers(name, type, url, api_key, categories, enabled, priority, added_at) VALUES(?,?,?,?,?,?,?,?)',
+    'Healthy Indexer', 'newznab', 'https://example.test', '', '7000', 1, 20, now()
+  ).lastInsertRowid);
+  recordHealth({ id: healthy }, 'HTTP 500');
+  recordHealth({ id: healthy }, null);
+  assert.equal(get('SELECT enabled FROM indexers WHERE id = ?', healthy).enabled, 1);
 });
 
 test('detects format from a release title', () => {

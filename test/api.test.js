@@ -13,6 +13,7 @@ process.env.EMBED_METADATA = '0';
 
 const db = await import('../server/db.js');
 const { api } = await import('../server/api.js');
+const { apiGuard } = await import('../server/auth.js');
 const { opds } = await import('../server/opds.js');
 const { run, get, now } = db;
 
@@ -229,6 +230,58 @@ test('notification switches round-trip through settings', async () => {
   assert.equal((await call('/api/settings')).body.notifyOnImport, 'false');
   await call('/api/settings', { method: 'PUT', body: JSON.stringify({ notifyOnImport: 'true' }) });
   assert.equal((await call('/api/settings')).body.notifyOnImport, 'true');
+});
+
+test('API tokens are scoped, revocable and work without a session', async () => {
+  const read = await call('/api/system/tokens', {
+    method: 'POST', body: JSON.stringify({ name: 'Reader', scope: 'read' }),
+  });
+  assert.equal(read.status, 201);
+  assert.match(read.body.token, /^shr_/);
+
+  const full = await call('/api/system/tokens', {
+    method: 'POST', body: JSON.stringify({ name: 'Writer', scope: 'full' }),
+  });
+  assert.equal(full.status, 201);
+
+  assert.equal((await call('/api/system/tokens', { method: 'POST', body: JSON.stringify({ name: '' }) })).status, 400);
+
+  // A second app with the real guard, so the token path is actually exercised.
+  const guarded = express();
+  guarded.use('/api', apiGuard, api);
+  const tokenServer = guarded.listen(0, '127.0.0.1');
+  await new Promise((resolve) => tokenServer.once('listening', resolve));
+  const tokenBase = `http://127.0.0.1:${tokenServer.address().port}`;
+  const auth = (token) => ({ authorization: `Bearer ${token}` });
+
+  try {
+    assert.equal((await fetch(`${tokenBase}/api/system/status`)).status, 401);
+
+    const reading = await fetch(`${tokenBase}/api/system/status`, { headers: auth(read.body.token) });
+    assert.equal(reading.status, 200);
+    assert.equal((await reading.json()).version.startsWith('1.'), true);
+
+    // A read-only token must not be able to change anything.
+    const writing = await fetch(`${tokenBase}/api/system/prune`, { method: 'POST', headers: auth(read.body.token) });
+    assert.equal(writing.status, 403);
+
+    const admin = await fetch(`${tokenBase}/api/system/prune`, { method: 'POST', headers: auth(full.body.token) });
+    assert.equal(admin.status, 200);
+
+    const bogus = await fetch(`${tokenBase}/api/system/status`, { headers: auth('shr_not-a-real-token') });
+    assert.equal(bogus.status, 401);
+  } finally {
+    tokenServer.closeAllConnections?.();
+    tokenServer.close();
+  }
+
+  const listed = await call('/api/system/tokens');
+  assert.equal(listed.body.length, 2);
+  assert.equal(Object.hasOwn(listed.body[0], 'token_hash'), false, 'hashes must never leave the server');
+
+  const reader = listed.body.find((token) => token.name === 'Reader');
+  assert.equal((await call(`/api/system/tokens/${reader.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await call('/api/system/tokens')).body.length, 1);
 });
 
 test('users can be listed, added and removed, with the last admin protected', async () => {

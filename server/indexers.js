@@ -1,8 +1,12 @@
 // Indexers: Project Gutenberg (built-in, keyless), Newznab and Torznab.
-import { getSettings, run, now } from './db.js';
+import { get, getSettings, run, now } from './db.js';
 import { blockedGuids } from './blocklist.js';
+import { notify } from './notify.js';
 
 const TIMEOUT = Number(process.env.INDEXER_TIMEOUT || 30000);
+// How many failed searches in a row before an indexer is switched off. A dead
+// indexer that keeps being queried slows every search down and hides the failure.
+export const QUARANTINE_THRESHOLD = Math.max(1, Number(process.env.INDEXER_FAIL_THRESHOLD || 5));
 
 /** Turn a catalog title into something an indexer search handles well. */
 export function cleanQuery(title = '') {
@@ -207,17 +211,37 @@ export async function searchIndexer(indexer, query) {
   return [];
 }
 
-/** Records the outcome of one search so Maintenance can show a broken indexer. */
-function recordHealth(indexer, error) {
+/**
+ * Records the outcome of one search so Maintenance can show a broken indexer.
+ * Enough failures in a row switch it off, and the failure is announced once.
+ */
+export function recordHealth(indexer, error) {
   if (!indexer?.id) return;
   try {
-    if (error) {
-      run('UPDATE indexers SET last_failed_at = ?, last_error = ?, fail_count = fail_count + 1 WHERE id = ?',
-        now(), String(error).slice(0, 300), indexer.id);
-    } else {
-      run('UPDATE indexers SET last_ok_at = ?, last_error = \'\', fail_count = 0 WHERE id = ?', now(), indexer.id);
+    if (!error) {
+      run("UPDATE indexers SET last_ok_at = ?, last_error = '', fail_count = 0 WHERE id = ?", now(), indexer.id);
+      return;
     }
+    const message = String(error).slice(0, 300);
+    run('UPDATE indexers SET last_failed_at = ?, last_error = ?, fail_count = fail_count + 1 WHERE id = ?',
+      now(), message, indexer.id);
+
+    const fresh = get('SELECT * FROM indexers WHERE id = ?', indexer.id);
+    if (!fresh?.enabled || Number(fresh.fail_count) < QUARANTINE_THRESHOLD) return;
+
+    const reason = `Switched off after ${fresh.fail_count} failed searches — ${message}`;
+    run('UPDATE indexers SET enabled = 0, quarantined_at = ?, quarantine_reason = ? WHERE id = ?',
+      now(), reason, indexer.id);
+    notify('indexerDown', { title: fresh.name, message: reason }).catch(() => {});
   } catch { /* health is best-effort; it must never break a search */ }
+}
+
+/** Brings a quarantined indexer back, clearing the failure count with it. */
+export function clearQuarantine(id, { reenable = true } = {}) {
+  if (!id) return;
+  run("UPDATE indexers SET quarantined_at = NULL, quarantine_reason = NULL, fail_count = 0, last_error = '' WHERE id = ?",
+    Number(id));
+  if (reenable) run('UPDATE indexers SET enabled = 1 WHERE id = ?', Number(id));
 }
 
 /** Search every enabled indexer for a book, collecting per-indexer errors. */

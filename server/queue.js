@@ -4,6 +4,11 @@
 // downloads folder and appears under the naming template. The source folder is
 // only tidied up when it is left empty, so a shared client category can never be
 // wiped by a successful import.
+//
+// A release is not always one book. An archive can hold several, so every book
+// file found is matched against the queue row's book first and then against the
+// books the library is still waiting for. Files nobody claims are kept rather
+// than deleted: they belong to a book that is not in the library yet.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -11,12 +16,14 @@ import { unzipSync } from 'fflate';
 import { all, get, run, now, getSettings, logEvent } from './db.js';
 import { getClientImpl } from './clients.js';
 import { embedBookMetadata } from './embed.js';
-import { buildImportPath, hasBookExtension, isInside, moveFile, pruneEmptyDirs } from './paths.js';
+import { buildImportPath, availablePath, hasBookExtension, isInside, moveFile, pruneEmptyDirs, sanitize } from './paths.js';
 import { notify } from './notify.js';
 
 const TICK_MS = Number(process.env.QUEUE_TICK_MS || 3000);
 const MAX_ATTEMPTS = Math.max(1, Number(process.env.QUEUE_MAX_ATTEMPTS || 3));
 const RETRY_BASE_MS = Number(process.env.QUEUE_RETRY_MS || 60_000);
+// An archive with more than this many books is almost certainly not a release.
+const MAX_IMPORT_FILES = Math.max(1, Number(process.env.QUEUE_MAX_ARCHIVE_BOOKS || 50));
 
 // Import and organise share one definition of where a book belongs.
 export { buildImportPath };
@@ -26,10 +33,12 @@ export function retryDelayMs(attempt) {
   return Math.min(30 * 60_000, RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1));
 }
 
-async function findBookFile(root) {
+/** Every book file below `root`, breadth-first so top-level files win. */
+async function collectBookFiles(root, limit = MAX_IMPORT_FILES) {
+  const found = [];
   const stack = [root];
-  while (stack.length) {
-    const dir = stack.pop();
+  while (stack.length && found.length < limit) {
+    const dir = stack.shift();
     let entries;
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -37,13 +46,14 @@ async function findBookFile(root) {
       continue;
     }
     for (const entry of entries) {
+      if (found.length >= limit) break;
       if (entry.name.startsWith('.')) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) stack.push(full);
-      else if (hasBookExtension(entry.name)) return full;
+      else if (hasBookExtension(entry.name)) found.push(full);
     }
   }
-  return null;
+  return found;
 }
 
 async function findArchive(root) {
@@ -67,127 +77,246 @@ async function findArchive(root) {
 }
 
 /**
- * Some indexers hand over a zip rather than a book. Only book files are taken
- * out of it, flattened into a scratch folder next to the archive so a malformed
+ * Some indexers hand over a zip rather than a book. Every book in it is taken
+ * out and flattened into a scratch folder next to the archive, so a malformed
  * entry can never write outside it.
  */
 async function extractArchive(archive) {
   const dir = path.join(path.dirname(archive), `.shelfarr-extract-${Date.now()}`);
   await fsp.mkdir(dir, { recursive: true });
   const entries = unzipSync(new Uint8Array(await fsp.readFile(archive)));
-  for (const [name, data] of Object.entries(entries)) {
+  let written = 0;
+  for (const name of Object.keys(entries).sort()) {
+    if (written >= MAX_IMPORT_FILES) break;
     const base = path.basename(name);
     if (!hasBookExtension(base)) continue;
-    await fsp.writeFile(path.join(dir, base), data);
+    // Two folders in one archive can hold the same filename; keep both.
+    let target = path.join(dir, base);
+    for (let n = 2; fs.existsSync(target) && n < 1000; n += 1) {
+      target = path.join(dir, `${path.parse(base).name} (${n})${path.extname(base)}`);
+    }
+    await fsp.writeFile(target, entries[name]);
+    written += 1;
   }
-  const file = await findBookFile(dir);
-  return { file, cleanup: [dir, archive], archive };
+  return { files: await collectBookFiles(dir), cleanup: [dir], archive };
 }
 
-/** Turns whatever the client reported into one book file plus scratch paths to remove. */
-async function resolveSource(sourcePath) {
-  if (!sourcePath) return { file: null, cleanup: [] };
+/** Turns whatever the client reported into every book file it contains. */
+async function resolveSources(sourcePath) {
+  if (!sourcePath) return { files: [], cleanup: [], archive: null };
   let stat;
   try {
     stat = await fsp.stat(sourcePath);
   } catch {
-    return { file: null, cleanup: [] };
+    return { files: [], cleanup: [], archive: null };
   }
 
   if (stat.isFile()) {
-    if (hasBookExtension(sourcePath)) return { file: sourcePath, cleanup: [] };
+    if (hasBookExtension(sourcePath)) return { files: [sourcePath], cleanup: [], archive: null };
     if (/\.zip$/i.test(sourcePath)) return extractArchive(sourcePath);
-    return { file: null, cleanup: [] };
+    return { files: [], cleanup: [], archive: null };
   }
-  if (!stat.isDirectory()) return { file: null, cleanup: [] };
+  if (!stat.isDirectory()) return { files: [], cleanup: [], archive: null };
 
-  const direct = await findBookFile(sourcePath);
-  if (direct) return { file: direct, cleanup: [] };
+  const direct = await collectBookFiles(sourcePath);
+  if (direct.length) return { files: direct, cleanup: [], archive: null };
   const archive = await findArchive(sourcePath);
   if (archive) return extractArchive(archive);
-  return { file: null, cleanup: [] };
+  return { files: [], cleanup: [], archive: null };
 }
 
-export async function importRelease(queueRow, sourcePath, formatHint) {
-  const book = get('SELECT * FROM books WHERE id = ?', queueRow.book_id);
-  if (!book) throw new Error('Book no longer exists in the library');
-  const author = get('SELECT * FROM authors WHERE id = ?', book.author_id);
+/** Lowercase, punctuation-free form used to compare filenames with titles. */
+export function normaliseName(value = '') {
+  return String(value)
+    .toLowerCase()
+    .replace(/\.[a-z0-9]{2,4}$/, '')
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  const { file: source, cleanup } = await resolveSource(sourcePath);
-  // A zip says nothing about its contents; fall back to the queue hint, then epub.
-  const guessed = source ? path.extname(source).slice(1).toLowerCase() : '';
-  const release = { format: (guessed || formatHint || 'epub').toLowerCase() };
-  const targetPath = buildImportPath(book, author, release);
+/**
+ * How strongly a filename suggests a title: every significant word of the title
+ * must appear, and longer titles score higher because they are less ambiguous.
+ */
+export function titleScore(fileName, title) {
+  const name = normaliseName(fileName);
+  const words = normaliseName(title).split(' ').filter((word) => word.length >= 4);
+  if (!words.length) return 0;
+  const hits = words.filter((word) => name.includes(word)).length;
+  return hits === words.length ? words.length : 0;
+}
 
-  const previous = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
-  let size = 0;
-
-  try {
-    if (source) {
-      // Move: rename when possible, copy+unlink across mounts. Never leaves the
-      // download behind, which is what used to make the folder grow forever.
-      await moveFile(source, targetPath);
-      size = (await fsp.stat(targetPath)).size;
-    } else {
-      await fsp.mkdir(path.dirname(targetPath), { recursive: true });
-    }
-  } finally {
-    for (const dir of cleanup) {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-    }
+/** Moves files nobody claimed somewhere visible instead of deleting them. */
+async function keepUnmatched(files, queueRow) {
+  const root = getSettings().downloadsFolder;
+  if (!root) return [];
+  const label = sanitize(queueRow.title || 'release').slice(0, 60) || 'release';
+  const box = path.join(root, '_unmatched', `${Date.now()}-${label}`);
+  const kept = [];
+  for (const file of files) {
+    try {
+      const target = availablePath(path.join(box, path.basename(file)));
+      await moveFile(file, target);
+      kept.push(path.basename(target));
+    } catch { /* leaving the file where it is beats losing it */ }
   }
+  return kept;
+}
 
+function recordImport(book, targetPath, size, format, previous) {
   const stamp = now();
   run(
     `INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)
      ON CONFLICT(book_id) DO UPDATE SET path = excluded.path, size = excluded.size,
        format = excluded.format, quality = excluded.quality, added_at = excluded.added_at`,
-    book.id, targetPath, size, release.format, 'default', stamp
+    book.id, targetPath, size, format, 'default', stamp
   );
   run("UPDATE books SET status = 'available' WHERE id = ?", book.id);
-  run("UPDATE queue SET status = 'imported', progress = 100, download_path = ?, attempts = 0, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
-    targetPath, stamp, queueRow.id);
-  logEvent('imported', book.title,
-    `Imported ${path.basename(targetPath)} (${formatBytes(size)})${source ? '' : ' — no file found in the download'}`, book.id);
+  logEvent('imported', book.title, `Imported ${path.basename(targetPath)} (${formatBytes(size)})`, book.id);
+  return previous;
+}
 
-  // An upgrade replaces the old edition; leaving it behind would double the
-  // shelf and keep a worse file around forever.
-  if (previous && path.resolve(previous.path) !== path.resolve(targetPath)) {
-    await fsp.rm(previous.path, { force: true }).catch(() => {});
-    await pruneEmptyDirs(path.dirname(previous.path), getSettings().rootFolder);
+export async function importRelease(queueRow, sourcePath, formatHint) {
+  const primary = get('SELECT * FROM books WHERE id = ?', queueRow.book_id);
+  if (!primary) throw new Error('Book no longer exists in the library');
+
+  const { files, cleanup, archive } = await resolveSources(sourcePath);
+  const candidates = files.slice(0, MAX_IMPORT_FILES);
+  if (!candidates.length) {
+    for (const dir of cleanup) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    throw new Error('The download finished but contained no book file');
   }
 
-  // The file should describe itself the way the library does, not the way the
-  // uploader left it. Failures are reported but never undo a good import.
-  await embedBookMetadata(
-    { ...book, author_name: author?.name, author_sort: author?.sort_name },
-    targetPath
+  // Books the shelf is still waiting for can be filled from the same archive.
+  const pending = all(
+    `SELECT b.*, a.name AS author_name, a.sort_name AS author_sort
+       FROM books b JOIN authors a ON a.id = b.author_id
+      WHERE b.id <> ? AND NOT EXISTS (SELECT 1 FROM book_files f WHERE f.book_id = b.id)`,
+    primary.id
   );
 
-  const event = previous ? 'upgraded' : 'imported';
-  notify(event, {
-    title: book.title,
-    bookId: book.id,
-    message: `Imported ${path.basename(targetPath)}${previous ? ' (upgrade)' : ''}`,
-  }).catch(() => {});
+  // The release was grabbed for the primary book, so its best-scoring file goes
+  // there first; everything else is matched against the waiting books.
+  const plan = candidates
+    .map((file) => ({ file, score: titleScore(file, primary.title) }))
+    .sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+
+  const assignments = [];
+  const used = new Set();
+  for (const { file, score } of plan) {
+    if (score > 0 && !used.has(primary.id)) {
+      used.add(primary.id);
+      assignments.push({ file, book: primary });
+      continue;
+    }
+    let best = null;
+    let bestScore = 0;
+    for (const book of pending) {
+      if (used.has(book.id)) continue;
+      const value = titleScore(file, book.title);
+      if (value > bestScore) { best = book; bestScore = value; }
+    }
+    if (best) {
+      used.add(best.id);
+      assignments.push({ file, book: best });
+    } else {
+      assignments.push({ file, book: null });
+    }
+  }
+  // One file with a name nothing recognises is still this release's book.
+  if (candidates.length === 1 && !used.has(primary.id)) {
+    assignments[0] = { file: candidates[0], book: primary };
+    used.add(primary.id);
+  }
+
+  const imported = [];
+  const unmatched = [];
+  let kept = [];
+  let primaryTarget = null;
+
+  try {
+    for (const { file, book } of assignments) {
+      if (!book) {
+        unmatched.push(file);
+        continue;
+      }
+      const author = get('SELECT * FROM authors WHERE id = ?', book.author_id);
+      const format = (path.extname(file).slice(1) || formatHint || 'epub').toLowerCase();
+      const previous = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
+      const targetPath = availablePath(buildImportPath(book, author, { format }), previous?.path);
+      await moveFile(file, targetPath);
+      const size = (await fsp.stat(targetPath)).size;
+
+      recordImport(book, targetPath, size, format, previous);
+      if (previous && path.resolve(previous.path) !== path.resolve(targetPath)) {
+        await fsp.rm(previous.path, { force: true }).catch(() => {});
+        await pruneEmptyDirs(path.dirname(previous.path), getSettings().rootFolder);
+      }
+      // The file should describe itself the way the library does. A failure here
+      // is reported but never undoes a good import.
+      await embedBookMetadata(
+        { ...book, author_name: author?.name, author_sort: author?.sort_name },
+        targetPath
+      );
+
+      imported.push({ book, targetPath, previous: !!previous });
+      if (book.id === primary.id) primaryTarget = targetPath;
+    }
+
+    if (unmatched.length) kept = await keepUnmatched(unmatched, queueRow);
+  } finally {
+    for (const dir of cleanup) {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+    if (archive) await fsp.rm(archive, { force: true }).catch(() => {});
+  }
+
+  const stamp = now();
+  if (primaryTarget) {
+    run("UPDATE queue SET status = 'imported', progress = 100, download_path = ?, attempts = 0, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+      primaryTarget, stamp, queueRow.id);
+  } else if (imported.length) {
+    run("UPDATE queue SET status = 'imported', progress = 100, download_path = ?, attempts = 0, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+      imported[0].targetPath, stamp, queueRow.id);
+  } else {
+    markFailed(queueRow, kept.length
+      ? `No book in this release matched “${primary.title}”. ${kept.length} file${kept.length === 1 ? '' : 's'} kept in downloads/_unmatched.`
+      : `No book in this release matched “${primary.title}”.`);
+  }
+
+  if (imported.length === 1) {
+    const only = imported[0];
+    notify(only.previous ? 'upgraded' : 'imported', {
+      title: only.book.title,
+      bookId: only.book.id,
+      message: `Imported ${path.basename(only.targetPath)}${only.previous ? ' (upgrade)' : ''}`,
+    }).catch(() => {});
+  } else if (imported.length > 1) {
+    const titles = imported.slice(0, 5).map((entry) => entry.book.title).join(', ');
+    notify('imported', {
+      title: `${imported.length} books`,
+      message: `Imported ${titles}${imported.length > 5 ? ` and ${imported.length - 5} more` : ''}`,
+    }).catch(() => {});
+  }
 
   // Housekeeping: remove the folders the download lived in once they are empty.
   // Anything else in them — other downloads, a client's category folder — stays.
-  await tidyDownloads(sourcePath, source);
+  await tidyDownloads([sourcePath, ...candidates], getSettings().downloadsFolder);
 }
 
 /**
- * Prunes empty folders between the imported file and the downloads root. It never
- * deletes a folder that still has contents, and never goes above the root, so a
- * shared `/downloads/complete` category cannot be removed.
+ * Prunes empty folders between the imported files and the downloads root. It
+ * never deletes a folder that still has contents, and never goes above the root,
+ * so a shared `/downloads/complete` category cannot be removed.
  */
-async function tidyDownloads(sourcePath, source) {
-  const configured = getSettings().downloadsFolder;
+async function tidyDownloads(sources, configured) {
   if (!configured) return;
   const downloadsRoot = path.resolve(configured);
-  const dirs = new Set();
-  if (source) dirs.add(path.dirname(path.resolve(source)));
-  if (sourcePath) dirs.add(path.dirname(path.resolve(sourcePath)));
+  const dirs = new Set(
+    sources.filter(Boolean).map((value) => path.dirname(path.resolve(value)))
+  );
   for (const dir of dirs) {
     if (dir === downloadsRoot || !isInside(downloadsRoot, dir)) continue;
     await pruneEmptyDirs(dir, downloadsRoot);

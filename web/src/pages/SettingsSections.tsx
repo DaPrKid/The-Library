@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, formatBytes, relativeTime, systemBackupUrl } from '../lib/api';
-import type { BackfillState, DuplicateGroup, ScanResult, SeriesGap, Settings, SystemStatus, UserAccount } from '../lib/api';
+import type {
+  ApiToken, BackfillState, BackupCheck, DuplicateGroup, ScanResult, SeriesGap, Settings, SystemStatus, UserAccount,
+} from '../lib/api';
 import { Loading, toast, useApi } from '../components/ui';
 
 export function MaintenanceSettings() {
@@ -10,7 +12,12 @@ export function MaintenanceSettings() {
   const duplicates = useApi(() => api.duplicates(), []);
   const series = useApi(() => api.seriesGaps(), []);
   const indexers = useApi(() => api.indexers(), []);
+  const tokens = useApi(() => api.tokens(), []);
   const [checks, setChecks] = useState<Record<string, { exists: boolean; writable: boolean }>>({});
+  const [backupChecks, setBackupChecks] = useState<Record<string, BackupCheck>>({});
+  const [restoring, setRestoring] = useState('');
+  const [tokenForm, setTokenForm] = useState({ name: '', scope: 'read' });
+  const [newToken, setNewToken] = useState('');
   const [busy, setBusy] = useState('');
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [createMissing, setCreateMissing] = useState(true);
@@ -126,6 +133,54 @@ export function MaintenanceSettings() {
       backups.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(''); }
+  };
+
+  const checkBackup = async (name: string) => {
+    try {
+      const result = await api.verifyBackup(name);
+      setBackupChecks({ ...backupChecks, [name]: result });
+      toast(result.ok ? `Verified — ${result.books} books inside` : `Not usable: ${result.error}`,
+        result.ok ? 'success' : 'error');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const restoreBackupFile = async (name: string) => {
+    if (!confirm(`Replace the live library with ${name}?`)) return;
+    if (!confirm('The database in use now is saved first as a pre-restore copy. Continue?')) return;
+    setRestoring(name);
+    try {
+      const result = await api.restoreBackup(name);
+      toast(`Restored ${result.file} (${result.books} books). Reloading…`, 'success');
+      // The restored copy has its own sessions; sign in again on whatever it holds.
+      setTimeout(() => { window.location.href = '/'; }, 1500);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      setRestoring('');
+    }
+  };
+
+  const addToken = async () => {
+    try {
+      const result = await api.createToken(tokenForm.name, tokenForm.scope);
+      setNewToken(result.token);
+      setTokenForm({ ...tokenForm, name: '' });
+      tokens.reload();
+      toast('Token created — copy it now, it is not shown again', 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const revokeToken = async (token: ApiToken) => {
+    if (!confirm(`Revoke “${token.name}”? Scripts using it stop working immediately.`)) return;
+    try { await api.deleteToken(token.id); toast('Token revoked', 'success'); tokens.reload(); }
+    catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const reenableIndexer = async (id: number) => {
+    try {
+      await api.updateIndexer(id, { enabled: true });
+      toast('Indexer enabled again', 'success');
+      indexers.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
   };
 
   const removeDuplicate = async (id: number) => {
@@ -281,17 +336,40 @@ export function MaintenanceSettings() {
         </p>
         {backups.data && backups.data.files.length > 0 && (
           <table className="table">
-            <thead><tr><th>File</th><th>Size</th><th>Written</th></tr></thead>
+            <thead><tr><th>File</th><th>Size</th><th>Written</th><th /></tr></thead>
             <tbody>
-              {backups.data.files.slice(0, 5).map((file) => (
-                <tr key={file.name}>
-                  <td className="cell-title">{file.name}</td>
-                  <td className="muted">{formatBytes(file.size)}</td>
-                  <td className="muted">{relativeTime(file.modifiedAt)}</td>
-                </tr>
-              ))}
+              {backups.data.files.slice(0, 5).map((file) => {
+                const check = backupChecks[file.name];
+                return (
+                  <tr key={file.name}>
+                    <td className="cell-title">
+                      {file.name}
+                      {check && (
+                        <div className="small">{check.ok
+                          ? <span className="text-ok">verified · {check.books} books</span>
+                          : <span className="text-danger">unusable: {check.error}</span>}</div>
+                      )}
+                    </td>
+                    <td className="muted">{formatBytes(file.size)}</td>
+                    <td className="muted">{relativeTime(file.modifiedAt)}</td>
+                    <td className="cell-actions">
+                      <button className="btn btn-sm btn-ghost" onClick={() => checkBackup(file.name)}>Check</button>
+                      <button className="btn btn-sm btn-danger-ghost" onClick={() => restoreBackupFile(file.name)}
+                        disabled={!!restoring}>
+                        {restoring === file.name ? 'Restoring…' : 'Restore'}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
+        )}
+        {backups.data && backups.data.safety.length > 0 && (
+          <p className="small muted">
+            Safety copies kept from restores: {backups.data.safety.slice(0, 3).join(', ')}
+            {backups.data.safety.length > 3 ? ` and ${backups.data.safety.length - 3} more` : ''}.
+          </p>
         )}
       </section>
 
@@ -301,22 +379,78 @@ export function MaintenanceSettings() {
         {indexers.data && indexers.data.length === 0 && <p className="muted small">No indexers configured.</p>}
         {indexers.data && indexers.data.length > 0 && (
           <table className="table">
-            <thead><tr><th>Indexer</th><th>Last success</th><th>Status</th></tr></thead>
+            <thead><tr><th>Indexer</th><th>Last success</th><th>Status</th><th /></tr></thead>
             <tbody>
               {indexers.data.map((indexer) => (
                 <tr key={indexer.id}>
                   <td className="cell-strong">{indexer.name}</td>
                   <td className="muted">{indexer.last_ok_at ? relativeTime(indexer.last_ok_at) : 'never'}</td>
                   <td className="small">
-                    {indexer.last_error
-                      ? <span className="text-danger">{indexer.fail_count} fail{indexer.fail_count === 1 ? '' : 's'} · {indexer.last_error}</span>
-                      : <span className="text-ok">healthy</span>}
+                    {indexer.quarantined_at
+                      ? <span className="text-danger">{indexer.quarantine_reason || 'Switched off after repeated failures'}</span>
+                      : indexer.last_error
+                        ? <span className="text-danger">{indexer.fail_count} fail{indexer.fail_count === 1 ? '' : 's'} · {indexer.last_error}</span>
+                        : <span className="text-ok">healthy</span>}
+                  </td>
+                  <td className="cell-actions">
+                    {indexer.quarantined_at && indexer.id && (
+                      <button className="btn btn-sm" onClick={() => reenableIndexer(indexer.id!)}>Re-enable</button>
+                    )}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
+      </section>
+
+      <section className="panel">
+        <h2>API tokens</h2>
+        <p className="muted small">
+          For scripts that talk to the API without a browser session. Send the token as
+          {' '}<code>Authorization: Bearer …</code>. A read-only token may only GET; a read/write token
+          acts as an administrator, so treat it like the admin password.
+        </p>
+        {newToken && (
+          <p className="small"><code>{newToken}</code><br />
+            <span className="muted">Copy it now — only its hash is stored.</span></p>
+        )}
+        <div className="field-row">
+          <label className="field"><span>Name</span>
+            <input className="input" value={tokenForm.name} placeholder="Home Assistant"
+              onChange={(e) => setTokenForm({ ...tokenForm, name: e.target.value })} />
+          </label>
+          <label className="field"><span>Scope</span>
+            <select className="input" value={tokenForm.scope}
+              onChange={(e) => setTokenForm({ ...tokenForm, scope: e.target.value })}>
+              <option value="read">Read only</option>
+              <option value="full">Read and write (admin)</option>
+            </select>
+          </label>
+        </div>
+        <div className="form-actions">
+          <button className="btn" type="button" onClick={addToken} disabled={tokenForm.name.trim().length < 2}>
+            Create token
+          </button>
+        </div>
+        {tokens.data && tokens.data.length > 0 && (
+          <table className="table">
+            <thead><tr><th>Name</th><th>Scope</th><th>Last used</th><th /></tr></thead>
+            <tbody>
+              {tokens.data.map((token) => (
+                <tr key={token.id}>
+                  <td className="cell-strong">{token.name}</td>
+                  <td><span className="chip">{token.scope === 'full' ? 'read/write' : 'read only'}</span></td>
+                  <td className="muted small">{token.last_used_at ? relativeTime(token.last_used_at) : 'never'}</td>
+                  <td className="cell-actions">
+                    <button className="btn btn-sm btn-danger-ghost" onClick={() => revokeToken(token)}>Revoke</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {tokens.data && tokens.data.length === 0 && <p className="muted small">No tokens yet.</p>}
       </section>
 
       <section className="panel">

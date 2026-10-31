@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { deleteSession, insertSession, sessionUser } from './db.js';
+import { deleteSession, findApiToken, insertSession, sessionUser, touchApiToken } from './db.js';
 
 export const SESSION_COOKIE = 'shelfarr_session';
 
@@ -122,14 +122,44 @@ export function isSameOrigin(req) {
   });
 }
 
+const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
+
+function bearerToken(req) {
+  const match = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || ''));
+  return match ? match[1].trim() : '';
+}
+
 /**
  * Guards every API route except the health probe, which the Docker
  * HEALTHCHECK calls without a session.
+ *
+ * A bearer token is an alternative to the cookie, for scripts. It is not a
+ * browser credential, so the cross-origin check does not apply to it: a token
+ * cannot be sent by a page on another site without the holder putting it there.
  */
 export function apiGuard(req, res, next) {
   if (req.path === '/health') return next();
 
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !isSameOrigin(req)) {
+  const token = bearerToken(req);
+  if (token) {
+    const row = findApiToken(token);
+    if (!row) return res.status(401).json({ error: 'That API token is not valid' });
+    if (row.scope !== 'full' && !SAFE_METHODS.includes(req.method)) {
+      return res.status(403).json({ error: 'This API token is read-only' });
+    }
+    const seen = row.last_used_at ? new Date(row.last_used_at).getTime() : 0;
+    if (Date.now() - seen > 60_000) touchApiToken(row.id);
+    req.user = {
+      id: row.created_by || null,
+      email: '',
+      username: `token:${row.name}`,
+      role: row.scope === 'full' ? 'admin' : 'user',
+    };
+    req.apiToken = { id: row.id, name: row.name, scope: row.scope };
+    return next();
+  }
+
+  if (!SAFE_METHODS.includes(req.method) && !isSameOrigin(req)) {
     return res.status(403).json({ error: 'Cross-origin requests are not allowed' });
   }
 
