@@ -848,6 +848,11 @@ api.post('/system/backups/verify', adminOnly, wrap(async (req, res) => {
 
 /** Swaps a verified copy in, keeping the current database as a safety copy. */
 api.post('/system/backups/restore', adminOnly, wrap(async (req, res) => {
+  // A running job holds book ids in memory and would keep writing after the
+  // database underneath it has been replaced.
+  if (libraryBusy()) {
+    return res.status(409).json({ error: 'Finish or cancel the running library job before restoring' });
+  }
   res.json(await restoreBackup(req.body?.file));
 }));
 

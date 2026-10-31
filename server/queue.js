@@ -18,6 +18,7 @@ import { getClientImpl } from './clients.js';
 import { embedBookMetadata } from './embed.js';
 import { buildImportPath, availablePath, hasBookExtension, isInside, moveFile, pruneEmptyDirs, sanitize } from './paths.js';
 import { notify } from './notify.js';
+import { backupState } from './backup.js';
 
 const TICK_MS = Number(process.env.QUEUE_TICK_MS || 3000);
 const MAX_ATTEMPTS = Math.max(1, Number(process.env.QUEUE_MAX_ATTEMPTS || 3));
@@ -342,7 +343,9 @@ function markFailed(row, error) {
 let ticking = false;
 
 export async function tickQueue() {
-  if (ticking) return;
+  // An import moved files and writes rows; a restore is replacing the database.
+  // They must never overlap.
+  if (ticking || backupState.running) return;
   ticking = true;
   try {
     const rows = all(
