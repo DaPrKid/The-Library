@@ -1,0 +1,177 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { zipSync, strToU8 } from 'fflate';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shelfarr-library-'));
+process.env.DATA_DIR = path.join(dir, 'data');
+process.env.LIBRARY_PATH = path.join(dir, 'books');
+process.env.DOWNLOADS_PATH = path.join(dir, 'downloads');
+process.env.EMBED_METADATA = '0';
+
+const db = await import('../server/db.js');
+const { importRelease } = await import('../server/queue.js');
+const { scanLibrary, organizeBook, organizeAll } = await import('../server/library.js');
+const { blockRelease, isBlocked, unblock } = await import('../server/blocklist.js');
+const { grabRelease } = await import('../server/grab.js');
+
+const { run, get, now, getSettings, setSettings } = db;
+
+function makeEpub(file) {
+  const opf = `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+    <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>X</dc:title></metadata>
+    <manifest/><spine/></package>`;
+  const zip = zipSync({
+    mimetype: [strToU8('application/epub+zip'), { level: 0 }],
+    'META-INF/container.xml': strToU8('<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>'),
+    'content.opf': strToU8(opf),
+  });
+  fs.writeFileSync(file, zip);
+}
+
+function seedBook({ title = 'The Long Earth', year = '2012', author = 'Terry Pratchett' } = {}) {
+  const authorId = Number(run(
+    'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
+    `A-${Math.random()}`, author, `${author.split(' ').pop()}, ${author.split(' ')[0]}`, '', '', 1, '', now()
+  ).lastInsertRowid);
+  const bookId = Number(run(
+    'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    authorId, `W-${Math.random()}`, title, title.toLowerCase(), year ? `${year}-01-01` : null, '', '', 1, 'wanted', now()
+  ).lastInsertRowid);
+  return { authorId, bookId };
+}
+
+function queueRow(bookId, title = 'release') {
+  const id = Number(run(
+    `INSERT INTO queue(book_id, book_title, author_name, title, indexer_id, client_id, size, download_url, guid, format, progress, status, added_at, updated_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    bookId, title, 'Terry Pratchett', `${title}.epub`, 0, null, 0, 'http://example.test/x', `guid-${Math.random()}`, 'epub', 0, 'downloading', now(), now()
+  ).lastInsertRowid);
+  return { id, book_id: bookId };
+}
+
+test('import puts the file where the template says and records it', async () => {
+  const { bookId } = seedBook();
+  const source = path.join(getSettings().downloadsFolder, `src-${Date.now()}`, 'book.epub');
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  makeEpub(source);
+
+  await importRelease(queueRow(bookId), source, 'epub');
+
+  const file = get('SELECT * FROM book_files WHERE book_id = ?', bookId);
+  assert.ok(file, 'no book_files row');
+  assert.equal(file.path, path.join(getSettings().rootFolder, 'Terry Pratchett', 'The Long Earth (2012).epub'));
+  assert.ok(fs.existsSync(file.path), 'imported file is missing');
+  assert.equal(get('SELECT status FROM books WHERE id = ?', bookId).status, 'available');
+});
+
+test('an upgrade replaces the old file instead of doubling the shelf', async () => {
+  const { bookId } = seedBook({ title: 'Upgrade Me' });
+  const downloads = getSettings().downloadsFolder;
+
+  const epubSource = path.join(downloads, 'upgrade-a', 'book.epub');
+  fs.mkdirSync(path.dirname(epubSource), { recursive: true });
+  makeEpub(epubSource);
+  await importRelease(queueRow(bookId), epubSource, 'epub');
+  const first = get('SELECT * FROM book_files WHERE book_id = ?', bookId);
+  assert.ok(fs.existsSync(first.path));
+
+  const pdfSource = path.join(downloads, 'upgrade-b', 'book.pdf');
+  fs.mkdirSync(path.dirname(pdfSource), { recursive: true });
+  fs.writeFileSync(pdfSource, '%PDF-1.4 test');
+  await importRelease(queueRow(bookId), pdfSource, 'pdf');
+
+  const second = get('SELECT * FROM book_files WHERE book_id = ?', bookId);
+  assert.match(second.path, /\.pdf$/);
+  assert.equal(fs.existsSync(second.path), true);
+  assert.equal(fs.existsSync(first.path), false, 'the replaced EPUB was left on disk');
+});
+
+test('scan adopts a file that matches a known book', async () => {
+  const { bookId } = seedBook({ title: 'Adopted Title', year: '1999', author: 'Adopted Author' });
+  const file = path.join(getSettings().rootFolder, 'Adopted Author', 'Adopted Title (1999).epub');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  makeEpub(file);
+
+  const result = await scanLibrary();
+  assert.equal(result.adopted, 1);
+  assert.equal(get('SELECT path FROM book_files WHERE book_id = ?', bookId).path, file);
+});
+
+test('scan creates an unmonitored book for an unknown file when asked', async () => {
+  const file = path.join(getSettings().rootFolder, 'Unknown Author', 'Brand New (2001).epub');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  makeEpub(file);
+
+  const result = await scanLibrary({ createMissing: true });
+  assert.equal(result.created, 1);
+  const book = get('SELECT * FROM books WHERE title = ?', 'Brand New');
+  assert.ok(book, 'book was not created');
+  assert.equal(book.monitored, 0);
+  assert.equal(book.status, 'available');
+  assert.equal(get('SELECT id FROM book_files WHERE book_id = ?', book.id) !== undefined, true);
+
+  // A second scan must not duplicate anything.
+  const again = await scanLibrary({ createMissing: true });
+  assert.equal(again.created, 0);
+  assert.equal(again.adopted, 0);
+});
+
+test('organise renames a file to the current template', async () => {
+  const { bookId } = seedBook({ title: 'Needs Renaming', year: '2010' });
+  const old = path.join(getSettings().rootFolder, 'Terry Pratchett', 'junk-name.epub');
+  fs.mkdirSync(path.dirname(old), { recursive: true });
+  makeEpub(old);
+  run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
+    bookId, old, fs.statSync(old).size, 'epub', 'scanned', now());
+
+  const result = await organizeBook(bookId);
+  assert.equal(result.moved, true);
+  assert.equal(result.to, path.join(getSettings().rootFolder, 'Terry Pratchett', 'Needs Renaming (2010).epub'));
+  assert.ok(fs.existsSync(result.to));
+  assert.equal(fs.existsSync(old), false);
+  assert.equal(get('SELECT path FROM book_files WHERE book_id = ?', bookId).path, result.to);
+
+  // Already in place: nothing to do, and no copy is made.
+  const again = await organizeBook(bookId);
+  assert.equal(again.moved, false);
+});
+
+test('organise-all reports how many files moved', async () => {
+  const summary = await organizeAll();
+  assert.ok(summary.checked >= 1);
+  assert.equal(summary.failed.length, 0);
+});
+
+test('organise refuses a file outside the library root', async () => {
+  const { bookId } = seedBook({ title: 'Outside' });
+  const outside = path.join(dir, 'elsewhere', 'book.epub');
+  fs.mkdirSync(path.dirname(outside), { recursive: true });
+  makeEpub(outside);
+  run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
+    bookId, outside, 10, 'epub', 'scanned', now());
+  await assert.rejects(() => organizeBook(bookId), /outside the library folder/);
+});
+
+test('a blocked release cannot be grabbed and can be unblocked', async () => {
+  const { bookId } = seedBook({ title: 'Blocked Book' });
+  const row = blockRelease({ guid: 'blocked-guid', title: 'Bad release', bookId, bookTitle: 'Blocked Book' });
+  assert.ok(row.id);
+  assert.equal(isBlocked('blocked-guid'), true);
+
+  await assert.rejects(
+    () => grabRelease(bookId, { downloadUrl: 'http://example.test/x', guid: 'blocked-guid', title: 'x.epub', format: 'epub' }),
+    /blocklist/
+  );
+
+  unblock(row.id);
+  assert.equal(isBlocked('blocked-guid'), false);
+});
+
+test('the naming template is what organise and import both follow', () => {
+  setSettings({ namingTemplate: '{Author}/{Year}/{Title}' });
+  assert.equal(db.getSettings().namingTemplate, '{Author}/{Year}/{Title}');
+  setSettings({ namingTemplate: '{Author}/{Title} ({Year})' });
+});

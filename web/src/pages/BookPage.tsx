@@ -1,13 +1,15 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
-import { Cover, Loading, StatusBadge, Toggle, toast, useApi } from '../components/ui';
+import type { Book } from '../lib/api';
+import { Cover, Loading, Modal, StatusBadge, Toggle, toast, useApi } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
 
 export default function BookPage() {
   const { id } = useParams();
   const { data, error, loading, reload } = useApi(() => api.book(id!), [id]);
   const [searching, setSearching] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const toggleMonitor = async () => {
@@ -24,8 +26,29 @@ export default function BookPage() {
     setBusy(true);
     try {
       await api.refreshBook(data.id);
-      toast('Details updated from Open Library', 'success');
+      toast('Details refreshed', 'success');
       reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(false); }
+  };
+
+  const organize = async () => {
+    if (!data) return;
+    setBusy(true);
+    try {
+      const result = await api.organizeBook(data.id);
+      toast(result.moved ? `Moved to ${result.to}` : 'Already in the right place', 'success');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(false); }
+  };
+
+  const sendToKindle = async () => {
+    if (!data) return;
+    setBusy(true);
+    try {
+      const result = await api.sendToKindle(data.id);
+      toast(`Sent ${result.file} to ${result.to}`, 'success');
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(false); }
   };
@@ -47,6 +70,9 @@ export default function BookPage() {
   if (!data) return null;
 
   const status = data.hasFile ? 'available' : data.status;
+  const locked = !!data.metadata_locked;
+  const format = (data.file?.format || '').toLowerCase();
+  const canSend = data.hasFile && (format === 'epub' || format === 'pdf');
 
   return (
     <div className="page">
@@ -63,12 +89,19 @@ export default function BookPage() {
           <div className="book-detail-sub">
             <Link to={`/author/${data.author_id}`} className="link-strong">{data.author_name}</Link>
             {data.release_date && <span>· {yearOf(data.release_date)}</span>}
+            {data.series && <span>· {data.series}{data.series_index ? ` #${data.series_index}` : ''}</span>}
             <StatusBadge status={status} />
+            {locked && <span className="chip" title="Refreshes will not overwrite your edits">Edited</span>}
           </div>
           <div className="book-detail-actions">
             <button className="btn btn-sm" onClick={() => setSearching(true)}>Search releases</button>
-            {!data.overview && (
-              <button className="btn btn-sm btn-ghost" onClick={fetchDetails} disabled={busy}>Fetch details</button>
+            <button className="btn btn-sm" onClick={() => setEditing(true)}>Edit details</button>
+            <button className="btn btn-sm btn-ghost" onClick={fetchDetails} disabled={busy}>Refresh</button>
+            {data.hasFile && (
+              <button className="btn btn-sm btn-ghost" onClick={organize} disabled={busy}>Organise file</button>
+            )}
+            {canSend && (
+              <button className="btn btn-sm btn-ghost" onClick={sendToKindle} disabled={busy}>Send to Kindle</button>
             )}
             {data.hasFile && <a className="btn btn-sm btn-ghost" href={bookFileUrl(data.id)}>Download file</a>}
             {data.hasFile && (
@@ -95,6 +128,11 @@ export default function BookPage() {
           <dl className="detail-list">
             <div><dt>Status</dt><dd><StatusBadge status={status} /></dd></div>
             <div><dt>Released</dt><dd>{data.release_date ? formatDate(data.release_date) : '—'}</dd></div>
+            {data.series && <div><dt>Series</dt><dd>{data.series}{data.series_index ? ` #${data.series_index}` : ''}</dd></div>}
+            {data.publisher && <div><dt>Publisher</dt><dd>{data.publisher}</dd></div>}
+            {data.page_count ? <div><dt>Pages</dt><dd>{data.page_count}</dd></div> : null}
+            {data.isbn && <div><dt>ISBN</dt><dd>{data.isbn}</dd></div>}
+            {data.language && <div><dt>Language</dt><dd>{data.language}</dd></div>}
             <div><dt>Monitored</dt><dd>{data.monitored ? 'Yes' : 'No'}</dd></div>
             {data.file && <div><dt>Format</dt><dd>{(data.file.format || '').toUpperCase() || '—'}</dd></div>}
             {data.file && <div><dt>Size</dt><dd>{formatBytes(data.file.size)}</dd></div>}
@@ -108,6 +146,90 @@ export default function BookPage() {
         <ReleaseSearch bookId={data.id} bookTitle={data.title}
           onClose={() => { setSearching(false); reload(); }} />
       )}
+      {editing && <EditBookModal book={data} onClose={() => setEditing(false)} onSaved={reload} />}
     </div>
+  );
+}
+
+function EditBookModal({ book, onClose, onSaved }: { book: Book; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState({
+    title: book.title || '',
+    series: book.series || '',
+    series_index: book.series_index || '',
+    release_date: book.release_date ? book.release_date.slice(0, 10) : '',
+    publisher: book.publisher || '',
+    page_count: book.page_count ? String(book.page_count) : '',
+    isbn: book.isbn || '',
+    language: book.language || '',
+    cover_url: book.cover_url || '',
+    overview: book.overview || '',
+    metadata_locked: !!book.metadata_locked,
+  });
+  const [saving, setSaving] = useState(false);
+
+  const set = (key: keyof typeof form) => (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+    setForm({ ...form, [key]: event.target.value });
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await api.updateBook(book.id, { ...form, page_count: form.page_count || null });
+      toast('Book updated, and its file rewritten to match', 'success');
+      onSaved();
+      onClose();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <Modal title="Edit details" onClose={onClose} wide
+      footer={<>
+        <button className="btn" type="button" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" form="book-edit" type="submit" disabled={saving}>
+          {saving ? 'Saving…' : 'Save'}
+        </button>
+      </>}>
+      <form id="book-edit" className="form-grid" onSubmit={save}>
+        <label className="field field-full"><span>Title</span>
+          <input className="input" required value={form.title} onChange={set('title')} />
+        </label>
+        <label className="field"><span>Series</span>
+          <input className="input" value={form.series} onChange={set('series')} placeholder="optional" />
+        </label>
+        <label className="field"><span>Series number</span>
+          <input className="input" value={form.series_index} onChange={set('series_index')} placeholder="1" />
+        </label>
+        <label className="field"><span>Publication date</span>
+          <input className="input" type="date" value={form.release_date.slice(0, 10)} onChange={set('release_date')} />
+        </label>
+        <label className="field"><span>Publisher</span>
+          <input className="input" value={form.publisher} onChange={set('publisher')} />
+        </label>
+        <label className="field"><span>Pages</span>
+          <input className="input" type="number" min={1} value={form.page_count} onChange={set('page_count')} />
+        </label>
+        <label className="field"><span>ISBN</span>
+          <input className="input" value={form.isbn} onChange={set('isbn')} placeholder="978…" />
+        </label>
+        <label className="field"><span>Language</span>
+          <input className="input" value={form.language} onChange={set('language')} placeholder="en" />
+        </label>
+        <label className="field field-full"><span>Cover URL</span>
+          <input className="input" value={form.cover_url} onChange={set('cover_url')} />
+        </label>
+        <label className="field field-full"><span>Description</span>
+          <textarea className="input" rows={5} value={form.overview} onChange={set('overview')} />
+        </label>
+        <label className="field checkline field-full">
+          <input type="checkbox" checked={form.metadata_locked}
+            onChange={(e) => setForm({ ...form, metadata_locked: e.target.checked })} />
+          <span>Protect these edits from automatic refreshes</span>
+        </label>
+        <p className="muted small field-full">
+          Saving rewrites the metadata inside the book’s file, so the reader shows what the library shows.
+        </p>
+      </form>
+    </Modal>
   );
 }

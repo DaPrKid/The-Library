@@ -1,14 +1,19 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { all, get, run, now, bool, getSettings, setSettings, logEvent, paths } from './db.js';
-import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
+import { randomBytes } from 'node:crypto';
+import { all, get, run, now, bool, db, getSettings, setSettings, logEvent, paths, createUser, findUserById, updateUserPassword } from './db.js';
+import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, getWorkEdition, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
 import { searchAll, testIndexer, isFormatAllowed, cleanQuery } from './indexers.js';
 import { testClient, clientTypes } from './clients.js';
 import { grabRelease } from './grab.js';
 import { runAutoSearch, automationState } from './autosearch.js';
 import { embedBookMetadata } from './embed.js';
+import { listBlocked, blockRelease, unblock } from './blocklist.js';
+import { scanLibrary, organizeBook, organizeAll, startBackfill, backfillState } from './library.js';
+import { sendBookToKindle } from './notify.js';
+import { pruneEmptyDirs } from './paths.js';
 
 export const api = express.Router();
 api.use(express.json({ limit: '1mb' }));
@@ -21,8 +26,13 @@ const sanitizeFolder = (name) => String(name).replace(/[<>:"/\\|?*]/g, '').trim(
 const sortTitleOf = (title) => String(title).toLowerCase().replace(/^(the|a|an)\s+/, '').replace(/\s+/g, ' ').trim();
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((err) => {
   console.error(`[api] ${req.method} ${req.path}:`, err.message);
-  if (!res.headersSent) res.status(500).json({ error: err.message });
+  if (!res.headersSent) res.status(err.status || 500).json({ error: err.message });
 });
+
+const adminOnly = (req, res, next) => {
+  if (req.user?.role !== 'admin') return res.status(403).json({ error: 'Only an administrator can do that' });
+  next();
+};
 
 const authorWithCounts = `
   SELECT a.*,
@@ -398,13 +408,26 @@ api.post('/books/:id/refresh', wrap(async (req, res) => {
     }
   }
   if (!info) return res.status(502).json({ error: 'Could not read this book from Open Library' });
-  run('UPDATE books SET overview = ?, cover_url = ?, release_date = ?, series_checked = 1 WHERE id = ?',
-    info.overview || book.overview || '', book.cover_url || info.coverUrl || '',
-    book.release_date || info.releaseDate, book.id);
-  if (info.series) {
-    run('UPDATE books SET series = ?, series_index = ?, series_ref = ? WHERE id = ?',
-      info.series, info.seriesIndex, info.seriesRef, book.id);
+
+  const edition = await getWorkEdition(book.foreign_id).catch(() => null);
+  if (book.metadata_locked) {
+    // Edited by hand: a refresh may fill blanks, never overwrite a decision.
+    run(`UPDATE books SET overview = COALESCE(NULLIF(overview, ''), ?),
+           cover_url = COALESCE(NULLIF(cover_url, ''), ?), release_date = COALESCE(release_date, ?),
+           series = COALESCE(NULLIF(series, ''), ?), series_index = COALESCE(NULLIF(series_index, ''), ?),
+           series_checked = 1 WHERE id = ?`,
+      info.overview || '', info.coverUrl || '', info.releaseDate,
+      info.series || '', info.seriesIndex || '', book.id);
+  } else {
+    run('UPDATE books SET overview = ?, cover_url = ?, release_date = ?, series_checked = 1 WHERE id = ?',
+      info.overview || book.overview || '', book.cover_url || info.coverUrl || '',
+      book.release_date || info.releaseDate, book.id);
+    if (info.series) {
+      run('UPDATE books SET series = ?, series_index = ?, series_ref = ? WHERE id = ?',
+        info.series, info.seriesIndex, info.seriesRef, book.id);
+    }
   }
+  applyEdition(book.id, edition, !!book.metadata_locked);
   if (!info.overview) await googleBooksFill(book, book.author_name);
 
   // Keep the file's own metadata in step with what the library just learned.
@@ -416,14 +439,69 @@ api.post('/books/:id/refresh', wrap(async (req, res) => {
   res.json(bookRow(fresh));
 }));
 
-api.put('/books/:id', (req, res) => {
+/**
+ * Edition fields are per-printing, so they are merged in separately from the
+ * work record. A locked book only ever gains missing values.
+ */
+function applyEdition(bookId, edition, locked) {
+  if (!edition) return;
+  if (locked) {
+    run(`UPDATE books SET publisher = COALESCE(NULLIF(publisher, ''), ?), page_count = COALESCE(page_count, ?),
+           isbn = COALESCE(NULLIF(isbn, ''), ?), language = COALESCE(NULLIF(language, ''), ?) WHERE id = ?`,
+      edition.publisher || '', edition.pageCount ?? null, edition.isbn || '', edition.language || '', bookId);
+    return;
+  }
+  run(`UPDATE books SET publisher = COALESCE(NULLIF(?, ''), publisher), page_count = COALESCE(?, page_count),
+         isbn = COALESCE(NULLIF(?, ''), isbn), language = COALESCE(NULLIF(?, ''), language),
+         release_date = COALESCE(release_date, ?) WHERE id = ?`,
+    edition.publisher || '', edition.pageCount ?? null, edition.isbn || '', edition.language || '',
+    edition.publishDate || null, bookId);
+}
+
+/** Any field a person can fix by hand, plus the lock that protects those fixes. */
+api.put('/books/:id', wrap(async (req, res) => {
   const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
-  if (req.body.monitored !== undefined) {
-    run('UPDATE books SET monitored = ? WHERE id = ?', bool(req.body.monitored), book.id);
+  const body = req.body || {};
+  const text = (value) => (value === null || value === undefined || String(value).trim() === '' ? null : String(value).trim());
+
+  if (body.monitored !== undefined) run('UPDATE books SET monitored = ? WHERE id = ?', bool(body.monitored), book.id);
+  if (body.metadata_locked !== undefined) run('UPDATE books SET metadata_locked = ? WHERE id = ?', bool(body.metadata_locked), book.id);
+
+  const changes = {};
+  if (body.title !== undefined) {
+    const title = text(body.title);
+    if (!title) return res.status(400).json({ error: 'Title cannot be empty' });
+    changes.title = title;
+    changes.sort_title = sortTitleOf(title);
   }
-  res.json(bookRow(get(`${bookWithFile} WHERE b.id = ?`, book.id)));
-});
+  if (body.series !== undefined) changes.series = text(body.series);
+  if (body.series_index !== undefined) changes.series_index = text(body.series_index);
+  if (body.release_date !== undefined) changes.release_date = normalizeDate(text(body.release_date));
+  if (body.overview !== undefined) changes.overview = text(body.overview) || '';
+  if (body.cover_url !== undefined) changes.cover_url = text(body.cover_url) || '';
+  if (body.publisher !== undefined) changes.publisher = text(body.publisher);
+  if (body.language !== undefined) changes.language = text(body.language);
+  if (body.isbn !== undefined) changes.isbn = text(body.isbn);
+  if (body.page_count !== undefined) {
+    const pages = Number(body.page_count);
+    changes.page_count = Number.isFinite(pages) && pages > 0 ? Math.round(pages) : null;
+  }
+
+  if (Object.keys(changes).length) {
+    const assignments = Object.keys(changes).map((key) => `${key} = ?`).join(', ');
+    run(`UPDATE books SET ${assignments} WHERE id = ?`, ...Object.values(changes), book.id);
+    logEvent('bookEdited', changes.title || book.title, `Edited ${Object.keys(changes).join(', ')} by hand`, book.id);
+  }
+
+  // The file should match the corrected record, not the other way round.
+  let fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
+  if (fresh?.file_path && Object.keys(changes).length) {
+    await embedBookMetadata(fresh, fresh.file_path);
+    fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
+  }
+  res.json(bookRow(fresh));
+}));
 
 /** Monitor or unmonitor a whole series without one request per book. */
 api.post('/books/monitor', (req, res) => {
@@ -437,12 +515,17 @@ api.post('/books/monitor', (req, res) => {
   res.json({ ids, monitored, updated: ids.length });
 });
 
-api.delete('/books/:id', (req, res) => {
+api.delete('/books/:id', wrap(async (req, res) => {
   const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
+  const file = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
   run('DELETE FROM books WHERE id = ?', book.id);
+  if (file && req.query.deleteFiles === 'true') {
+    try { fs.rmSync(file.path, { force: true }); } catch { /* already gone */ }
+    await pruneEmptyDirs(path.dirname(file.path), getSettings().rootFolder);
+  }
   res.json({ ok: true });
-});
+}));
 
 api.delete('/books/:id/file', (req, res) => {
   const file = get('SELECT * FROM book_files WHERE book_id = ?', req.params.id);
@@ -511,7 +594,14 @@ api.delete('/queue/:id', wrap(async (req, res) => {
     const { removeFromClient } = await import('./clients.js');
     await removeFromClient(row, client);
   }
-  if (req.query.blocklist === 'true') logEvent('blocklisted', row.book_title, `Blocked release ${row.title}`, row.book_id);
+  // Blocking has to mean something: the guid goes on a list that every grab and
+  // every search result is checked against, so the release cannot come back.
+  if (req.query.blocklist === 'true') {
+    blockRelease({
+      guid: row.guid || row.download_url || `queue-${row.id}`,
+      title: row.title, bookId: row.book_id, bookTitle: row.book_title,
+    });
+  }
   run('DELETE FROM queue WHERE id = ?', row.id);
   if (row.book_id) {
     run("UPDATE books SET status = 'wanted' WHERE id = ? AND NOT EXISTS (SELECT 1 FROM book_files WHERE book_id = ?)", row.book_id, row.book_id);
@@ -643,16 +733,26 @@ api.post('/clients/test', wrap(async (req, res) => {
 }));
 
 // ---------------- settings ----------------
+/** Settings as the UI may see them: the SMTP password is masked, never sent. */
+function getSettingsView() {
+  const settings = getSettings();
+  return { ...settings, smtpPass: settings.smtpPass ? '********' : '', dataFolder: paths.data };
+}
+
 api.get('/settings', (_req, res) => {
-  res.json({ ...getSettings(), dataFolder: paths.data });
+  res.json(getSettingsView());
 });
 
 api.put('/settings', (req, res) => {
   const allowed = ['rootFolder', 'downloadsFolder', 'namingTemplate', 'preferredFormat', 'autoSearch',
-    'autoSearchInterval', 'autoSearchRetryHours', 'grabDelay'];
+    'autoSearchInterval', 'autoSearchRetryHours', 'cutoffFormat', 'notifyWebhook', 'notifyEmail',
+    'smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'kindleEmail'];
   const patch = {};
   for (const key of allowed) if (req.body[key] !== undefined) patch[key] = req.body[key];
-  res.json(setSettings(patch));
+  // The masked value the UI sends back must not replace the stored password.
+  if (patch.smtpPass === '********') delete patch.smtpPass;
+  setSettings(patch);
+  res.json(getSettingsView());
 });
 
 // ---------------- automation ----------------
@@ -678,4 +778,141 @@ api.get('/system/path-check', (req, res) => {
   } catch {
     res.json({ path: target, exists: fs.existsSync(target), writable: false });
   }
+});
+
+/** Everything the Maintenance tab needs to tell whether the box is healthy. */
+api.get('/system/status', (_req, res) => {
+  const settings = getSettings();
+  const dbFile = path.join(paths.data, 'shelfarr.db');
+  let disk = null;
+  try {
+    const stat = fs.statfsSync(settings.rootFolder);
+    disk = { free: stat.bavail * stat.bsize, total: stat.blocks * stat.bsize };
+  } catch { /* not every filesystem reports it */ }
+
+  const queueCounts = all('SELECT status, COUNT(*) AS n FROM queue GROUP BY status');
+  const counts = Object.fromEntries(queueCounts.map((row) => [row.status, row.n]));
+  res.json({
+    version: APP_VERSION,
+    database: { path: dbFile, size: fs.existsSync(dbFile) ? fs.statSync(dbFile).size : 0 },
+    disk,
+    library: {
+      authors: get('SELECT COUNT(*) AS n FROM authors').n,
+      books: get('SELECT COUNT(*) AS n FROM books').n,
+      files: get('SELECT COUNT(*) AS n FROM book_files').n,
+      blocklisted: get('SELECT COUNT(*) AS n FROM blocklist').n,
+    },
+    queue: {
+      active: (counts.queued || 0) + (counts.downloading || 0),
+      failed: counts.failed || 0,
+      stuck: all("SELECT id, book_title, updated_at FROM queue WHERE status IN ('queued','downloading') AND updated_at < ?",
+        new Date(Date.now() - 6 * 3600_000).toISOString()).length,
+    },
+    recentProblems: all("SELECT event_type, title, message, created_at FROM history WHERE event_type IN ('downloadFailed','metadataFailed','notificationFailed') ORDER BY created_at DESC LIMIT 5"),
+    backfill: backfillState,
+    opds: { enabled: !!settings.opdsToken },
+    cutoffFormat: settings.cutoffFormat || 'epub',
+  });
+});
+
+/** A consistent copy of the database, downloaded and then removed from disk. */
+api.get('/system/backup', (req, res) => {
+  const name = `shelfarr-backup-${new Date().toISOString().slice(0, 10)}.db`;
+  const temp = path.join(paths.data, `.backup-${Date.now()}.db`);
+  try {
+    db.exec(`VACUUM INTO '${temp.replace(/'/g, "''")}'`);
+  } catch (err) {
+    return res.status(500).json({ error: `Could not write the backup: ${err.message}` });
+  }
+  const data = fs.readFileSync(temp);
+  fs.rmSync(temp, { force: true });
+  res.set('Content-Type', 'application/x-sqlite3');
+  res.set('Content-Disposition', `attachment; filename="${name}"`);
+  res.send(data);
+});
+
+/** Generates (or clears) the token e-readers use to reach the OPDS catalogue. */
+api.post('/system/opds-token', adminOnly, (req, res) => {
+  const token = req.body?.clear ? '' : randomBytes(18).toString('base64url');
+  setSettings({ opdsToken: token });
+  logEvent('opds', 'OPDS', token ? 'Enabled OPDS with a new access token' : 'Disabled OPDS access');
+  res.json({ token });
+});
+
+// ---------------- blocklist ----------------
+api.get('/blocklist', (_req, res) => {
+  res.json(listBlocked());
+});
+
+api.delete('/blocklist/:id', (req, res) => {
+  if (!unblock(req.params.id)) return res.status(404).json({ error: 'That release is not blocked' });
+  res.json({ ok: true });
+});
+
+// ---------------- library maintenance ----------------
+api.post('/library/scan', wrap(async (req, res) => {
+  res.json(await scanLibrary({ createMissing: !!req.body?.createMissing }));
+}));
+
+api.post('/library/organize', wrap(async (_req, res) => {
+  res.json(await organizeAll());
+}));
+
+api.post('/books/:id/organize', wrap(async (req, res) => {
+  res.json(await organizeBook(Number(req.params.id)));
+}));
+
+/** Rewrites embedded metadata for every EPUB already on the shelf. */
+api.post('/library/backfill', (_req, res) => {
+  res.json(startBackfill());
+});
+
+api.get('/library/backfill', (_req, res) => {
+  res.json(backfillState);
+});
+
+// ---------------- send to Kindle ----------------
+api.post('/books/:id/send-to-kindle', wrap(async (req, res) => {
+  res.json(await sendBookToKindle(req.params.id));
+}));
+
+// ---------------- users ----------------
+api.get('/users', adminOnly, (_req, res) => {
+  res.json(all('SELECT id, email, username, role, created_at FROM users ORDER BY id'));
+});
+
+api.post('/users', adminOnly, (req, res) => {
+  const { email, username, password, role = 'user' } = req.body || {};
+  if (!email || !username) return res.status(400).json({ error: 'Email and username are required' });
+  if (String(password ?? '').length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  try {
+    const user = createUser({ email, username, password, role: role === 'admin' ? 'admin' : 'user' });
+    logEvent('userAdded', user.username, `Added ${user.role} account ${user.email}`);
+    res.status(201).json({ id: user.id, email: user.email, username: user.username, role: user.role });
+  } catch (err) {
+    const conflict = /UNIQUE/i.test(err.message);
+    res.status(conflict ? 409 : 400).json({ error: conflict ? 'That email or username is already taken' : err.message });
+  }
+});
+
+api.put('/users/:id/password', adminOnly, (req, res) => {
+  const user = findUserById(req.params.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  const password = String(req.body?.password ?? '');
+  if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  updateUserPassword(user.id, password);
+  logEvent('userPassword', user.username, 'Password reset by an administrator');
+  res.json({ ok: true });
+});
+
+api.delete('/users/:id', adminOnly, (req, res) => {
+  const user = findUserById(req.params.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  if (user.id === req.user.id) return res.status(400).json({ error: 'You cannot delete the account you are signed in with' });
+  if (user.role === 'admin' && get("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").n <= 1) {
+    return res.status(400).json({ error: 'Keep at least one administrator' });
+  }
+  run('DELETE FROM users WHERE id = ?', user.id);
+  logEvent('userDeleted', user.username, `Removed the account ${user.email}`);
+  res.json({ ok: true });
 });

@@ -53,7 +53,7 @@ const seriesPosition = (value) => {
 };
 
 /** Drops the fields we are about to rewrite so the result never has duplicates. */
-function stripFields(metadata) {
+function stripFields(metadata, meta = {}) {
   const drop = [
     /<dc:title\b[^>]*\/>/gi,
     /<dc:title\b[^>]*>[\s\S]*?<\/dc:title>/gi,
@@ -71,6 +71,23 @@ function stripFields(metadata) {
     /<meta\b[^>]*group-position[^>]*>[\s\S]*?<\/meta>/gi,
     /<meta\b[^>]*refines="#(?:series|creator)"[^>]*\/>/gi,
   ];
+  // Only remove a field we are about to write; otherwise the file would lose
+  // information the library has no replacement for.
+  if (meta.language) {
+    drop.push(/<dc:language\b[^>]*\/>/gi, /<dc:language\b[^>]*>[\s\S]*?<\/dc:language>/gi);
+  }
+  if (meta.publisher) {
+    drop.push(/<dc:publisher\b[^>]*\/>/gi, /<dc:publisher\b[^>]*>[\s\S]*?<\/dc:publisher>/gi);
+  }
+  if (meta.isbn) {
+    drop.push(/<dc:identifier\b[^>]*>[^<]*urn:isbn:[^<]*<\/dc:identifier>/gi);
+  }
+  if (meta.pageCount) {
+    drop.push(
+      /<meta\b[^>]*schema:numberOfPages[^>]*\/>/gi,
+      /<meta\b[^>]*schema:numberOfPages[^>]*>[\s\S]*?<\/meta>/gi
+    );
+  }
   return drop.reduce((text, pattern) => text.replace(pattern, ''), metadata);
 }
 
@@ -137,10 +154,22 @@ export function writeEpubMetadata(filePath, meta = {}, cover = null) {
     parts.push(`<dc:description>${escapeXml(meta.description)}</dc:description>`);
     fields.push('description');
   }
-  if (meta.language) parts.push(`<dc:language>${escapeXml(meta.language)}</dc:language>`);
+  if (meta.language) {
+    parts.push(`<dc:language>${escapeXml(meta.language)}</dc:language>`);
+    fields.push('language');
+  }
   if (meta.publisher) {
     parts.push(`<dc:publisher>${escapeXml(meta.publisher)}</dc:publisher>`);
     fields.push('publisher');
+  }
+  if (meta.isbn) {
+    parts.push(`<dc:identifier id="isbn">urn:isbn:${escapeXml(meta.isbn)}</dc:identifier>`);
+    fields.push('isbn');
+  }
+  const pages = Number(meta.pageCount);
+  if (Number.isFinite(pages) && pages > 0) {
+    parts.push(`<meta property="schema:numberOfPages">${Math.round(pages)}</meta>`);
+    fields.push('pages');
   }
   const series = String(meta.series || '').trim();
   if (series) {
@@ -160,7 +189,7 @@ export function writeEpubMetadata(filePath, meta = {}, cover = null) {
 
   // Keep existing identifiers (ISBN etc.); mint a stable one only when absent so
   // the book still has an identity after the rewrite.
-  if (!/<dc:identifier\b/i.test(metadataBlock[1])) {
+  if (!/<dc:identifier\b/i.test(metadataBlock[1]) && !meta.isbn) {
     const stable = `${meta.identifier || meta.title || ''}|${meta.author || ''}`;
     const digest = Buffer.from(stable).toString('base64url').replace(/[^A-Za-z0-9]/g, '').padEnd(32, '0').slice(0, 32);
     const hex = digest.slice(0, 32);
@@ -193,7 +222,7 @@ export function writeEpubMetadata(filePath, meta = {}, cover = null) {
   parts.push(`<meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}</meta>`);
 
   let nextOpf = opf.replace(metadataBlock[0],
-    `<metadata${metadataBlock[0].slice(9, metadataBlock[0].indexOf('>'))}>${stripFields(metadataBlock[1])}${parts.join('')}</metadata>`);
+    `<metadata${metadataBlock[0].slice(9, metadataBlock[0].indexOf('>'))}>${stripFields(metadataBlock[1], meta)}${parts.join('')}</metadata>`);
   if (coverManifestItem) {
     if (manifestBlock) nextOpf = nextOpf.replace(manifestBlock[0], manifestBlock[0].replace('</manifest>', `${coverManifestItem}</manifest>`));
     else nextOpf = nextOpf.replace(/<package\b[^>]*>/i, (tag) => `${tag}<manifest>${coverManifestItem}</manifest>`);

@@ -1,5 +1,6 @@
 // Indexers: Project Gutenberg (built-in, keyless), Newznab and Torznab.
 import { getSettings } from './db.js';
+import { blockedGuids } from './blocklist.js';
 
 const TIMEOUT = Number(process.env.INDEXER_TIMEOUT || 30000);
 
@@ -26,16 +27,31 @@ export function detectFormat(text = '') {
   return 'epub';
 }
 
-/** Rank releases by the user's preferred format order, then by size. */
-export function rankReleases(releases, preferredFormat) {
+/**
+ * Rank releases by format, then by indexer priority, then by size.
+ * Priority is the number in Settings and is deliberately ignored across
+ * formats: an EPUB from a low-priority indexer still beats a PDF from a high
+ * one. Lower priority numbers win.
+ */
+export function rankReleases(releases, preferredFormat, priorities = new Map()) {
   const order = String(preferredFormat || '')
     .split(',').map((f) => f.trim().toLowerCase()).filter(Boolean);
+  const rank = (format) => {
+    const index = order.indexOf(String(format || '').toLowerCase());
+    return index === -1 ? order.length + 1 : index;
+  };
+  const priorityOf = (release) => {
+    const raw = release.indexerPriority ?? priorities.get(release.indexerId);
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : 25;
+  };
   return releases.sort((a, b) => {
-    const ai = order.indexOf(a.format);
-    const bi = order.indexOf(b.format);
-    const ar = ai === -1 ? order.length + 1 : ai;
-    const br = bi === -1 ? order.length + 1 : bi;
+    const ar = rank(a.format);
+    const br = rank(b.format);
     if (ar !== br) return ar - br;
+    const ap = priorityOf(a);
+    const bp = priorityOf(b);
+    if (ap !== bp) return ap - bp;
     return (b.size || 0) - (a.size || 0);
   });
 }
@@ -181,9 +197,16 @@ export async function searchAll(indexers, query) {
     }
   }));
 
-  const releases = rankReleases(results.flatMap((r) => r.releases), preferred);
+  const priorities = new Map(indexers.map((indexer) => [indexer.id, indexer.priority]));
+  const blocked = blockedGuids();
+  const found = results.flatMap((r) => r.releases.map((release) => ({
+    ...release,
+    indexerPriority: r.indexer.priority ?? 25,
+  })));
+  const allowed = found.filter((release) => !blocked.has(release.guid));
+  const releases = rankReleases(allowed, preferred, priorities);
   const errors = results.filter((r) => r.error).map((r) => ({ indexer: r.indexer.name, error: r.error }));
-  return { releases, errors };
+  return { releases, errors, blocked: found.length - allowed.length };
 }
 
 export async function testIndexer(indexer) {

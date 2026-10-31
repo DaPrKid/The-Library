@@ -2,6 +2,7 @@
 import { all, run, now, getSettings, logEvent } from './db.js';
 import { cleanQuery, isFormatAllowed, searchAll } from './indexers.js';
 import { grabRelease } from './grab.js';
+import { cutoffRank, formatRank } from './paths.js';
 
 const DEFAULT_INTERVAL_MIN = 60;
 const DEFAULT_RETRY_HOURS = 24;
@@ -16,7 +17,7 @@ function indexerRows() {
 }
 
 const emptyResult = (extra = {}) => ({
-  checked: 0, searched: 0, grabbed: 0, notFound: 0, failed: 0, titles: [], errors: [], ...extra,
+  checked: 0, searched: 0, grabbed: 0, upgraded: 0, notFound: 0, failed: 0, titles: [], errors: [], ...extra,
 });
 
 export function automationState() {
@@ -47,25 +48,31 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
   autoSearchState.running = true;
   const startedAt = now();
   const retryHours = Math.max(1, Number(settings.autoSearchRetryHours) || DEFAULT_RETRY_HOURS);
-  const cutoff = new Date(Date.now() - retryHours * 3600_000).toISOString();
+  const since = new Date(Date.now() - retryHours * 3600_000).toISOString();
+  const cutoff = cutoffRank(settings);
   const summary = emptyResult();
 
   try {
-    const books = all(
-      `SELECT b.*, a.name AS author_name
+    const candidates = all(
+      `SELECT b.*, a.name AS author_name, f.format AS file_format
        FROM books b
        JOIN authors a ON a.id = b.author_id
        LEFT JOIN book_files f ON f.book_id = b.id
-       WHERE f.id IS NULL
-         AND b.monitored = 1
+       WHERE b.monitored = 1
          AND a.monitored = 1
-         AND b.status IN ('wanted', 'missing')
+         AND (f.id IS NULL OR b.status = 'available')
+         AND b.status IN ('wanted', 'missing', 'available')
          AND NOT EXISTS (SELECT 1 FROM queue q WHERE q.book_id = b.id AND q.status IN ('queued', 'downloading'))
          AND (b.last_search_at IS NULL OR b.last_search_at < ?)
-       ORDER BY COALESCE(b.last_search_at, '') ASC, b.id ASC
-       LIMIT ?`,
-      cutoff, Math.min(Math.max(Number(limit) || BATCH, 1), 50)
+       ORDER BY COALESCE(b.last_search_at, '') ASC, b.id ASC`,
+      since
     );
+
+    // A book that already has a file is only worth searching again when that
+    // file is worse than the format cutoff — that is what makes upgrades happen.
+    const books = candidates
+      .filter((book) => !book.file_format || formatRank(book.file_format, settings.preferredFormat) > cutoff)
+      .slice(0, Math.min(Math.max(Number(limit) || BATCH, 1), 50));
 
     summary.checked = books.length;
 
@@ -77,7 +84,10 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
         const { releases, errors } = await searchAll(indexerRows(), cleanQuery(book.title));
         for (const err of errors) summary.errors.push(`${err.indexer}: ${err.error}`);
 
-        const allowed = releases.filter((r) => isFormatAllowed(r, settings.preferredFormat));
+        const currentRank = book.file_format ? formatRank(book.file_format, settings.preferredFormat) : null;
+        const allowed = releases
+          .filter((r) => isFormatAllowed(r, settings.preferredFormat))
+          .filter((r) => currentRank === null || formatRank(r.format, settings.preferredFormat) < currentRank);
         if (!allowed.length) {
           // Indexer errors mean "unknown", not "no release" — retry on the next run.
           if (errors.length && releases.length === 0) {
@@ -92,7 +102,10 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
         const best = allowed[0];
         await grabRelease(book.id, best, null);
         summary.grabbed += 1;
-        summary.titles.push(`${book.title} → ${String(best.format || 'epub').toUpperCase()}`);
+        if (book.file_format) summary.upgraded += 1;
+        summary.titles.push(
+          `${book.title} → ${String(best.format || 'epub').toUpperCase()}${book.file_format ? ` (upgrade from ${String(book.file_format).toUpperCase()})` : ''}`
+        );
       } catch (err) {
         summary.failed += 1;
         summary.errors.push(`${book.title}: ${err.message}`);
@@ -112,7 +125,8 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
 
   if (summary.grabbed > 0) {
     logEvent('autoSearch', 'Automatic search',
-      `Grabbed ${summary.grabbed} of ${summary.checked} missing book${summary.checked === 1 ? '' : 's'}`, null);
+      `Grabbed ${summary.grabbed} of ${summary.checked} searched book${summary.checked === 1 ? '' : 's'}`
+      + (summary.upgraded ? `, ${summary.upgraded} upgrade${summary.upgraded === 1 ? '' : 's'}` : ''), null);
   }
   return summary;
 }

@@ -4,38 +4,14 @@ import path from 'node:path';
 import { all, get, run, now, getSettings, logEvent } from './db.js';
 import { getClientImpl } from './clients.js';
 import { embedBookMetadata } from './embed.js';
+import { buildImportPath, pruneEmptyDirs } from './paths.js';
+import { notify } from './notify.js';
 
 const TICK_MS = Number(process.env.QUEUE_TICK_MS || 3000);
 const ACTIVE = ['queued', 'downloading'];
 
-const sanitize = (value = '') => String(value)
-  .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
-  .replace(/\.+$/, '')
-  .replace(/\s+/g, ' ')
-  .trim();
-
-export function buildImportPath(book, author, release) {
-  const settings = getSettings();
-  const year = (book.release_date || '').slice(0, 4) || 'Unknown Year';
-  const format = release.format || 'epub';
-  const tokens = {
-    '{Author}': sanitize(author?.name || 'Unknown Author'),
-    '{Title}': sanitize(book.title),
-    '{Year}': year,
-    '{Format}': format,
-  };
-  let relative = sanitizePathTemplate(settings.namingTemplate || '{Author}/{Title} ({Year})');
-  for (const [token, value] of Object.entries(tokens)) relative = relative.split(token).join(value);
-  return path.join(settings.rootFolder, `${relative.replace(/\/{2,}/g, '/')}.${format}`);
-}
-
-function sanitizePathTemplate(template) {
-  return String(template)
-    .split('/')
-    .map((segment) => sanitize(segment))
-    .filter(Boolean)
-    .join('/');
-}
+// Import and organise share one definition of where a book belongs.
+export { buildImportPath };
 
 async function findSourceFile(sourcePath) {
   if (!sourcePath) return null;
@@ -68,6 +44,7 @@ export async function importRelease(queueRow, sourcePath, formatHint) {
   await fsp.mkdir(path.dirname(targetPath), { recursive: true });
 
   const source = await findSourceFile(sourcePath);
+  const previous = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
   let size = 0;
   if (source) {
     if (path.resolve(source) !== path.resolve(targetPath)) {
@@ -94,12 +71,25 @@ export async function importRelease(queueRow, sourcePath, formatHint) {
   logEvent('imported', book.title,
     `Imported ${path.basename(targetPath)} (${formatBytes(size)})`, book.id);
 
+  // An upgrade replaces the old edition; leaving it behind would double the
+  // shelf and keep a worse file around forever.
+  if (previous && path.resolve(previous.path) !== path.resolve(targetPath)) {
+    await fsp.rm(previous.path, { force: true }).catch(() => {});
+    await pruneEmptyDirs(path.dirname(previous.path), getSettings().rootFolder);
+  }
+
   // The file should describe itself the way the library does, not the way the
   // uploader left it. Failures are reported but never undo a good import.
   await embedBookMetadata(
     { ...book, author_name: author?.name, author_sort: author?.sort_name },
     targetPath
   );
+
+  notify('imported', {
+    title: book.title,
+    bookId: book.id,
+    message: `Imported ${path.basename(targetPath)}${previous ? ' (upgrade)' : ''}`,
+  }).catch(() => {});
 
   // Housekeeping: drop the now-empty download folder for this release.
   if (source && path.dirname(source) !== path.resolve(getSettings().downloadsFolder)) {
@@ -119,6 +109,7 @@ function markFailed(row, error) {
   run("UPDATE books SET status = 'wanted' WHERE id = ? AND NOT EXISTS (SELECT 1 FROM book_files WHERE book_id = ?)",
     row.book_id, row.book_id);
   logEvent('downloadFailed', row.book_title, error, row.book_id);
+  notify('downloadFailed', { title: row.book_title, message: error, bookId: row.book_id }).catch(() => {});
 }
 
 let ticking = false;

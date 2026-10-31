@@ -38,6 +38,11 @@ export interface Book {
   cover_url?: string;
   series?: string | null;
   series_index?: string | null;
+  publisher?: string | null;
+  page_count?: number | null;
+  isbn?: string | null;
+  language?: string | null;
+  metadata_locked?: number | boolean;
   monitored: boolean;
   status: 'wanted' | 'downloading' | 'available' | 'missing';
   hasFile: boolean;
@@ -150,8 +155,74 @@ export interface Settings {
   autoSearch: string;
   autoSearchInterval: string;
   autoSearchRetryHours: string;
-  grabDelay: string;
+  cutoffFormat: string;
+  notifyWebhook: string;
+  notifyEmail: string;
+  smtpHost: string;
+  smtpPort: string;
+  smtpUser: string;
+  smtpPass: string;
+  smtpFrom: string;
+  kindleEmail: string;
+  opdsToken: string;
   dataFolder?: string;
+}
+
+export interface BlockedRelease {
+  id: number;
+  guid: string;
+  title: string;
+  book_id: number | null;
+  book_title: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface ScanResult {
+  scanned: number;
+  adopted: number;
+  created: number;
+  skipped: number;
+  unmatched: { path: string; reason: string }[];
+  createdBooks: { id: number; title: string; author: string }[];
+}
+
+export interface OrganizeResult {
+  moved: boolean;
+  dryRun?: boolean;
+  from: string;
+  to: string;
+}
+
+export interface BackfillState {
+  running: boolean;
+  total: number;
+  done: number;
+  embedded: number;
+  failed: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  lastError: string | null;
+}
+
+export interface SystemStatus {
+  version: string;
+  database: { path: string; size: number };
+  disk: { free: number; total: number } | null;
+  library: { authors: number; books: number; files: number; blocklisted: number };
+  queue: { active: number; failed: number; stuck: number };
+  recentProblems: { event_type: string; title: string; message: string; created_at: string }[];
+  backfill: BackfillState;
+  opds: { enabled: boolean };
+  cutoffFormat: string;
+}
+
+export interface UserAccount {
+  id: number;
+  email: string;
+  username: string;
+  role: string;
+  created_at?: string;
 }
 
 const BASE = '/api';
@@ -226,7 +297,32 @@ export const api = {
     request<QueueItem>('/releases/grab', { method: 'POST', body: JSON.stringify(body) }),
 
   queue: () => request<QueueItem[]>('/queue'),
-  removeQueue: (id: number) => request<{ ok: boolean }>(`/queue/${id}`, { method: 'DELETE' }),
+  removeQueue: (id: number, blocklist = false) =>
+    request<{ ok: boolean }>(`/queue/${id}${blocklist ? '?blocklist=true' : ''}`, { method: 'DELETE' }),
+  blocklist: () => request<BlockedRelease[]>('/blocklist'),
+  unblock: (id: number) => request<{ ok: boolean }>(`/blocklist/${id}`, { method: 'DELETE' }),
+  organizeBook: (id: number) => request<OrganizeResult>(`/books/${id}/organize`, { method: 'POST' }),
+  organizeAll: () =>
+    request<{ checked: number; moved: number; failed: { bookId: number; error: string }[] }>(
+      '/library/organize', { method: 'POST' }
+    ),
+  scanLibrary: (createMissing = false) =>
+    request<ScanResult>('/library/scan', { method: 'POST', body: JSON.stringify({ createMissing }) }),
+  backfill: () => request<BackfillState>('/library/backfill', { method: 'POST' }),
+  backfillState: () => request<BackfillState>('/library/backfill'),
+  systemStatus: () => request<SystemStatus>('/system/status'),
+  pathCheck: (target: string) =>
+    request<{ path: string; exists: boolean; writable: boolean }>(`/system/path-check${qs({ path: target })}`),
+  opdsToken: (clear = false) =>
+    request<{ token: string }>('/system/opds-token', { method: 'POST', body: JSON.stringify({ clear }) }),
+  sendToKindle: (id: number) =>
+    request<{ ok: boolean; to: string; file: string }>(`/books/${id}/send-to-kindle`, { method: 'POST' }),
+  users: () => request<UserAccount[]>('/users'),
+  createUser: (body: { email: string; username: string; password: string; role: string }) =>
+    request<UserAccount>('/users', { method: 'POST', body: JSON.stringify(body) }),
+  deleteUser: (id: number) => request<{ ok: boolean }>(`/users/${id}`, { method: 'DELETE' }),
+  resetPassword: (id: number, password: string) =>
+    request<{ ok: boolean }>(`/users/${id}/password`, { method: 'PUT', body: JSON.stringify({ password }) }),
   history: () => request<HistoryItem[]>('/history'),
   calendar: () => request<{ start: string; end: string; days: { date: string; books: Book[] }[] }>('/calendar'),
 
@@ -255,6 +351,7 @@ export const api = {
 };
 
 export const bookFileUrl = (id: number) => `${BASE}/books/${id}/file`;
+export const systemBackupUrl = `${BASE}/system/backup`;
 
 export function formatBytes(bytes = 0): string {
   if (!bytes) return '—';

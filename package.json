@@ -1,6 +1,6 @@
 {
   "name": "shelfarr",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "description": "Shelfarr - Book manager and automation (Sonarr for ebooks)",
   "type": "module",
@@ -11,7 +11,8 @@
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
     "build": "npm --prefix web install && npm --prefix web run build",
-    "web": "npm --prefix web run dev"
+    "web": "npm --prefix web run dev",
+    "test": "node --test"
   },
   "dependencies": {
     "express": "^5.1.0",

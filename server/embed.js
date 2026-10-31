@@ -48,7 +48,10 @@ export async function embedBookMetadata(book, filePath, { log = true } = {}) {
       seriesIndex: book.series_index,
       date: book.release_date,
       description: book.overview,
-      language: 'en',
+      language: book.language || 'en',
+      publisher: book.publisher,
+      isbn: book.isbn,
+      pageCount: book.page_count,
       identifier: book.foreign_id,
     }, cover);
     if (log) {

@@ -2,6 +2,8 @@
 import { get, run, now, logEvent } from './db.js';
 import { getClientImpl } from './clients.js';
 import { detectFormat } from './indexers.js';
+import { isBlocked } from './blocklist.js';
+import { notify } from './notify.js';
 
 const asInt = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
 
@@ -16,6 +18,7 @@ export function pickClient(clientId) {
 /** Send a release to a download client and add it to the queue. */
 export async function grabRelease(bookId, release, clientId) {
   if (!bookId || !release?.downloadUrl) throw fail(400, 'bookId and release.downloadUrl are required');
+  if (isBlocked(release.guid)) throw fail(409, 'That release is on the blocklist. Unblock it first.');
 
   const book = get('SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id WHERE b.id = ?', bookId);
   if (!book) throw fail(404, 'Book not found');
@@ -50,5 +53,10 @@ export async function grabRelease(bookId, release, clientId) {
 
   run("UPDATE books SET status = 'downloading' WHERE id = ?", book.id);
   logEvent('grabbed', book.title, `Sent "${release.title || format}" to ${client.name}`, book.id);
+  notify('grabbed', {
+    title: book.title,
+    bookId: book.id,
+    message: `${String(format).toUpperCase()} release sent to ${client.name}`,
+  }).catch(() => {});
   return get('SELECT * FROM queue WHERE id = ?', queueId);
 }

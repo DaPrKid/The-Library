@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { api, relativeTime } from '../lib/api';
 import type { DownloadClient, Indexer, Settings } from '../lib/api';
 import { Loading, Modal, toast, useApi } from '../components/ui';
+import { MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<'general' | 'indexers' | 'clients'>('general');
+  const [tab, setTab] = useState<'general' | 'maintenance' | 'notifications' | 'indexers' | 'clients' | 'users'>('general');
   return (
     <div className="page">
       <header className="page-header">
@@ -16,13 +17,19 @@ export default function SettingsPage() {
 
       <div className="tabs">
         <button className={tab === 'general' ? 'tab active' : 'tab'} onClick={() => setTab('general')}>General</button>
+        <button className={tab === 'maintenance' ? 'tab active' : 'tab'} onClick={() => setTab('maintenance')}>Maintenance</button>
+        <button className={tab === 'notifications' ? 'tab active' : 'tab'} onClick={() => setTab('notifications')}>Notifications</button>
         <button className={tab === 'indexers' ? 'tab active' : 'tab'} onClick={() => setTab('indexers')}>Indexers</button>
         <button className={tab === 'clients' ? 'tab active' : 'tab'} onClick={() => setTab('clients')}>Download clients</button>
+        <button className={tab === 'users' ? 'tab active' : 'tab'} onClick={() => setTab('users')}>Accounts</button>
       </div>
 
       {tab === 'general' && <GeneralSettings />}
+      {tab === 'maintenance' && <MaintenanceSettings />}
+      {tab === 'notifications' && <NotificationSettings />}
       {tab === 'indexers' && <IndexerSettings />}
       {tab === 'clients' && <ClientSettings />}
+      {tab === 'users' && <UserSettings />}
     </div>
   );
 }
@@ -86,6 +93,14 @@ function GeneralSettings() {
           <span>Preferred formats</span>
           <input className="input" value={form.preferredFormat} onChange={set('preferredFormat')} />
           <small className="muted">Comma separated, best first. Releases in other formats are hidden from manual search.</small>
+        </label>
+        <label className="field">
+          <span>Upgrade cutoff</span>
+          <input className="input" value={form.cutoffFormat} onChange={set('cutoffFormat')} />
+          <small className="muted">
+            Automatic search replaces a file only when something better than this format appears.
+            A shelf full of EPUBs with the cutoff set to <code>epub</code> is left alone.
+          </small>
         </label>
       </section>
 

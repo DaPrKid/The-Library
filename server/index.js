@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { api } from './api.js';
 import { apiGuard, currentUser } from './auth.js';
 import { authPages } from './login.js';
+import { opds } from './opds.js';
 import { countUsers, deleteExpiredSessions, paths } from './db.js';
 import { startQueueWorker } from './queue.js';
 import { startAutoSearchWorker } from './autosearch.js';
@@ -19,6 +20,10 @@ app.disable('x-powered-by');
 // Sign-in, first-run setup and sign-out are plain server-rendered pages; the
 // SPA is only reachable once a session exists.
 app.use(authPages);
+
+// The OPDS catalogue lives outside /api because e-readers authenticate with a
+// token rather than a browser cookie.
+app.use('/opds', opds);
 
 // Every API route needs a session except /api/health, which the container
 // HEALTHCHECK calls without a cookie.

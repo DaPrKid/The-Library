@@ -111,6 +111,16 @@ CREATE TABLE IF NOT EXISTS history (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS blocklist (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  guid TEXT NOT NULL UNIQUE,
+  title TEXT,
+  book_id INTEGER,
+  book_title TEXT,
+  reason TEXT,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT
@@ -160,6 +170,19 @@ ensureColumn('books', 'series_index', 'series_index TEXT');
 ensureColumn('books', 'series_ref', 'series_ref TEXT');
 ensureColumn('books', 'series_checked', 'series_checked INTEGER NOT NULL DEFAULT 0');
 
+// Edition detail. A work record describes "the book"; a file is one printing of
+// it, and publisher/pages/ISBN/language only exist at that level.
+ensureColumn('books', 'publisher', 'publisher TEXT');
+ensureColumn('books', 'page_count', 'page_count INTEGER');
+ensureColumn('books', 'isbn', 'isbn TEXT');
+ensureColumn('books', 'language', 'language TEXT');
+
+// Set when a person edits a book by hand: refreshes must not undo their work.
+ensureColumn('books', 'metadata_locked', 'metadata_locked INTEGER NOT NULL DEFAULT 0');
+
+// `grabDelay` was stored and editable but read by nothing; it is gone for good.
+db.exec("DELETE FROM settings WHERE key = 'grabDelay'");
+
 // ---------- settings ----------
 const DEFAULTS = {
   rootFolder: paths.library,
@@ -169,7 +192,16 @@ const DEFAULTS = {
   autoSearch: 'true',
   autoSearchInterval: '60',
   autoSearchRetryHours: '24',
-  grabDelay: '0',
+  cutoffFormat: 'epub',
+  notifyWebhook: '',
+  notifyEmail: '',
+  smtpHost: '',
+  smtpPort: '587',
+  smtpUser: '',
+  smtpPass: '',
+  smtpFrom: '',
+  kindleEmail: '',
+  opdsToken: '',
 };
 
 export function getSettings() {

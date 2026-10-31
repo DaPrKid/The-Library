@@ -3,9 +3,10 @@ import { api, formatBytes, relativeTime } from '../lib/api';
 import { Empty, Loading, Progress, StatusBadge, toast, useApi } from '../components/ui';
 
 export default function Activity() {
-  const [tab, setTab] = useState<'queue' | 'history'>('queue');
+  const [tab, setTab] = useState<'queue' | 'history' | 'blocklist'>('queue');
   const queue = useApi(() => api.queue(), []);
   const history = useApi(() => api.history(), []);
+  const blocked = useApi(() => api.blocklist(), []);
 
   // Poll while something is downloading.
   useEffect(() => {
@@ -14,11 +15,20 @@ export default function Activity() {
     return () => clearInterval(timer);
   }, [tab, queue.reload]);
 
-  const remove = async (id: number) => {
+  const remove = async (id: number, block = false) => {
     try {
-      await api.removeQueue(id);
-      toast('Removed from queue', 'success');
+      await api.removeQueue(id, block);
+      toast(block ? 'Removed and blocked — it will not be grabbed again' : 'Removed from queue', 'success');
       queue.reload();
+      blocked.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const unblock = async (id: number) => {
+    try {
+      await api.unblock(id);
+      toast('Release unblocked', 'success');
+      blocked.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
   };
 
@@ -49,6 +59,9 @@ export default function Activity() {
           Queue {items.length > 0 && <span className="tab-count">{items.length}</span>}
         </button>
         <button className={tab === 'history' ? 'tab active' : 'tab'} onClick={() => setTab('history')}>History</button>
+        <button className={tab === 'blocklist' ? 'tab active' : 'tab'} onClick={() => setTab('blocklist')}>
+          Blocklist {(blocked.data || []).length > 0 && <span className="tab-count">{(blocked.data || []).length}</span>}
+        </button>
       </div>
 
       {tab === 'queue' && (
@@ -68,6 +81,8 @@ export default function Activity() {
                   </div>
                   <div className="queue-side">
                     <StatusBadge status={item.status} />
+                    <button className="btn btn-xs btn-danger-ghost" title="Remove and never grab this release again"
+                      onClick={() => remove(item.id, true)}>Block</button>
                     <button className="icon-btn" title="Remove from queue" onClick={() => remove(item.id)}>×</button>
                   </div>
                 </div>
@@ -79,6 +94,30 @@ export default function Activity() {
               </div>
             ))}
           </div>
+        </>
+      )}
+
+      {tab === 'blocklist' && (
+        <>
+          {(blocked.data || []).length === 0 ? (
+            <Empty title="Nothing is blocked" hint="Block a release from the queue and it will never be grabbed again." />
+          ) : (
+            <div className="history-list">
+              {(blocked.data || []).map((item) => (
+                <div key={item.id} className="history-row">
+                  <span className="history-dot history-blocklisted" />
+                  <div className="history-main">
+                    <div>
+                      <span className="link-strong">{item.book_title || item.title}</span>{' '}
+                      <span className="muted small">{item.title}</span>
+                    </div>
+                    <div className="muted small">Blocked {relativeTime(item.created_at)} · {item.reason}</div>
+                  </div>
+                  <button className="btn btn-sm" onClick={() => unblock(item.id)}>Unblock</button>
+                </div>
+              ))}
+            </div>
+          )}
         </>
       )}
 

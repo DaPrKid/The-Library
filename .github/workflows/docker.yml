@@ -8,6 +8,30 @@ on:
   workflow_dispatch:
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install server dependencies
+        run: npm ci
+
+      - name: Run server tests
+        run: npm test
+
+      - name: Install UI dependencies
+        run: npm --prefix web ci
+
+      - name: Typecheck and build the UI
+        run: npm --prefix web run build
+
   build:
     runs-on: ubuntu-latest
     permissions:

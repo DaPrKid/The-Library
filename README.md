@@ -29,9 +29,22 @@ Library → Search release → Download → Import → Available
 - **Wanted** — every monitored book that is missing, with one-click manual search.
 - **Automatic search** — a background worker searches missing monitored books, grabs the best
   release in your preferred format and cools down books that have no release yet.
+- **Upgrades** — set a format cutoff (EPUB by default) and the background search replaces a PDF
+  or MOBI with a better edition when one appears, deleting the file it replaced.
+- **Library management** — scan the books folder to adopt files Shelfarr did not download,
+  rename the whole shelf to your naming template, and re-write the embedded metadata of every
+  EPUB already on disk.
+- **Blocklist** — block a bad release from the queue and it is filtered out of every future
+  search, not just logged.
+- **E-readers** — a token-protected OPDS catalogue for Kobo, Kindle, BOOX and KOReader, plus
+  Send to Kindle through your own SMTP server.
+- **Notifications** — a JSON webhook on grabs, imports and failures, optionally by email.
+- **Accounts** — an administrator who can change settings, plus viewer accounts.
 - **Calendar** — releases inside a rolling ±90 day window.
 - **History** — grabs, imports, failures and library changes.
 - **Single container** — SQLite database (Node's built-in driver), no external services.
+- **Tested** — `npm test` covers the EPUB writer, import and upgrades, library scanning,
+  release ranking, SMTP and the HTTP API, and CI runs it on every push.
 
 ## Quick start
 
@@ -256,19 +269,31 @@ GET    /books/:id               PUT /books/:id            DELETE /books/:id
 GET    /books/:id/file          DELETE /books/:id/file
 GET    /books/:id/releases?q=
 POST   /releases/grab
-GET    /queue                   DELETE /queue/:id
+GET    /queue                   DELETE /queue/:id?blocklist=true
 GET    /history                 GET /calendar
+GET    /blocklist               DELETE /blocklist/:id
+POST   /books/:id/organize      POST /books/:id/send-to-kindle
+POST   /library/scan            POST /library/organize
+POST   /library/backfill        GET  /library/backfill
 GET|POST /indexers              PUT|DELETE /indexers/:id   POST /indexers/test
 GET|POST /clients               PUT|DELETE /clients/:id    POST /clients/test
 GET|PUT /settings               POST /system/prune
 GET    /automation              POST /automation/search
+GET    /system/status           GET  /system/backup        POST /system/opds-token
+GET    /users                   POST /users                PUT /users/:id/password
+DELETE /users/:id               GET  /system/path-check
 ```
+
+The OPDS catalogue is not under `/api`: it lives at `/opds` and accepts either a browser
+session or the token generated in **Settings → Maintenance**.
 
 ## Notes and limitations
 
-- **One administrator account.** Shelfarr has a single account, created on first run, with
-  no per-user roles or permissions. Everything behind it is full access, so share the login
-  only with people you trust, and put a TLS reverse proxy in front of it if it leaves the LAN.
+- **Accounts are all-or-nothing.** The administrator can add viewer accounts, but a viewer
+  sees and can change the whole library; there are no per-library permissions. Neither role
+  should be exposed to the internet without a TLS reverse proxy in front of it.
+- **The OPDS token is a bearer credential.** Anyone holding it can download every book, so
+  treat it like a password and rotate it in **Settings → Maintenance** if it leaks.
 - **No DRM handling.** Release files are imported as-is.
 - **Public-domain only out of the box.** The built-in indexer serves Project Gutenberg;
   anything else requires indexers and download clients you configure yourself. Only use
@@ -288,11 +313,17 @@ server/
   api.js        REST endpoints
   db.js         Schema, settings, seed data (node:sqlite)
   metadata.js   Open Library lookups
-  indexers.js   Gutenberg / Newznab / Torznab search + XML parsing
+  indexers.js   Gutenberg / Newznab / Torznab search + XML parsing + ranking
   clients.js    Built-in downloader, qBittorrent, SABnzbd
   grab.js       Shared grab path (queue row + client hand-off)
-  autosearch.js Background search of missing monitored books
+  autosearch.js Background search: missing books and format upgrades
   queue.js      Download polling, import/naming, history
+  paths.js      Naming template, path safety, tidying empty folders
+  blocklist.js  Releases that must never be grabbed again
+  library.js    Scan, rename, metadata backfill
+  opds.js       OPDS 1.2 catalogue for e-readers
+  notify.js     Webhooks, email notifications, Send to Kindle
+  smtp.js       Small SMTP client (no mail dependency)
   auth.js       Sessions, cookie handling, API guard
   login.js      /setup, /login and /logout pages
   passwords.js  scrypt hashing and verification
@@ -302,5 +333,6 @@ Dockerfile      Multi-stage build → node:24-alpine runtime
 docker/         entrypoint.sh (PUID/PGID/UMASK handling)
 docker-compose.yml
 unraid/         shelfarr.xml Unraid Docker template
-.github/        docker.yml workflow publishing the image to GHCR
+test/           node:test suite (run with `npm test`)
+.github/        docker.yml: tests on every push, image to GHCR on tags
 ```

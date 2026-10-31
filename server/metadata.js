@@ -187,6 +187,43 @@ export async function getWorkInfo(workKey) {
   return getWorkDetails(workKey);
 }
 
+const LANGUAGE_CODES = {
+  eng: 'en', en: 'en', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', spa: 'es', ita: 'it',
+  por: 'pt', rus: 'ru', dut: 'nl', nld: 'nl', jpn: 'ja', chi: 'zh', zho: 'zh', lat: 'la',
+  swe: 'sv', nor: 'no', dan: 'da', pol: 'pl', cze: 'cs', ces: 'cs', gre: 'el', ell: 'el',
+};
+
+/**
+ * Edition-level facts a work record does not carry: who printed it, how long it
+ * is, its ISBN and language. Open Library keeps these on `/editions`, so the
+ * best-covered printing is picked and merged.
+ */
+export async function getWorkEdition(workKey) {
+  const key = String(workKey || '').replace(/^\/works\//, '');
+  if (!key || /^local-/.test(key)) return null;
+  const data = await fetchJson(`${OPEN_LIBRARY}/works/${key}/editions.json?limit=25`).catch(() => null);
+  const editions = data?.entries || [];
+  if (!editions.length) return null;
+
+  const score = (edition) =>
+    (edition.publishers?.length ? 2 : 0)
+    + (edition.number_of_pages ? 2 : 0)
+    + ((edition.isbn_13?.length || edition.isbn_10?.length) ? 2 : 0)
+    + (edition.languages?.length ? 1 : 0)
+    + (edition.publish_date ? 1 : 0);
+  const best = [...editions].sort((a, b) => score(b) - score(a))[0];
+
+  const isbn = best.isbn_13?.[0] || best.isbn_10?.[0] || '';
+  const languageKey = String(best.languages?.[0]?.key || '').replace(/^\/languages\//, '');
+  return {
+    publisher: clean(best.publishers?.[0] || ''),
+    pageCount: Number(best.number_of_pages) || null,
+    isbn: clean(String(isbn)),
+    language: LANGUAGE_CODES[languageKey] || clean(languageKey).slice(0, 2),
+    publishDate: normalizeDate(clean(best.publish_date || '')),
+  };
+}
+
 export function normalizeDate(value) {
   if (!value) return null;
   const s = String(value).trim();
