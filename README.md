@@ -213,6 +213,7 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `OPEN_LIBRARY_URL`  | `https://openlibrary.org` | Metadata endpoint                |
 | `GOOGLE_BOOKS_KEY`  | empty          | Optional Google Books API key; adds a description/cover source |
 | `SERIES_BUDGET_MS`  | `45000`        | Time per refresh spent filling series gaps from Open Library |
+| `EMBED_METADATA`    | `1`            | Write library metadata into imported EPUB files |
 
 Library root, download folder, naming template and preferred formats are also editable in
 **Settings → General** at runtime.
@@ -233,6 +234,9 @@ Library root, download folder, naming template and preferred formats are also ed
 - **Importing** runs in a background worker every few seconds. On completion the file is
   moved to the library as `{Author}/{Title} ({Year})`.{format}`, recorded in the database
   and the book becomes **Available**. Downloads that never produce a file are marked failed.
+  Imported EPUBs are then rewritten in place so their own title, author, series and volume,
+  publication date, description and cover match the library — set `EMBED_METADATA=0` to leave
+  files exactly as downloaded. Other formats are stored untouched.
 
 ### API
 

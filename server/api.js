@@ -8,6 +8,7 @@ import { searchAll, testIndexer, isFormatAllowed, cleanQuery } from './indexers.
 import { testClient, clientTypes } from './clients.js';
 import { grabRelease } from './grab.js';
 import { runAutoSearch, automationState } from './autosearch.js';
+import { embedBookMetadata } from './embed.js';
 
 export const api = express.Router();
 api.use(express.json({ limit: '1mb' }));
@@ -405,7 +406,14 @@ api.post('/books/:id/refresh', wrap(async (req, res) => {
       info.series, info.seriesIndex, info.seriesRef, book.id);
   }
   if (!info.overview) await googleBooksFill(book, book.author_name);
-  res.json(bookRow(get(`${bookWithFile} WHERE b.id = ?`, book.id)));
+
+  // Keep the file's own metadata in step with what the library just learned.
+  let fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
+  if (fresh?.file_path) {
+    await embedBookMetadata(fresh, fresh.file_path);
+    fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
+  }
+  res.json(bookRow(fresh));
 }));
 
 api.put('/books/:id', (req, res) => {

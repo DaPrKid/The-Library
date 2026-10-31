@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { all, get, run, now, getSettings, logEvent } from './db.js';
 import { getClientImpl } from './clients.js';
+import { embedBookMetadata } from './embed.js';
 
 const TICK_MS = Number(process.env.QUEUE_TICK_MS || 3000);
 const ACTIVE = ['queued', 'downloading'];
@@ -58,7 +59,7 @@ async function findSourceFile(sourcePath) {
   return null;
 }
 
-async function importRelease(queueRow, sourcePath, formatHint) {
+export async function importRelease(queueRow, sourcePath, formatHint) {
   const book = get('SELECT * FROM books WHERE id = ?', queueRow.book_id);
   if (!book) throw new Error('Book no longer exists in the library');
   const author = get('SELECT * FROM authors WHERE id = ?', book.author_id);
@@ -92,6 +93,13 @@ async function importRelease(queueRow, sourcePath, formatHint) {
     source ? targetPath : '', stamp, queueRow.id);
   logEvent('imported', book.title,
     `Imported ${path.basename(targetPath)} (${formatBytes(size)})`, book.id);
+
+  // The file should describe itself the way the library does, not the way the
+  // uploader left it. Failures are reported but never undo a good import.
+  await embedBookMetadata(
+    { ...book, author_name: author?.name, author_sort: author?.sort_name },
+    targetPath
+  );
 
   // Housekeeping: drop the now-empty download folder for this release.
   if (source && path.dirname(source) !== path.resolve(getSettings().downloadsFolder)) {
