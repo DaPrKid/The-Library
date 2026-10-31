@@ -1,61 +1,140 @@
 // Queue worker: polls download clients, imports completed releases into the library.
+//
+// Importing is a move, not a copy: once a download completes the file leaves the
+// downloads folder and appears under the naming template. The source folder is
+// only tidied up when it is left empty, so a shared client category can never be
+// wiped by a successful import.
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { unzipSync } from 'fflate';
 import { all, get, run, now, getSettings, logEvent } from './db.js';
 import { getClientImpl } from './clients.js';
 import { embedBookMetadata } from './embed.js';
-import { buildImportPath, pruneEmptyDirs } from './paths.js';
+import { buildImportPath, hasBookExtension, isInside, moveFile, pruneEmptyDirs } from './paths.js';
 import { notify } from './notify.js';
 
 const TICK_MS = Number(process.env.QUEUE_TICK_MS || 3000);
-const ACTIVE = ['queued', 'downloading'];
+const MAX_ATTEMPTS = Math.max(1, Number(process.env.QUEUE_MAX_ATTEMPTS || 3));
+const RETRY_BASE_MS = Number(process.env.QUEUE_RETRY_MS || 60_000);
 
 // Import and organise share one definition of where a book belongs.
 export { buildImportPath };
 
-async function findSourceFile(sourcePath) {
-  if (!sourcePath) return null;
-  try {
-    const stat = await fsp.stat(sourcePath);
-    if (stat.isFile()) return sourcePath;
-    if (!stat.isDirectory()) return null;
-  } catch {
-    return null;
-  }
-  const stack = [sourcePath];
+/** Retry delays grow so a flaky indexer or client is not hammered. */
+export function retryDelayMs(attempt) {
+  return Math.min(30 * 60_000, RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1));
+}
+
+async function findBookFile(root) {
+  const stack = [root];
   while (stack.length) {
     const dir = stack.pop();
-    const entries = await fsp.readdir(dir, { withFileTypes: true });
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
     for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) stack.push(full);
-      else if (/\.(epub|mobi|azw3|pdf|cbz)$/i.test(entry.name)) return full;
+      else if (hasBookExtension(entry.name)) return full;
     }
   }
   return null;
+}
+
+async function findArchive(root) {
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (/\.zip$/i.test(entry.name)) return full;
+    }
+  }
+  return null;
+}
+
+/**
+ * Some indexers hand over a zip rather than a book. Only book files are taken
+ * out of it, flattened into a scratch folder next to the archive so a malformed
+ * entry can never write outside it.
+ */
+async function extractArchive(archive) {
+  const dir = path.join(path.dirname(archive), `.shelfarr-extract-${Date.now()}`);
+  await fsp.mkdir(dir, { recursive: true });
+  const entries = unzipSync(new Uint8Array(await fsp.readFile(archive)));
+  for (const [name, data] of Object.entries(entries)) {
+    const base = path.basename(name);
+    if (!hasBookExtension(base)) continue;
+    await fsp.writeFile(path.join(dir, base), data);
+  }
+  const file = await findBookFile(dir);
+  return { file, cleanup: [dir, archive], archive };
+}
+
+/** Turns whatever the client reported into one book file plus scratch paths to remove. */
+async function resolveSource(sourcePath) {
+  if (!sourcePath) return { file: null, cleanup: [] };
+  let stat;
+  try {
+    stat = await fsp.stat(sourcePath);
+  } catch {
+    return { file: null, cleanup: [] };
+  }
+
+  if (stat.isFile()) {
+    if (hasBookExtension(sourcePath)) return { file: sourcePath, cleanup: [] };
+    if (/\.zip$/i.test(sourcePath)) return extractArchive(sourcePath);
+    return { file: null, cleanup: [] };
+  }
+  if (!stat.isDirectory()) return { file: null, cleanup: [] };
+
+  const direct = await findBookFile(sourcePath);
+  if (direct) return { file: direct, cleanup: [] };
+  const archive = await findArchive(sourcePath);
+  if (archive) return extractArchive(archive);
+  return { file: null, cleanup: [] };
 }
 
 export async function importRelease(queueRow, sourcePath, formatHint) {
   const book = get('SELECT * FROM books WHERE id = ?', queueRow.book_id);
   if (!book) throw new Error('Book no longer exists in the library');
   const author = get('SELECT * FROM authors WHERE id = ?', book.author_id);
-  const release = { format: (formatHint || 'epub').toLowerCase() };
-  const targetPath = buildImportPath(book, author, release);
-  await fsp.mkdir(path.dirname(targetPath), { recursive: true });
 
-  const source = await findSourceFile(sourcePath);
+  const { file: source, cleanup } = await resolveSource(sourcePath);
+  // A zip says nothing about its contents; fall back to the queue hint, then epub.
+  const guessed = source ? path.extname(source).slice(1).toLowerCase() : '';
+  const release = { format: (guessed || formatHint || 'epub').toLowerCase() };
+  const targetPath = buildImportPath(book, author, release);
+
   const previous = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
   let size = 0;
-  if (source) {
-    if (path.resolve(source) !== path.resolve(targetPath)) {
-      try {
-        await fsp.rename(source, targetPath);
-      } catch {
-        await fsp.copyFile(source, targetPath);
-        await fsp.rm(source, { force: true });
-      }
+
+  try {
+    if (source) {
+      // Move: rename when possible, copy+unlink across mounts. Never leaves the
+      // download behind, which is what used to make the folder grow forever.
+      await moveFile(source, targetPath);
+      size = (await fsp.stat(targetPath)).size;
+    } else {
+      await fsp.mkdir(path.dirname(targetPath), { recursive: true });
     }
-    size = (await fsp.stat(targetPath)).size;
+  } finally {
+    for (const dir of cleanup) {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   const stamp = now();
@@ -66,10 +145,10 @@ export async function importRelease(queueRow, sourcePath, formatHint) {
     book.id, targetPath, size, release.format, 'default', stamp
   );
   run("UPDATE books SET status = 'available' WHERE id = ?", book.id);
-  run("UPDATE queue SET status = 'imported', progress = 100, download_path = ?, updated_at = ? WHERE id = ?",
-    source ? targetPath : '', stamp, queueRow.id);
+  run("UPDATE queue SET status = 'imported', progress = 100, download_path = ?, attempts = 0, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+    targetPath, stamp, queueRow.id);
   logEvent('imported', book.title,
-    `Imported ${path.basename(targetPath)} (${formatBytes(size)})`, book.id);
+    `Imported ${path.basename(targetPath)} (${formatBytes(size)})${source ? '' : ' — no file found in the download'}`, book.id);
 
   // An upgrade replaces the old edition; leaving it behind would double the
   // shelf and keep a worse file around forever.
@@ -85,15 +164,33 @@ export async function importRelease(queueRow, sourcePath, formatHint) {
     targetPath
   );
 
-  notify('imported', {
+  const event = previous ? 'upgraded' : 'imported';
+  notify(event, {
     title: book.title,
     bookId: book.id,
     message: `Imported ${path.basename(targetPath)}${previous ? ' (upgrade)' : ''}`,
   }).catch(() => {});
 
-  // Housekeeping: drop the now-empty download folder for this release.
-  if (source && path.dirname(source) !== path.resolve(getSettings().downloadsFolder)) {
-    await fsp.rm(path.dirname(source), { recursive: true, force: true }).catch(() => {});
+  // Housekeeping: remove the folders the download lived in once they are empty.
+  // Anything else in them — other downloads, a client's category folder — stays.
+  await tidyDownloads(sourcePath, source);
+}
+
+/**
+ * Prunes empty folders between the imported file and the downloads root. It never
+ * deletes a folder that still has contents, and never goes above the root, so a
+ * shared `/downloads/complete` category cannot be removed.
+ */
+async function tidyDownloads(sourcePath, source) {
+  const configured = getSettings().downloadsFolder;
+  if (!configured) return;
+  const downloadsRoot = path.resolve(configured);
+  const dirs = new Set();
+  if (source) dirs.add(path.dirname(path.resolve(source)));
+  if (sourcePath) dirs.add(path.dirname(path.resolve(sourcePath)));
+  for (const dir of dirs) {
+    if (dir === downloadsRoot || !isInside(downloadsRoot, dir)) continue;
+    await pruneEmptyDirs(dir, downloadsRoot);
   }
 }
 
@@ -105,7 +202,8 @@ function formatBytes(bytes) {
 }
 
 function markFailed(row, error) {
-  run("UPDATE queue SET status = 'failed', error = ?, updated_at = ? WHERE id = ?", error, now(), row.id);
+  run("UPDATE queue SET status = 'failed', error = ?, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+    error, now(), row.id);
   run("UPDATE books SET status = 'wanted' WHERE id = ? AND NOT EXISTS (SELECT 1 FROM book_files WHERE book_id = ?)",
     row.book_id, row.book_id);
   logEvent('downloadFailed', row.book_title, error, row.book_id);
@@ -125,7 +223,9 @@ export async function tickQueue() {
        LEFT JOIN clients c ON c.id = q.client_id
        LEFT JOIN books b ON b.id = q.book_id
        WHERE q.status IN ('queued','downloading')
-       ORDER BY q.id ASC`
+         AND (q.next_attempt_at IS NULL OR q.next_attempt_at <= ?)
+       ORDER BY q.id ASC`,
+      now()
     );
 
     for (const row of rows) {
@@ -137,7 +237,16 @@ export async function tickQueue() {
       try {
         result = await impl.poll(row, row);
       } catch (err) {
-        run('UPDATE queue SET error = ?, updated_at = ? WHERE id = ?', err.message, now(), row.id);
+        // A thrown poll is a transport problem. Retry a few times with a growing
+        // delay before declaring the release dead.
+        const attempts = Number(row.attempts || 0) + 1;
+        if (attempts >= MAX_ATTEMPTS) {
+          markFailed(row, `${err.message} (gave up after ${attempts} attempts)`);
+        } else {
+          const nextAt = new Date(Date.now() + retryDelayMs(attempts)).toISOString();
+          run('UPDATE queue SET attempts = ?, error = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?',
+            attempts, `${err.message} — retrying (attempt ${attempts + 1} of ${MAX_ATTEMPTS})`, nextAt, now(), row.id);
+        }
         continue;
       }
 
@@ -154,7 +263,7 @@ export async function tickQueue() {
         }
       } else {
         run(
-          "UPDATE queue SET status = 'downloading', progress = ?, updated_at = ? WHERE id = ?",
+          "UPDATE queue SET status = 'downloading', progress = ?, attempts = 0, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
           Number(result.progress || 0), now(), row.id
         );
       }

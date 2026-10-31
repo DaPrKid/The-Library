@@ -132,6 +132,10 @@ export interface Indexer {
   categories?: string;
   enabled: boolean;
   priority?: number;
+  last_ok_at?: string | null;
+  last_failed_at?: string | null;
+  last_error?: string | null;
+  fail_count?: number;
 }
 
 export interface DownloadClient {
@@ -165,6 +169,14 @@ export interface Settings {
   smtpFrom: string;
   kindleEmail: string;
   opdsToken: string;
+  notifyOnGrab: string;
+  notifyOnImport: string;
+  notifyOnFailure: string;
+  notifyOnUpgrade: string;
+  backupFolder: string;
+  backupKeep: string;
+  backupIntervalHours: string;
+  lastBackupAt?: string;
   dataFolder?: string;
 }
 
@@ -196,6 +208,7 @@ export interface OrganizeResult {
 
 export interface BackfillState {
   running: boolean;
+  state?: 'idle' | 'running' | 'done' | 'cancelled' | 'failed';
   total: number;
   done: number;
   embedded: number;
@@ -203,6 +216,45 @@ export interface BackfillState {
   startedAt: string | null;
   finishedAt: string | null;
   lastError: string | null;
+  cancelRequested?: boolean;
+}
+
+export interface DuplicateGroup {
+  key: string;
+  title: string;
+  author: string;
+  keepId: number;
+  fileOnly?: boolean;
+  books: { id: number; status: string; foreignId: string; hasFile: boolean; path: string | null; format: string | null }[];
+}
+
+export interface SeriesGap {
+  name: string;
+  author: string;
+  total: number;
+  owned: number;
+  missing: number[];
+  books: { id: number; title: string; index: string; hasFile: boolean; monitored: boolean; status: string }[];
+}
+
+export interface MatchCandidate {
+  foreignId: string;
+  title: string;
+  authorName: string;
+  releaseDate: string | null;
+  coverUrl: string;
+  current?: boolean;
+}
+
+export interface BackupReport {
+  running: boolean;
+  lastError: string | null;
+  lastRunAt: string | null;
+  folder: string;
+  keep: number;
+  intervalHours: number;
+  lastBackupAt: string | null;
+  files: { name: string; path: string; size: number; modifiedAt: string }[];
 }
 
 export interface SystemStatus {
@@ -213,6 +265,8 @@ export interface SystemStatus {
   queue: { active: number; failed: number; stuck: number };
   recentProblems: { event_type: string; title: string; message: string; created_at: string }[];
   backfill: BackfillState;
+  busy?: string | null;
+  lastBackupAt?: string | null;
   opds: { enabled: boolean };
   cutoffFormat: string;
 }
@@ -289,6 +343,8 @@ export const api = {
     ),
   refreshBook: (id: number) => request<Book>(`/books/${id}/refresh`, { method: 'POST' }),
   deleteBookFile: (id: number) => request<{ ok: boolean }>(`/books/${id}/file`, { method: 'DELETE' }),
+  deleteBook: (id: number, deleteFiles = false) =>
+    request<{ ok: boolean }>(`/books/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
   releases: (id: number, q?: string) =>
     request<{ book: { id: number; title: string; author: string }; query: string; releases: Release[]; rejected: number; errors: { indexer: string; error: string }[] }>(
       `/books/${id}/releases${qs({ q }) }`
@@ -310,6 +366,23 @@ export const api = {
     request<ScanResult>('/library/scan', { method: 'POST', body: JSON.stringify({ createMissing }) }),
   backfill: () => request<BackfillState>('/library/backfill', { method: 'POST' }),
   backfillState: () => request<BackfillState>('/library/backfill'),
+  cancelBackfill: () => request<BackfillState>('/library/backfill/cancel', { method: 'POST' }),
+  duplicates: () => request<DuplicateGroup[]>('/library/duplicates'),
+  seriesGaps: () => request<SeriesGap[]>('/library/series'),
+  searchSeries: (name: string, author: string) =>
+    request<{ series: string; checked: number; grabbed: number; notFound: number; errors: string[] }>(
+      '/library/series/search', { method: 'POST', body: JSON.stringify({ name, author }) }
+    ),
+  matchCandidates: (id: number, q?: string) =>
+    request<MatchCandidate[]>(`/books/${id}/matches${qs({ q }) }`),
+  matchBook: (id: number, foreignId: string) =>
+    request<Book>(`/books/${id}/match`, { method: 'POST', body: JSON.stringify({ foreignId }) }),
+  backups: () => request<BackupReport>('/system/backups'),
+  runBackup: () => request<{ ok?: boolean; skipped?: string; file?: string; size?: number; removed?: string[] }>(
+    '/system/backups/run', { method: 'POST' }
+  ),
+  testNotification: () =>
+    request<{ ok: boolean; results: Record<string, string> }>('/system/notify-test', { method: 'POST' }),
   systemStatus: () => request<SystemStatus>('/system/status'),
   pathCheck: (target: string) =>
     request<{ path: string; exists: boolean; writable: boolean }>(`/system/path-check${qs({ path: target })}`),

@@ -43,8 +43,23 @@ Library → Search release → Download → Import → Available
 - **Calendar** — releases inside a rolling ±90 day window.
 - **History** — grabs, imports, failures and library changes.
 - **Single container** — SQLite database (Node's built-in driver), no external services.
-- **Tested** — `npm test` covers the EPUB writer, import and upgrades, library scanning,
-  release ranking, SMTP and the HTTP API, and CI runs it on every push.
+- **Downloads really move** — when a download completes the file leaves the downloads
+  folder, is unpacked first if it arrived as a zip, and lands under the naming template.
+  Folders are only removed when the import leaves them empty, so a shared client category
+  can never be wiped.
+- **Interruptible work** — the metadata rewrite records its progress in the database, can be
+  cancelled between files, and resumes after a container restart instead of starting over.
+- **Scheduled backups** — a rolling set of database copies in a folder of your choice, pruned
+  to the newest N, on an interval you set.
+- **Honest retries** — a download client that fails to answer is retried with a growing delay
+  before the release is called dead.
+- **Shelf housekeeping** — duplicate books and the volume numbers missing from a series are
+  listed in Maintenance, and a series can be searched for its missing books in one click.
+- **Correctable matching** — a wrong automatic match can be searched and replaced from the
+  book page, which re-applies the record and rewrites the file.
+- **Tested** — `npm test` covers the EPUB writer, import and upgrades, moving and unpacking
+  downloads, library scanning, release ranking, SMTP and the HTTP API, and CI runs it on
+  every push.
 
 ## Quick start
 
@@ -274,7 +289,10 @@ GET    /history                 GET /calendar
 GET    /blocklist               DELETE /blocklist/:id
 POST   /books/:id/organize      POST /books/:id/send-to-kindle
 POST   /library/scan            POST /library/organize
-POST   /library/backfill        GET  /library/backfill
+POST   /library/backfill        GET  /library/backfill        POST /library/backfill/cancel
+GET    /library/duplicates      GET  /library/series          POST /library/series/search
+GET    /books/:id/matches       POST /books/:id/match
+GET    /system/backups          POST /system/backups/run      POST /system/notify-test
 GET|POST /indexers              PUT|DELETE /indexers/:id   POST /indexers/test
 GET|POST /clients               PUT|DELETE /clients/:id    POST /clients/test
 GET|PUT /settings               POST /system/prune

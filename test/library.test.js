@@ -13,7 +13,7 @@ process.env.EMBED_METADATA = '0';
 
 const db = await import('../server/db.js');
 const { importRelease } = await import('../server/queue.js');
-const { scanLibrary, organizeBook, organizeAll } = await import('../server/library.js');
+const { scanLibrary, organizeBook, organizeAll, findDuplicates, seriesOverview } = await import('../server/library.js');
 const { blockRelease, isBlocked, unblock } = await import('../server/blocklist.js');
 const { grabRelease } = await import('../server/grab.js');
 
@@ -174,4 +174,29 @@ test('the naming template is what organise and import both follow', () => {
   setSettings({ namingTemplate: '{Author}/{Year}/{Title}' });
   assert.equal(db.getSettings().namingTemplate, '{Author}/{Year}/{Title}');
   setSettings({ namingTemplate: '{Author}/{Title} ({Year})' });
+});
+
+test('duplicate rows and series gaps are reported', () => {
+  const first = seedBook({ title: 'Gap One', author: 'Gap Author', year: '1999' });
+  const third = seedBook({ title: 'Gap Three', author: 'Gap Author', year: '1999' });
+  run("UPDATE books SET series = 'Gap Series', series_index = '1' WHERE id = ?", first.bookId);
+  run("UPDATE books SET series = 'Gap Series', series_index = '3' WHERE id = ?", third.bookId);
+
+  // The same book added twice: one row has a file, the other does not.
+  const duplicate = seedBook({ title: 'Gap One', author: 'Gap Author', year: '1999' });
+  const file = path.join(getSettings().rootFolder, 'Gap Author', 'Gap One (1999).epub');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  makeEpub(file);
+  run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
+    duplicate.bookId, file, fs.statSync(file).size, 'epub', 'scanned', now());
+
+  const gaps = seriesOverview().find((series) => series.name === 'Gap Series');
+  assert.ok(gaps, 'series was not reported');
+  assert.deepEqual(gaps.missing, [2]);
+  assert.equal(gaps.total, 2);
+
+  const group = findDuplicates().find((entry) => entry.title === 'Gap One');
+  assert.ok(group, 'the duplicate was not reported');
+  assert.equal(group.books.length, 2);
+  assert.equal(group.keepId, duplicate.bookId, 'the row holding the file should be kept');
 });

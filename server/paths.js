@@ -61,6 +61,31 @@ export function availablePath(target, ignore = '') {
   return candidate;
 }
 
+/**
+ * Moves a file, surviving Docker bind mounts. `rename` is atomic but fails with
+ * EXDEV across devices, which is the normal case when /downloads and /books are
+ * separate mounts — then it falls back to copy, verify and unlink so the source
+ * is always gone once the function resolves.
+ */
+export async function moveFile(from, to) {
+  await fsp.mkdir(path.dirname(to), { recursive: true });
+  if (path.resolve(from) === path.resolve(to)) return 'same';
+  try {
+    await fsp.rename(from, to);
+    return 'rename';
+  } catch (err) {
+    if (err.code !== 'EXDEV') throw err;
+  }
+  await fsp.copyFile(from, to);
+  const [source, copied] = await Promise.all([fsp.stat(from), fsp.stat(to)]);
+  if (source.size !== copied.size) {
+    await fsp.rm(to, { force: true });
+    throw new Error('Copy did not verify: the sizes differ');
+  }
+  await fsp.rm(from, { force: true });
+  return 'copy';
+}
+
 /** Removes folders left empty after a move or delete, never above `root`. */
 export async function pruneEmptyDirs(startDir, root) {
   if (!startDir || !root) return;

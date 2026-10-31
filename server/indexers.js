@@ -1,5 +1,5 @@
 // Indexers: Project Gutenberg (built-in, keyless), Newznab and Torznab.
-import { getSettings } from './db.js';
+import { getSettings, run, now } from './db.js';
 import { blockedGuids } from './blocklist.js';
 
 const TIMEOUT = Number(process.env.INDEXER_TIMEOUT || 30000);
@@ -33,6 +33,24 @@ export function detectFormat(text = '') {
  * formats: an EPUB from a low-priority indexer still beats a PDF from a high
  * one. Lower priority numbers win.
  */
+const QUALITY_RULES = [
+  [/\b(retail|official|publisher|proper|unabridged|complete)\b/i, -2],
+  [/\b(epub|ebook|digital)\b/i, -1],
+  [/\b(scan|scanned|ocr|unproofed|draft|preview|sample|excerpt|abridged)\b/i, 3],
+];
+
+/**
+ * A rough signal for whether a release is a clean digital edition or a scan.
+ * Negative is better. Format still outranks it; this only decides between two
+ * releases of the same format, which is exactly where `retail` matters.
+ */
+export function releaseQuality(release = {}) {
+  const text = `${release.title || ''} ${release.category || ''}`;
+  let score = 0;
+  for (const [pattern, weight] of QUALITY_RULES) if (pattern.test(text)) score += weight;
+  return score;
+}
+
 export function rankReleases(releases, preferredFormat, priorities = new Map()) {
   const order = String(preferredFormat || '')
     .split(',').map((f) => f.trim().toLowerCase()).filter(Boolean);
@@ -49,6 +67,9 @@ export function rankReleases(releases, preferredFormat, priorities = new Map()) 
     const ar = rank(a.format);
     const br = rank(b.format);
     if (ar !== br) return ar - br;
+    const aq = releaseQuality(a);
+    const bq = releaseQuality(b);
+    if (aq !== bq) return aq - bq;
     const ap = priorityOf(a);
     const bp = priorityOf(b);
     if (ap !== bp) return ap - bp;
@@ -186,6 +207,19 @@ export async function searchIndexer(indexer, query) {
   return [];
 }
 
+/** Records the outcome of one search so Maintenance can show a broken indexer. */
+function recordHealth(indexer, error) {
+  if (!indexer?.id) return;
+  try {
+    if (error) {
+      run('UPDATE indexers SET last_failed_at = ?, last_error = ?, fail_count = fail_count + 1 WHERE id = ?',
+        now(), String(error).slice(0, 300), indexer.id);
+    } else {
+      run('UPDATE indexers SET last_ok_at = ?, last_error = \'\', fail_count = 0 WHERE id = ?', now(), indexer.id);
+    }
+  } catch { /* health is best-effort; it must never break a search */ }
+}
+
 /** Search every enabled indexer for a book, collecting per-indexer errors. */
 export async function searchAll(indexers, query) {
   const preferred = getSettings().preferredFormat;
@@ -196,6 +230,7 @@ export async function searchAll(indexers, query) {
       return { indexer, releases: [], error: err.message };
     }
   }));
+  for (const result of results) recordHealth(result.indexer, result.error);
 
   const priorities = new Map(indexers.map((indexer) => [indexer.id, indexer.priority]));
   const blocked = blockedGuids();

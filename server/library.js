@@ -1,5 +1,9 @@
 // Library management: adopt files already on disk, rename them to the naming
 // template, and re-write the metadata of everything that is already there.
+//
+// Long jobs are recorded in the `jobs` table so progress survives a refresh or a
+// container restart, can be cancelled between files, and cannot overlap with a
+// rename that is moving the same files.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -20,6 +24,26 @@ const MIME_BY_FORMAT = {
   azw3: 'application/vnd.amazon.ebook',
   cbz: 'application/vnd.comicbook+zip',
 };
+
+// ---------- one library job at a time ----------
+// Scan, rename and backfill all walk the same tree. Running two at once is how
+// files end up moved twice, so a second job is refused rather than raced.
+let activeJob = null;
+
+function acquire(label) {
+  if (activeJob) {
+    throw fail(409, `${activeJob} is already running — wait for it to finish`);
+  }
+  activeJob = label;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeJob = null;
+  };
+}
+
+export const libraryBusy = () => activeJob;
 
 /** Recursively lists every book file below `root`, skipping hidden folders. */
 async function walk(root) {
@@ -71,96 +95,101 @@ export function parseLibraryPath(root, filePath) {
  * book row (unmonitored, so a scan never starts a download) for anything left.
  */
 export async function scanLibrary({ createMissing = false } = {}) {
-  const settings = getSettings();
-  const root = path.resolve(settings.rootFolder);
-  if (!fs.existsSync(root)) throw fail(400, `Library folder ${root} does not exist in this container`);
+  const release = acquire('A library scan');
+  try {
+    const settings = getSettings();
+    const root = path.resolve(settings.rootFolder);
+    if (!fs.existsSync(root)) throw fail(400, `Library folder ${root} does not exist in this container`);
 
-  const files = await walk(root);
-  const known = new Set(all('SELECT path FROM book_files').map((r) => path.resolve(r.path)));
-  const books = all(`SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id`);
-  const byTitle = new Map();
-  for (const book of books) {
-    const key = normTitle(book.title);
-    if (!byTitle.has(key)) byTitle.set(key, []);
-    byTitle.get(key).push(book);
-  }
-
-  const result = { scanned: files.length, adopted: 0, created: 0, skipped: 0, unmatched: [], createdBooks: [] };
-
-  for (const filePath of files) {
-    const resolved = path.resolve(filePath);
-    if (known.has(resolved)) { result.skipped += 1; continue; }
-
-    const parsed = parseLibraryPath(root, filePath);
-    const stat = await fsp.stat(filePath).catch(() => null);
-    if (!stat) continue;
-
-    const candidates = byTitle.get(normTitle(parsed.title)) || [];
-    let book = null;
-    if (candidates.length === 1) {
-      book = candidates[0];
-    } else if (candidates.length > 1) {
-      book = candidates.find((c) => authoredKey(c.title, c.author_name) === authoredKey(parsed.title, parsed.authorFolder))
-        || candidates.find((c) => normTitle(c.author_name) === normTitle(parsed.authorFolder))
-        || null;
+    const files = await walk(root);
+    const known = new Set(all('SELECT path FROM book_files').map((r) => path.resolve(r.path)));
+    const books = all(`SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id`);
+    const byTitle = new Map();
+    for (const book of books) {
+      const key = normTitle(book.title);
+      if (!byTitle.has(key)) byTitle.set(key, []);
+      byTitle.get(key).push(book);
     }
 
-    if (book) {
-      const existing = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
-      if (existing) {
+    const result = { scanned: files.length, adopted: 0, created: 0, skipped: 0, unmatched: [], createdBooks: [] };
+
+    for (const filePath of files) {
+      const resolved = path.resolve(filePath);
+      if (known.has(resolved)) { result.skipped += 1; continue; }
+
+      const parsed = parseLibraryPath(root, filePath);
+      const stat = await fsp.stat(filePath).catch(() => null);
+      if (!stat) continue;
+
+      const candidates = byTitle.get(normTitle(parsed.title)) || [];
+      let book = null;
+      if (candidates.length === 1) {
+        book = candidates[0];
+      } else if (candidates.length > 1) {
+        book = candidates.find((c) => authoredKey(c.title, c.author_name) === authoredKey(parsed.title, parsed.authorFolder))
+          || candidates.find((c) => normTitle(c.author_name) === normTitle(parsed.authorFolder))
+          || null;
+      }
+
+      if (book) {
+        const existing = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
+        if (existing) {
+          result.skipped += 1;
+          continue;
+        }
+        run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
+          book.id, resolved, stat.size, parsed.format, 'scanned', now());
+        run("UPDATE books SET status = 'available' WHERE id = ?", book.id);
+        logEvent('scanned', book.title, `Adopted ${parsed.relative} from disk`, book.id);
+        known.add(resolved);
+        result.adopted += 1;
+        continue;
+      }
+
+      if (!createMissing) {
+        result.unmatched.push({ path: parsed.relative, reason: 'No book in the library has this title' });
+        continue;
+      }
+
+      const authorName = parsed.authorFolder || 'Unknown Author';
+      let author = get('SELECT * FROM authors WHERE lower(name) = lower(?)', authorName);
+      if (!author) {
+        const info = run(
+          'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
+          `local-scan-${crypto.createHash('sha1').update(authorName.toLowerCase()).digest('hex').slice(0, 10)}`,
+          authorName, authorName, '', '', 0, path.join(root, sanitize(authorName)), now()
+        );
+        author = get('SELECT * FROM authors WHERE id = ?', Number(info.lastInsertRowid));
+      }
+
+      const foreignId = `local-file-${crypto.createHash('sha1').update(parsed.relative).digest('hex').slice(0, 12)}`;
+      if (get('SELECT id FROM books WHERE author_id = ? AND foreign_id = ?', author.id, foreignId)) {
         result.skipped += 1;
         continue;
       }
-      run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
-        book.id, resolved, stat.size, parsed.format, 'scanned', now());
-      run("UPDATE books SET status = 'available' WHERE id = ?", book.id);
-      logEvent('scanned', book.title, `Adopted ${parsed.relative} from disk`, book.id);
-      known.add(resolved);
-      result.adopted += 1;
-      continue;
-    }
-
-    if (!createMissing) {
-      result.unmatched.push({ path: parsed.relative, reason: 'No book in the library has this title' });
-      continue;
-    }
-
-    const authorName = parsed.authorFolder || 'Unknown Author';
-    let author = get('SELECT * FROM authors WHERE lower(name) = lower(?)', authorName);
-    if (!author) {
       const info = run(
-        'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
-        `local-scan-${crypto.createHash('sha1').update(authorName.toLowerCase()).digest('hex').slice(0, 10)}`,
-        authorName, authorName, '', '', 0, path.join(root, sanitize(authorName)), now()
+        'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        author.id, foreignId, parsed.title,
+        parsed.title.toLowerCase().replace(/^(the|a|an)\s+/, '').trim(),
+        parsed.year ? `${parsed.year}-01-01` : null, '', '', 0, 'available', now()
       );
-      author = get('SELECT * FROM authors WHERE id = ?', Number(info.lastInsertRowid));
+      const bookId = Number(info.lastInsertRowid);
+      run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
+        bookId, resolved, stat.size, parsed.format, 'scanned', now());
+      logEvent('scanned', parsed.title, `Added ${parsed.relative} from disk (unmonitored)`, bookId);
+      known.add(resolved);
+      result.created += 1;
+      result.createdBooks.push({ id: bookId, title: parsed.title, author: authorName });
     }
 
-    const foreignId = `local-file-${crypto.createHash('sha1').update(parsed.relative).digest('hex').slice(0, 12)}`;
-    if (get('SELECT id FROM books WHERE author_id = ? AND foreign_id = ?', author.id, foreignId)) {
-      result.skipped += 1;
-      continue;
+    if (result.adopted || result.created) {
+      logEvent('scan', 'Library scan',
+        `Adopted ${result.adopted} file${result.adopted === 1 ? '' : 's'}, created ${result.created} book${result.created === 1 ? '' : 's'} from ${result.scanned} on disk`);
     }
-    const info = run(
-      'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-      author.id, foreignId, parsed.title,
-      parsed.title.toLowerCase().replace(/^(the|a|an)\s+/, '').trim(),
-      parsed.year ? `${parsed.year}-01-01` : null, '', '', 0, 'available', now()
-    );
-    const bookId = Number(info.lastInsertRowid);
-    run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
-      bookId, resolved, stat.size, parsed.format, 'scanned', now());
-    logEvent('scanned', parsed.title, `Added ${parsed.relative} from disk (unmonitored)`, bookId);
-    known.add(resolved);
-    result.created += 1;
-    result.createdBooks.push({ id: bookId, title: parsed.title, author: authorName });
+    return result;
+  } finally {
+    release();
   }
-
-  if (result.adopted || result.created) {
-    logEvent('scan', 'Library scan',
-      `Adopted ${result.adopted} file${result.adopted === 1 ? '' : 's'}, created ${result.created} book${result.created === 1 ? '' : 's'} from ${result.scanned} on disk`);
-  }
-  return result;
 }
 
 export const mimeForFormat = (format) => MIME_BY_FORMAT[String(format || '').toLowerCase()] || 'application/octet-stream';
@@ -212,63 +241,278 @@ export async function organizeBook(bookId, { dryRun = false } = {}) {
 
 /** Applies the template to every book that has a file. */
 export async function organizeAll() {
-  const rows = all('SELECT book_id FROM book_files ORDER BY book_id');
-  const summary = { checked: rows.length, moved: 0, failed: [] };
-  for (const row of rows) {
-    try {
-      const result = await organizeBook(row.book_id);
-      if (result.moved) summary.moved += 1;
-    } catch (err) {
-      summary.failed.push({ bookId: row.book_id, error: err.message });
+  const release = acquire('Renaming files');
+  try {
+    const rows = all('SELECT book_id FROM book_files ORDER BY book_id');
+    const summary = { checked: rows.length, moved: 0, failed: [] };
+    for (const row of rows) {
+      try {
+        const result = await organizeBook(row.book_id);
+        if (result.moved) summary.moved += 1;
+      } catch (err) {
+        summary.failed.push({ bookId: row.book_id, error: err.message });
+      }
     }
+    logEvent('organized', 'Library', `Renamed ${summary.moved} of ${summary.checked} file${summary.checked === 1 ? '' : 's'}`);
+    return summary;
+  } finally {
+    release();
   }
-  logEvent('organized', 'Library', `Renamed ${summary.moved} of ${summary.checked} file${summary.checked === 1 ? '' : 's'}`);
-  return summary;
 }
 
 // ---------- metadata backfill ----------
-export const backfillState = {
-  running: false, total: 0, done: 0, embedded: 0, failed: 0,
-  startedAt: null, finishedAt: null, lastError: null,
+//
+// The job row is the source of truth. `done` doubles as a resume offset, so a
+// restart during a long run continues where it stopped instead of starting over
+// and re-writing thousands of files.
+
+const BACKFILL = 'backfill';
+const EMPTY_STATE = {
+  running: false, state: 'idle', total: 0, done: 0, embedded: 0, failed: 0,
+  startedAt: null, finishedAt: null, lastError: null, cancelRequested: false,
 };
+
+function backfillQuery() {
+  return all(
+    `SELECT b.*, a.name AS author_name, a.sort_name AS author_sort, f.path AS file_path
+     FROM books b JOIN authors a ON a.id = b.author_id JOIN book_files f ON f.book_id = b.id
+     WHERE lower(f.path) LIKE '%.epub'
+     ORDER BY f.book_id ASC`
+  );
+}
+
+export function backfillStatus() {
+  const row = get('SELECT * FROM jobs WHERE id = ?', BACKFILL);
+  if (!row) return { ...EMPTY_STATE };
+  return {
+    running: row.state === 'running',
+    state: row.state,
+    total: row.total,
+    done: row.done,
+    embedded: row.embedded,
+    failed: row.failed,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+    lastError: row.last_error || null,
+    cancelRequested: !!row.cancel_requested,
+  };
+}
+
+// Kept as a getter so anything still importing `backfillState` sees live data.
+export const backfillState = new Proxy({}, {
+  get: (_target, key) => backfillStatus()[key],
+  has: (_target, key) => key in backfillStatus(),
+  ownKeys: () => Object.keys(backfillStatus()),
+  getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }),
+});
+
+function saveJob(patch) {
+  const keys = Object.keys(patch);
+  if (!keys.length) return;
+  run(`UPDATE jobs SET ${keys.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`,
+    ...keys.map((key) => patch[key]), BACKFILL);
+}
+
+/** Flips the cancel flag; the worker stops before the next file. */
+export function cancelBackfill() {
+  const row = get('SELECT * FROM jobs WHERE id = ?', BACKFILL);
+  if (!row || row.state !== 'running') return backfillStatus();
+  saveJob({ cancel_requested: 1 });
+  logEvent('metadata', 'Library', 'Metadata rewrite cancelled');
+  return backfillStatus();
+}
 
 /**
  * Rewrites the embedded metadata of every EPUB already in the library, in the
- * background. New imports are handled at import time; this is for the shelf you
- * had before, or after fixing a title by hand.
+ * background. `resume` continues an interrupted run from its saved offset.
  */
-export function startBackfill() {
-  if (backfillState.running) return backfillState;
-  const rows = all(
-    `SELECT b.*, a.name AS author_name, a.sort_name AS author_sort, f.path AS file_path
-     FROM books b JOIN authors a ON a.id = b.author_id JOIN book_files f ON f.book_id = b.id
-     WHERE lower(f.path) LIKE '%.epub'`
-  );
-  Object.assign(backfillState, {
-    running: true, total: rows.length, done: 0, embedded: 0, failed: 0,
-    startedAt: now(), finishedAt: null, lastError: null,
-  });
+export function startBackfill({ resume = false } = {}) {
+  const existing = get('SELECT * FROM jobs WHERE id = ?', BACKFILL);
+  if (existing?.state === 'running') return backfillStatus();
+
+  const release = acquire('A metadata rewrite');
+  const rows = backfillQuery();
+  const offset = resume ? Math.min(Number(existing?.done) || 0, rows.length) : 0;
+
+  if (existing) {
+    saveJob({
+      state: 'running', total: rows.length, done: offset,
+      embedded: resume ? existing.embedded : 0, failed: resume ? existing.failed : 0,
+      last_error: null, cancel_requested: 0, started_at: existing.started_at || now(), finished_at: null,
+    });
+  } else {
+    run('INSERT INTO jobs(id, state, total, done, embedded, failed, cancel_requested, started_at) VALUES(?,?,?,?,?,?,?,?)',
+      BACKFILL, 'running', rows.length, offset, 0, 0, 0, now());
+  }
 
   (async () => {
-    for (const row of rows) {
-      try {
-        const result = await embedBookMetadata(row, row.file_path, { log: false });
-        if (result.embedded) backfillState.embedded += 1;
-        else if (result.reason) backfillState.lastError = result.reason;
-      } catch (err) {
-        backfillState.failed += 1;
-        backfillState.lastError = err.message;
+    try {
+      for (let index = offset; index < rows.length; index += 1) {
+        const row = rows[index];
+        // Read the flag each time: the API can cancel from another request.
+        if (get('SELECT cancel_requested FROM jobs WHERE id = ?', BACKFILL)?.cancel_requested) {
+          saveJob({ state: 'cancelled', finished_at: now(), cancel_requested: 0 });
+          logEvent('metadata', 'Library',
+            `Metadata rewrite cancelled after ${backfillStatus().done} of ${rows.length} file${rows.length === 1 ? '' : 's'}`);
+          return;
+        }
+        let embedded = 0;
+        let failed = 0;
+        let error = null;
+        try {
+          const result = await embedBookMetadata(row, row.file_path, { log: false });
+          embedded = result.embedded ? 1 : 0;
+          if (!result.embedded && result.reason) error = result.reason;
+        } catch (err) {
+          failed = 1;
+          error = err.message;
+        }
+        const current = backfillStatus();
+        saveJob({
+          done: index + 1,
+          embedded: current.embedded + embedded,
+          failed: current.failed + failed,
+          last_error: error,
+        });
       }
-      backfillState.done += 1;
+      saveJob({ state: 'done', finished_at: now(), last_error: backfillStatus().lastError });
+      const final = backfillStatus();
+      logEvent('metadata', 'Library',
+        `Rewrote metadata in ${final.embedded} of ${final.total} EPUB file${final.total === 1 ? '' : 's'}`);
+    } catch (err) {
+      saveJob({ state: 'failed', finished_at: now(), last_error: err.message });
+      logEvent('metadataFailed', 'Library', `Metadata rewrite failed: ${err.message}`);
+    } finally {
+      release();
     }
-    Object.assign(backfillState, { running: false, finishedAt: now() });
-    logEvent('metadata', 'Library',
-      `Rewrote metadata in ${backfillState.embedded} of ${backfillState.total} EPUB file${backfillState.total === 1 ? '' : 's'}`);
-  })().catch((err) => {
-    Object.assign(backfillState, { running: false, finishedAt: now(), lastError: err.message });
-  });
+  })().catch(() => {});
 
-  return backfillState;
+  return backfillStatus();
+}
+
+/** Called at boot: a job left `running` was interrupted, so it continues. */
+export function resumeInterruptedJobs() {
+  const row = get('SELECT * FROM jobs WHERE id = ?', BACKFILL);
+  if (row?.state !== 'running') return null;
+  logEvent('metadata', 'Library', 'Resuming the metadata rewrite that was interrupted');
+  return startBackfill({ resume: true });
+}
+
+// ---------- duplicates and series gaps ----------
+
+const indexNumber = (value) => {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(text);
+  if (match) return match[2] ? Number(`${match[1]}.${match[2]}`) : Number(match[1]);
+  return null;
+};
+
+/**
+ * Two rows for the same book, or two rows pointing at one file, are the usual
+ * result of adding a book twice. Reported with the id that has the file so the
+ * duplicate can be removed without losing it.
+ */
+export function findDuplicates() {
+  const rows = all(
+    `SELECT b.id, b.title, b.foreign_id, b.status, a.id AS author_id, a.name AS author_name,
+            f.path AS file_path, f.format AS file_format
+     FROM books b JOIN authors a ON a.id = b.author_id
+     LEFT JOIN book_files f ON f.book_id = b.id`
+  );
+
+  const groups = new Map();
+  for (const row of rows) {
+    const key = `${normTitle(row.title)}|${normTitle(row.author_name)}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+
+  const result = [];
+  for (const [key, group] of groups) {
+    if (group.length < 2) continue;
+    const sorted = [...group].sort((a, b) => Number(!!b.file_path) - Number(!!a.file_path));
+    result.push({
+      key,
+      title: sorted[0].title,
+      author: sorted[0].author_name,
+      keepId: sorted[0].id,
+      books: sorted.map((book) => ({
+        id: book.id, status: book.status, foreignId: book.foreign_id,
+        hasFile: !!book.file_path, path: book.file_path || null, format: book.file_format || null,
+      })),
+    });
+  }
+
+  // Two different books cannot legally share a path (book_files is unique per
+  // book), but a scan can still record the same file under two rows if the
+  // title differs, so report those too.
+  const byPath = new Map();
+  for (const row of rows) {
+    if (!row.file_path) continue;
+    const key = path.resolve(row.file_path);
+    if (!byPath.has(key)) byPath.set(key, []);
+    byPath.get(key).push(row);
+  }
+  for (const [filePath, group] of byPath) {
+    if (group.length < 2) continue;
+    result.push({
+      key: `path:${filePath}`,
+      title: path.basename(filePath),
+      author: group.map((row) => row.author_name).join(', '),
+      keepId: group[0].id,
+      fileOnly: true,
+      books: group.map((book) => ({
+        id: book.id, status: book.status, foreignId: book.foreign_id,
+        hasFile: true, path: book.file_path, format: book.file_format,
+      })),
+    });
+  }
+
+  return result;
+}
+
+/** Series with the volume numbers that are on the shelf, and the ones that are not. */
+export function seriesOverview() {
+  const rows = all(
+    `SELECT b.id, b.title, b.series, b.series_index, b.monitored, b.status,
+            a.name AS author_name, f.id AS file_id
+     FROM books b JOIN authors a ON a.id = b.author_id
+     LEFT JOIN book_files f ON f.book_id = b.id
+     WHERE b.series IS NOT NULL AND TRIM(b.series) <> ''`
+  );
+
+  const groups = new Map();
+  for (const row of rows) {
+    const key = `${normTitle(row.series)}|${normTitle(row.author_name)}`;
+    if (!groups.has(key)) {
+      groups.set(key, { name: row.series, author: row.author_name, books: [], numbers: new Set() });
+    }
+    const group = groups.get(key);
+    group.books.push({
+      id: row.id, title: row.title, index: row.series_index || '',
+      hasFile: !!row.file_id, monitored: !!row.monitored, status: row.status,
+    });
+    const number = indexNumber(row.series_index);
+    if (number !== null) group.numbers.add(number);
+  }
+
+  return [...groups.values()].map((group) => {
+    const owned = [...group.numbers].sort((a, b) => a - b);
+    const highest = owned.length ? Math.max(...owned) : 0;
+    const missing = [];
+    for (let n = 1; n <= Math.min(highest, 200); n += 1) {
+      if (!group.numbers.has(n)) missing.push(n);
+    }
+    return {
+      name: group.name,
+      author: group.author,
+      total: group.books.length,
+      owned: group.books.filter((book) => book.hasFile).length,
+      missing,
+      books: group.books.sort((a, b) => (indexNumber(a.index) ?? 999) - (indexNumber(b.index) ?? 999)),
+    };
+  }).sort((a, b) => a.name.localeCompare(b.name) || a.author.localeCompare(b.author));
 }
 
 export { BOOK_EXTENSIONS };

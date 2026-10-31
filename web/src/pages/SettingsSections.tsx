@@ -1,33 +1,51 @@
 import { useEffect, useState } from 'react';
 import { api, formatBytes, relativeTime, systemBackupUrl } from '../lib/api';
-import type { BackfillState, ScanResult, Settings, SystemStatus, UserAccount } from '../lib/api';
+import type { BackfillState, DuplicateGroup, ScanResult, SeriesGap, Settings, SystemStatus, UserAccount } from '../lib/api';
 import { Loading, toast, useApi } from '../components/ui';
 
 export function MaintenanceSettings() {
   const settings = useApi(() => api.settings(), []);
   const status = useApi(() => api.systemStatus(), []);
+  const backups = useApi(() => api.backups(), []);
+  const duplicates = useApi(() => api.duplicates(), []);
+  const series = useApi(() => api.seriesGaps(), []);
+  const indexers = useApi(() => api.indexers(), []);
   const [checks, setChecks] = useState<Record<string, { exists: boolean; writable: boolean }>>({});
   const [busy, setBusy] = useState('');
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [createMissing, setCreateMissing] = useState(true);
   const [backfill, setBackfill] = useState<BackfillState | null>(null);
   const [token, setToken] = useState('');
+  const [backupForm, setBackupForm] = useState({ backupFolder: '', backupKeep: '7', backupIntervalHours: '24' });
 
-  useEffect(() => { if (settings.data) setToken(settings.data.opdsToken || ''); }, [settings.data]);
+  useEffect(() => {
+    if (!settings.data) return;
+    setToken(settings.data.opdsToken || '');
+    setBackupForm({
+      backupFolder: settings.data.backupFolder || '',
+      backupKeep: settings.data.backupKeep || '7',
+      backupIntervalHours: settings.data.backupIntervalHours || '24',
+    });
+  }, [settings.data]);
 
-  // Poll only while a backfill is actually running.
+  // Poll only while a backfill is actually running, and stop when it is done or
+  // cancelled — the state lives in the database, so a restart does not confuse it.
   useEffect(() => {
     if (!backfill?.running) return;
     const timer = setInterval(() => {
       api.backfillState()
-        .then((next) => { setBackfill(next); if (!next.running) status.reload(); })
+        .then((next) => {
+          setBackfill(next);
+          if (!next.running) { status.reload(); backups.reload(); }
+        })
         .catch(() => {});
     }, 1500);
     return () => clearInterval(timer);
-  }, [backfill?.running, status.reload]);
+  }, [backfill?.running]);
 
   if (settings.loading && !settings.data) return <Loading />;
   const info: SystemStatus | null = status.data;
+  const progress = backfill ?? info?.backfill ?? null;
 
   const checkPaths = async () => {
     const targets = [settings.data?.rootFolder, settings.data?.downloadsFolder]
@@ -47,6 +65,7 @@ export function MaintenanceSettings() {
       toast(`Scanned ${result.scanned}: ${result.adopted} adopted, ${result.created} added`,
         result.adopted || result.created ? 'success' : 'info');
       status.reload();
+      duplicates.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(''); }
   };
@@ -71,6 +90,13 @@ export function MaintenanceSettings() {
     finally { setBusy(''); }
   };
 
+  const cancelBackfill = async () => {
+    try {
+      setBackfill(await api.cancelBackfill());
+      toast('Stopping after the current file', 'info');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
   const rotateToken = async (clear: boolean) => {
     try {
       const result = await api.opdsToken(clear);
@@ -80,8 +106,51 @@ export function MaintenanceSettings() {
     } catch (err) { toast((err as Error).message, 'error'); }
   };
 
+  const saveBackupSettings = async () => {
+    setBusy('backup-settings');
+    try {
+      await api.updateSettings(backupForm);
+      toast('Backup settings saved', 'success');
+      settings.reload();
+      backups.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const runBackupNow = async () => {
+    setBusy('backup');
+    try {
+      const result = await api.runBackup();
+      toast(result.skipped ? result.skipped : `Backup written (${formatBytes(result.size || 0)})`,
+        result.skipped ? 'info' : 'success');
+      backups.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const removeDuplicate = async (id: number) => {
+    if (!confirm(`Remove book #${id}? The row goes; its file stays on disk.`)) return;
+    try {
+      await api.deleteBook(id, false);
+      toast('Duplicate removed', 'success');
+      duplicates.reload();
+      status.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const searchSeries = async (gap: SeriesGap) => {
+    setBusy(`series-${gap.name}`);
+    try {
+      const result = await api.searchSeries(gap.name, gap.author);
+      toast(result.checked
+        ? `Searched ${result.checked}: grabbed ${result.grabbed}, ${result.notFound} without a release`
+        : 'Nothing in this series is missing and monitored',
+        result.grabbed ? 'success' : 'info');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
   const opdsUrl = `${window.location.origin}/opds`;
-  const progress = backfill ?? info?.backfill ?? null;
 
   return (
     <div className="settings-form">
@@ -97,6 +166,7 @@ export function MaintenanceSettings() {
               {info.disk && <div><dt>Disk free</dt><dd>{formatBytes(info.disk.free)} of {formatBytes(info.disk.total)}</dd></div>}
               <div><dt>Queue</dt><dd>{info.queue.active} active · {info.queue.failed} failed{info.queue.stuck ? ` · ${info.queue.stuck} stuck` : ''}</dd></div>
               <div><dt>Blocklist</dt><dd>{info.library.blocklisted} release{info.library.blocklisted === 1 ? '' : 's'} blocked</dd></div>
+              <div><dt>Last backup</dt><dd>{info.lastBackupAt ? relativeTime(info.lastBackupAt) : 'never'}</dd></div>
             </dl>
             {info.recentProblems.length > 0 && (
               <div className="section-gap">
@@ -146,15 +216,21 @@ export function MaintenanceSettings() {
           <span>Create books for files the library does not know</span>
         </label>
         <div className="form-actions">
-          <button className="btn" type="button" onClick={runScan} disabled={busy === 'scan'}>
+          <button className="btn" type="button" onClick={runScan} disabled={!!busy}>
             {busy === 'scan' ? 'Scanning…' : 'Scan library'}
           </button>
-          <button className="btn" type="button" onClick={runOrganise} disabled={busy === 'organise'}>
+          <button className="btn" type="button" onClick={runOrganise} disabled={!!busy}>
             {busy === 'organise' ? 'Renaming…' : 'Rename all files'}
           </button>
-          <button className="btn" type="button" onClick={runBackfill} disabled={busy === 'backfill' || progress?.running}>
+          <button className="btn" type="button" onClick={runBackfill} disabled={!!busy || progress?.running}>
             {progress?.running ? 'Rewriting metadata…' : 'Rewrite metadata in all EPUBs'}
           </button>
+          {progress?.running && (
+            <button className="btn btn-danger-ghost" type="button" onClick={cancelBackfill}
+              disabled={progress.cancelRequested}>
+              {progress.cancelRequested ? 'Stopping…' : 'Cancel'}
+            </button>
+          )}
         </div>
         {scan && (
           <p className="small">
@@ -165,9 +241,128 @@ export function MaintenanceSettings() {
         {progress && (progress.running || progress.total > 0) && (
           <p className="small muted">
             Metadata: {progress.done}/{progress.total} done · {progress.embedded} written · {progress.failed} failed
+            {progress.state && progress.state !== 'running' ? ` · ${progress.state}` : ''}
             {progress.lastError ? ` · ${progress.lastError}` : ''}
           </p>
         )}
+      </section>
+
+      <section className="panel">
+        <h2>Backups</h2>
+        <p className="muted small">
+          A scheduled copy of the database, pruned to the newest {backups.data?.keep ?? 7}. Leave the folder empty to
+          keep them under the data volume.
+        </p>
+        <div className="field-row">
+          <label className="field"><span>Folder</span>
+            <input className="input" value={backupForm.backupFolder}
+              onChange={(e) => setBackupForm({ ...backupForm, backupFolder: e.target.value })}
+              placeholder={backups.data?.folder || '/data/backups'} />
+          </label>
+          <label className="field"><span>Keep</span>
+            <input className="input" type="number" min={1} max={100} value={backupForm.backupKeep}
+              onChange={(e) => setBackupForm({ ...backupForm, backupKeep: e.target.value })} />
+          </label>
+          <label className="field"><span>Every (hours, 0 = off)</span>
+            <input className="input" type="number" min={0} value={backupForm.backupIntervalHours}
+              onChange={(e) => setBackupForm({ ...backupForm, backupIntervalHours: e.target.value })} />
+          </label>
+        </div>
+        <div className="form-actions">
+          <button className="btn" type="button" onClick={saveBackupSettings} disabled={!!busy}>Save backup settings</button>
+          <button className="btn" type="button" onClick={runBackupNow} disabled={!!busy}>
+            {busy === 'backup' ? 'Backing up…' : 'Back up now'}
+          </button>
+          <a className="btn btn-ghost" href={systemBackupUrl}>Download a copy</a>
+        </div>
+        <p className="small muted">
+          {backups.data?.lastBackupAt ? `Last backup ${relativeTime(backups.data.lastBackupAt)}` : 'No backup written yet.'}
+          {backups.data?.lastError ? ` · ${backups.data.lastError}` : ''}
+        </p>
+        {backups.data && backups.data.files.length > 0 && (
+          <table className="table">
+            <thead><tr><th>File</th><th>Size</th><th>Written</th></tr></thead>
+            <tbody>
+              {backups.data.files.slice(0, 5).map((file) => (
+                <tr key={file.name}>
+                  <td className="cell-title">{file.name}</td>
+                  <td className="muted">{formatBytes(file.size)}</td>
+                  <td className="muted">{relativeTime(file.modifiedAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      <section className="panel">
+        <h2>Indexer health</h2>
+        {indexers.loading && <Loading />}
+        {indexers.data && indexers.data.length === 0 && <p className="muted small">No indexers configured.</p>}
+        {indexers.data && indexers.data.length > 0 && (
+          <table className="table">
+            <thead><tr><th>Indexer</th><th>Last success</th><th>Status</th></tr></thead>
+            <tbody>
+              {indexers.data.map((indexer) => (
+                <tr key={indexer.id}>
+                  <td className="cell-strong">{indexer.name}</td>
+                  <td className="muted">{indexer.last_ok_at ? relativeTime(indexer.last_ok_at) : 'never'}</td>
+                  <td className="small">
+                    {indexer.last_error
+                      ? <span className="text-danger">{indexer.fail_count} fail{indexer.fail_count === 1 ? '' : 's'} · {indexer.last_error}</span>
+                      : <span className="text-ok">healthy</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      <section className="panel">
+        <h2>Duplicates</h2>
+        <p className="muted small">Two rows for one book, or one file claimed by two rows. Keep the row that has the file.</p>
+        {duplicates.loading && <Loading />}
+        {duplicates.data && duplicates.data.length === 0 && <p className="muted small">No duplicates found.</p>}
+        {duplicates.data?.map((group) => (
+          <div key={group.key} className="section-gap">
+            <div className="small">
+              <span className="link-strong">{group.title}</span> <span className="muted">· {group.author}</span>
+            </div>
+            {group.books.map((book) => (
+              <div key={book.id} className="history-row">
+                <span className="muted small">#{book.id}</span>
+                <div className="history-main small">
+                  {book.hasFile ? <span className="text-ok">has file</span> : <span className="muted">no file</span>}
+                  {book.path && <span className="muted"> · {book.path}</span>}
+                </div>
+                {book.id !== group.keepId && (
+                  <button className="btn btn-sm btn-danger-ghost" onClick={() => removeDuplicate(book.id)}>
+                    Remove row
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        ))}
+      </section>
+
+      <section className="panel">
+        <h2>Series gaps</h2>
+        <p className="muted small">Volume numbers missing between the books you own.</p>
+        {series.loading && <Loading />}
+        {series.data && series.data.length === 0 && <p className="muted small">No series information yet.</p>}
+        {series.data?.filter((gap) => gap.missing.length > 0).map((gap) => (
+          <div key={`${gap.name}-${gap.author}`} className="section-gap">
+            <div className="small">
+              <span className="link-strong">{gap.name}</span>{' '}
+              <span className="muted">· {gap.author} · {gap.owned}/{gap.total} owned · missing {gap.missing.join(', ')}</span>
+            </div>
+            <button className="btn btn-sm" type="button" onClick={() => searchSeries(gap)} disabled={!!busy}>
+              Search missing
+            </button>
+          </div>
+        ))}
       </section>
 
       <section className="panel">
@@ -183,28 +378,23 @@ export function MaintenanceSettings() {
           {token && <button className="btn btn-danger-ghost" type="button" onClick={() => rotateToken(true)}>Disable OPDS</button>}
         </div>
       </section>
-
-      <section className="panel">
-        <h2>Backup</h2>
-        <p className="muted small">
-          Downloads a consistent copy of the SQLite database. Settings, indexers and history are all in there.
-        </p>
-        <a className="btn" href={systemBackupUrl}>Download database backup</a>
-      </section>
     </div>
   );
 }
 
 export function NotificationSettings() {
-  const { data, error, loading } = useApi(() => api.settings(), []);
+  const { data, error, loading, reload } = useApi(() => api.settings(), []);
   const [form, setForm] = useState<Settings | null>(null);
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
 
   useEffect(() => { if (data) setForm(data); }, [data]);
   if (loading || !form) return error ? <div className="alert alert-error">{error}</div> : <Loading />;
 
   const set = (key: keyof Settings) => (event: React.ChangeEvent<HTMLInputElement>) =>
     setForm({ ...form, [key]: event.target.value });
+  const toggle = (key: keyof Settings) => (event: React.ChangeEvent<HTMLInputElement>) =>
+    setForm({ ...form, [key]: event.target.checked ? 'true' : 'false' });
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -212,12 +402,43 @@ export function NotificationSettings() {
     try {
       await api.updateSettings(form);
       toast('Notification settings saved', 'success');
+      reload();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setSaving(false); }
   };
 
+  const sendTest = async () => {
+    setTesting(true);
+    try {
+      const result = await api.testNotification();
+      const parts = Object.entries(result.results).map(([channel, outcome]) => `${channel}: ${outcome}`);
+      toast(parts.join(' · '), result.ok ? 'success' : 'error');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setTesting(false); }
+  };
+
   return (
     <form className="settings-form" onSubmit={save}>
+      <section className="panel">
+        <h2>Which events notify</h2>
+        <label className="field checkline">
+          <input type="checkbox" checked={form.notifyOnGrab === 'true'} onChange={toggle('notifyOnGrab')} />
+          <span>Release grabbed</span>
+        </label>
+        <label className="field checkline">
+          <input type="checkbox" checked={form.notifyOnImport === 'true'} onChange={toggle('notifyOnImport')} />
+          <span>Book imported</span>
+        </label>
+        <label className="field checkline">
+          <input type="checkbox" checked={form.notifyOnUpgrade === 'true'} onChange={toggle('notifyOnUpgrade')} />
+          <span>Edition upgraded</span>
+        </label>
+        <label className="field checkline">
+          <input type="checkbox" checked={form.notifyOnFailure === 'true'} onChange={toggle('notifyOnFailure')} />
+          <span>Download failed</span>
+        </label>
+      </section>
+
       <section className="panel">
         <h2>Webhook</h2>
         <label className="field">
@@ -225,7 +446,7 @@ export function NotificationSettings() {
           <input className="input" value={form.notifyWebhook} onChange={set('notifyWebhook')}
             placeholder="https://ntfy.sh/my-shelfarr" />
           <small className="muted">
-            Receives a JSON POST on grabs, imports and failures. Anything that accepts a webhook works — ntfy,
+            Receives a JSON POST on the events above. Anything that accepts a webhook works — ntfy,
             Discord, Home Assistant, or your own script.
           </small>
         </label>
@@ -266,6 +487,9 @@ export function NotificationSettings() {
 
       <div className="form-actions">
         <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
+        <button className="btn" type="button" onClick={sendTest} disabled={testing}>
+          {testing ? 'Sending…' : 'Send test notification'}
+        </button>
       </div>
     </form>
   );

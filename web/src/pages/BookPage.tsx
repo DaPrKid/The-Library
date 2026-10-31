@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
-import type { Book } from '../lib/api';
+import type { Book, MatchCandidate } from '../lib/api';
 import { Cover, Loading, Modal, StatusBadge, Toggle, toast, useApi } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
 
@@ -10,6 +10,7 @@ export default function BookPage() {
   const { data, error, loading, reload } = useApi(() => api.book(id!), [id]);
   const [searching, setSearching] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [matching, setMatching] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const toggleMonitor = async () => {
@@ -96,6 +97,7 @@ export default function BookPage() {
           <div className="book-detail-actions">
             <button className="btn btn-sm" onClick={() => setSearching(true)}>Search releases</button>
             <button className="btn btn-sm" onClick={() => setEditing(true)}>Edit details</button>
+            <button className="btn btn-sm btn-ghost" onClick={() => setMatching(true)}>Fix match</button>
             <button className="btn btn-sm btn-ghost" onClick={fetchDetails} disabled={busy}>Refresh</button>
             {data.hasFile && (
               <button className="btn btn-sm btn-ghost" onClick={organize} disabled={busy}>Organise file</button>
@@ -147,7 +149,71 @@ export default function BookPage() {
           onClose={() => { setSearching(false); reload(); }} />
       )}
       {editing && <EditBookModal book={data} onClose={() => setEditing(false)} onSaved={reload} />}
+      {matching && <MatchModal book={data} onClose={() => setMatching(false)} onMatched={reload} />}
     </div>
+  );
+}
+
+function MatchModal({ book, onClose, onMatched }: { book: Book; onClose: () => void; onMatched: () => void }) {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<MatchCandidate[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState('');
+
+  const search = async (q?: string) => {
+    setLoading(true);
+    try {
+      setResults(await api.matchCandidates(book.id, q));
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setLoading(false); }
+  };
+
+  useEffect(() => { search(); }, [book.id]);
+
+  const choose = async (candidate: MatchCandidate) => {
+    setSaving(candidate.foreignId);
+    try {
+      await api.matchBook(book.id, candidate.foreignId);
+      toast(`Matched to ${candidate.title}`, 'success');
+      onMatched();
+      onClose();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSaving(''); }
+  };
+
+  return (
+    <Modal title="Fix the match" onClose={onClose} wide
+      footer={<button className="btn" type="button" onClick={onClose}>Close</button>}>
+      <p className="muted small">
+        Picking a record replaces this book’s title, description, cover, series and edition details, then rewrites its file.
+      </p>
+      <form className="searchbar" onSubmit={(event) => { event.preventDefault(); search(query); }}>
+        <input className="input" value={query} onChange={(e) => setQuery(e.target.value)}
+          placeholder={`${book.title} ${book.author_name}`} />
+        <button className="btn" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Search'}</button>
+      </form>
+      {loading && <Loading />}
+      {!loading && results.length === 0 && <p className="muted small">No Open Library record found. Try a different search.</p>}
+      <div className="match-list">
+        {results.map((candidate) => (
+          <div key={candidate.foreignId} className="match-row">
+            <Cover url={candidate.coverUrl} title={candidate.title} size="sm" />
+            <div className="match-info">
+              <div className="link-strong">{candidate.title}</div>
+              <div className="muted small">
+                {candidate.authorName || 'Unknown author'}
+                {candidate.releaseDate ? ` · ${yearOf(candidate.releaseDate)}` : ''}
+                {candidate.current ? ' · current match' : ''}
+              </div>
+            </div>
+            <button className="btn btn-sm btn-primary" type="button"
+              onClick={() => choose(candidate)} disabled={!!saving || candidate.current}>
+              {saving === candidate.foreignId ? 'Matching…' : candidate.current ? 'Current' : 'Use this'}
+            </button>
+          </div>
+        ))}
+      </div>
+    </Modal>
   );
 }
 

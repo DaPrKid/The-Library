@@ -180,6 +180,34 @@ ensureColumn('books', 'language', 'language TEXT');
 // Set when a person edits a book by hand: refreshes must not undo their work.
 ensureColumn('books', 'metadata_locked', 'metadata_locked INTEGER NOT NULL DEFAULT 0');
 
+// A failed poll is usually the network, not a broken release: remember how many
+// times a download has been tried and when it may be tried again.
+ensureColumn('queue', 'attempts', 'attempts INTEGER NOT NULL DEFAULT 0');
+ensureColumn('queue', 'next_attempt_at', 'next_attempt_at TEXT');
+
+// Indexer health, so a broken indexer is visible instead of just quiet.
+ensureColumn('indexers', 'last_ok_at', 'last_ok_at TEXT');
+ensureColumn('indexers', 'last_failed_at', 'last_failed_at TEXT');
+ensureColumn('indexers', 'last_error', 'last_error TEXT');
+ensureColumn('indexers', 'fail_count', 'fail_count INTEGER NOT NULL DEFAULT 0');
+
+// Long jobs (the metadata backfill) live in the database so a restart during a
+// four-hour run resumes instead of forgetting it.
+db.exec(`
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  state TEXT NOT NULL DEFAULT 'idle',
+  total INTEGER NOT NULL DEFAULT 0,
+  done INTEGER NOT NULL DEFAULT 0,
+  embedded INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  cancel_requested INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT,
+  finished_at TEXT
+);
+`);
+
 // `grabDelay` was stored and editable but read by nothing; it is gone for good.
 db.exec("DELETE FROM settings WHERE key = 'grabDelay'");
 
@@ -202,6 +230,14 @@ const DEFAULTS = {
   smtpFrom: '',
   kindleEmail: '',
   opdsToken: '',
+  notifyOnGrab: 'true',
+  notifyOnImport: 'true',
+  notifyOnFailure: 'true',
+  notifyOnUpgrade: 'true',
+  backupFolder: '',
+  backupKeep: '7',
+  backupIntervalHours: '24',
+  lastBackupAt: '',
 };
 
 export function getSettings() {

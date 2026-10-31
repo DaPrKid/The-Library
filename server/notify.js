@@ -29,12 +29,28 @@ function mailerFrom(settings) {
   };
 }
 
+// Every event can be muted on its own: a webhook for grabbed releases is useful,
+// the same webhook firing for an upgrade you asked for is noise.
+const EVENT_TOGGLES = {
+  grabbed: 'notifyOnGrab',
+  imported: 'notifyOnImport',
+  downloadFailed: 'notifyOnFailure',
+  upgraded: 'notifyOnUpgrade',
+};
+
+export function eventEnabled(event, settings = getSettings()) {
+  const key = EVENT_TOGGLES[event];
+  if (!key) return true;
+  return settings[key] !== 'false';
+}
+
 /**
  * Sends one notification to whichever channels are configured. Never throws:
  * a broken webhook must not undo a successful import.
  */
 export async function notify(event, { title = '', message = '', bookId = null } = {}) {
   const settings = getSettings();
+  if (!eventEnabled(event, settings)) return { sent: 0, event, skipped: 'Muted in settings' };
   const payload = { app: 'Shelfarr', event, title, message, bookId, time: new Date().toISOString() };
   const tasks = [];
 
@@ -57,6 +73,46 @@ export async function notify(event, { title = '', message = '', bookId = null } 
 
   if (tasks.length) await Promise.all(tasks);
   return { sent: tasks.length, event };
+}
+
+/**
+ * Sends a test message through every configured channel, ignoring the per-event
+ * switches. Answering "did it arrive?" before relying on notifications is worth
+ * one endpoint.
+ */
+export async function sendTestNotification() {
+  const settings = getSettings();
+  const payload = {
+    app: 'Shelfarr', event: 'test', title: 'Test notification',
+    message: 'If you can read this, notifications are wired up.', time: new Date().toISOString(),
+  };
+  const results = { webhook: 'not configured', email: 'not configured' };
+
+  if (settings.notifyWebhook) {
+    try {
+      await postWebhook(settings.notifyWebhook, payload);
+      results.webhook = 'sent';
+    } catch (err) {
+      results.webhook = `failed: ${err.message}`;
+    }
+  }
+  const mailer = mailerFrom(settings);
+  if (settings.notifyEmail && mailer) {
+    try {
+      await sendMail({
+        ...mailer, to: settings.notifyEmail, subject: 'Shelfarr: test notification',
+        text: 'If you can read this, notifications are wired up.',
+      });
+      results.email = 'sent';
+    } catch (err) {
+      results.email = `failed: ${err.message}`;
+    }
+  } else if (settings.notifyEmail) {
+    results.email = 'no SMTP server configured';
+  }
+
+  const ok = Object.values(results).some((value) => value === 'sent');
+  return { ok, results };
 }
 
 /** Emails a book file to the address Amazon gives each Kindle. */

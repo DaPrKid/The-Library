@@ -9,6 +9,8 @@ import { opds } from './opds.js';
 import { countUsers, deleteExpiredSessions, paths } from './db.js';
 import { startQueueWorker } from './queue.js';
 import { startAutoSearchWorker } from './autosearch.js';
+import { startBackupWorker } from './backup.js';
+import { resumeInterruptedJobs } from './library.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -71,6 +73,17 @@ const server = app.listen(PORT, HOST, () => {
 
   startQueueWorker();
   startAutoSearchWorker();
+  startBackupWorker();
+
+  // A metadata rewrite that was running when the container stopped continues
+  // from its saved offset instead of starting the shelf again.
+  setTimeout(() => {
+    try {
+      resumeInterruptedJobs();
+    } catch (err) {
+      console.error('[library] could not resume the interrupted job:', err.message);
+    }
+  }, Number(process.env.RESUME_JOB_DELAY_MS || 10_000)).unref?.();
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

@@ -196,6 +196,41 @@ test('the backup endpoint returns a SQLite file', async () => {
   assert.equal(bytes.subarray(0, 15).toString(), 'SQLite format 3');
 });
 
+test('duplicates, series gaps, backups and notification switches are exposed', async () => {
+  const duplicates = await call('/api/library/duplicates');
+  assert.equal(duplicates.status, 200);
+  assert.ok(Array.isArray(duplicates.body));
+
+  const series = await call('/api/library/series');
+  assert.equal(series.status, 200);
+  assert.ok(Array.isArray(series.body));
+
+  const backup = await call('/api/system/backups/run', { method: 'POST' });
+  assert.equal(backup.status, 200);
+  assert.ok(backup.body.file, 'no backup file was written');
+
+  const report = await call('/api/system/backups');
+  assert.equal(report.status, 200);
+  assert.equal(report.body.files.length >= 1, true);
+
+  const cancel = await call('/api/library/backfill/cancel', { method: 'POST' });
+  assert.equal(cancel.status, 200);
+  assert.equal(typeof cancel.body.running, 'boolean');
+
+  // Nothing is configured in the test environment, so a test notification has
+  // nowhere to go — the endpoint must say so instead of pretending it sent one.
+  const test = await call('/api/system/notify-test', { method: 'POST' });
+  assert.equal(test.status, 200);
+  assert.equal(test.body.ok, false);
+});
+
+test('notification switches round-trip through settings', async () => {
+  await call('/api/settings', { method: 'PUT', body: JSON.stringify({ notifyOnImport: 'false' }) });
+  assert.equal((await call('/api/settings')).body.notifyOnImport, 'false');
+  await call('/api/settings', { method: 'PUT', body: JSON.stringify({ notifyOnImport: 'true' }) });
+  assert.equal((await call('/api/settings')).body.notifyOnImport, 'true');
+});
+
 test('users can be listed, added and removed, with the last admin protected', async () => {
   const created = await call('/api/users', {
     method: 'POST',
