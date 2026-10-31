@@ -38,7 +38,8 @@ Library → Search release → Download → Import → Available
   search, not just logged.
 - **E-readers** — a token-protected OPDS catalogue for Kobo, Kindle, BOOX and KOReader, plus
   Send to Kindle through your own SMTP server.
-- **Notifications** — a JSON webhook on grabs, imports and failures, optionally by email.
+- **Notifications** — a JSON webhook and optional email, with separate switches for grabs,
+  imports, upgrades and failures, plus a button that reports what each channel actually did.
 - **Accounts** — an administrator who can change settings, plus viewer accounts.
 - **Calendar** — releases inside a rolling ±90 day window.
 - **History** — grabs, imports, failures and library changes.
@@ -223,6 +224,7 @@ npm run web            # UI on :5173, proxies /api to :8787
 | Variable            | Default        | Description                                  |
 | ------------------- | -------------- | -------------------------------------------- |
 | `PORT`              | `8787`         | HTTP port                                     |
+| `HOST`              | `0.0.0.0`      | Address the server binds to                   |
 | `ADMIN_EMAIL` / `ADMIN_USERNAME` / `ADMIN_PASSWORD` | empty | Optional first-admin bootstrap; without it `/setup` creates the account |
 | `SESSION_TTL_HOURS` | `168`          | How long a sign-in lasts                      |
 | `COOKIE_SECURE`     | `false`        | Force the Secure cookie flag (automatic behind HTTPS) |
@@ -237,8 +239,17 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `INDEXER_TIMEOUT`   | `30000`        | Indexer request timeout in ms                 |
 | `CLIENT_TIMEOUT`    | `15000`        | Download client API timeout in ms             |
 | `QUEUE_TICK_MS`     | `3000`         | How often the queue worker polls clients      |
+| `QUEUE_MAX_ATTEMPTS` | `3`           | Tries before a failing download is given up on |
+| `QUEUE_RETRY_MS`    | `60000`        | Base delay for retries; doubles each attempt up to 30 minutes |
+| `RESUME_JOB_DELAY_MS` | `10000`      | Wait before resuming an interrupted library job at boot |
+| `BACKUP_CHECK_MS`   | `900000`       | How often the backup worker checks whether one is due |
+| `BACKUP_START_DELAY_MS` | `120000`   | Wait before the first automatic backup at boot |
 | `AUTO_SEARCH_BATCH` | `5`            | Books searched per automatic-search run       |
 | `OPEN_LIBRARY_URL`  | `https://openlibrary.org` | Metadata endpoint                |
+| `METADATA_TIMEOUT`  | `12000`        | Metadata request timeout in ms                |
+| `SOURCE_TIMEOUT`    | `15000`        | Wikidata/Wikipedia request timeout in ms       |
+| `WIKIDATA_SPARQL_URL` | `https://query.wikidata.org/sparql` | SPARQL endpoint        |
+| `AUTO_SEARCH_START_DELAY_MS` | `60000` | Wait before the first automatic search at boot |
 | `GOOGLE_BOOKS_KEY`  | empty          | Optional Google Books API key; adds a description/cover source |
 | `SERIES_BUDGET_MS`  | `45000`        | Time per refresh spent filling series gaps from Open Library |
 | `EMBED_METADATA`    | `1`            | Write library metadata into imported EPUB files |
@@ -316,8 +327,9 @@ session or the token generated in **Settings → Maintenance**.
 - **Public-domain only out of the box.** The built-in indexer serves Project Gutenberg;
   anything else requires indexers and download clients you configure yourself. Only use
   sources you are entitled to.
-- The importer accepts a downloaded file or a folder containing one `epub/mobi/azw3/pdf/cbz`
-  file. Multi-file or nested archives are not unpacked.
+- The importer accepts a downloaded file, a folder containing one `epub/mobi/azw3/pdf/cbz`
+  file, or a `.zip` holding one. A zip with several books imports the first and the rest go
+  with the scratch folder; `.rar` and `.7z` are not unpacked, so let the client extract those.
 - **Automatic search is on by default.** A background worker searches up to 5 missing
   monitored books per run, then waits for *Settings → Automation → interval* (60 minutes by
   default). Books with no release cool down for 24 hours. Adding a book with "search right
@@ -338,7 +350,8 @@ server/
   queue.js      Download polling, import/naming, history
   paths.js      Naming template, path safety, tidying empty folders
   blocklist.js  Releases that must never be grabbed again
-  library.js    Scan, rename, metadata backfill
+  library.js    Scan, rename, metadata backfill, duplicates, series gaps
+  backup.js     Scheduled database copies and retention
   opds.js       OPDS 1.2 catalogue for e-readers
   notify.js     Webhooks, email notifications, Send to Kindle
   smtp.js       Small SMTP client (no mail dependency)
