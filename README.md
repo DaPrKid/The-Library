@@ -213,6 +213,42 @@ docker run -d --name shelfarr --restart unless-stopped -p 8787:8787 \
   ghcr.io/daprkid/the-library:latest
 ```
 
+### Behind a VPN container (Gluetun and similar)
+
+Shelfarr can share another container's network stack, which is how it sends downloads out
+through a VPN. The container then has no network of its own: publishing a port on it fails with
+`conflicting options: port publishing and the container type network mode`, and it cannot be
+reached by container name.
+
+```bash
+docker run -d --name shelfarr --restart unless-stopped \
+  --network container:Gluetun \
+  -e PUID=99 -e PGID=100 -e TZ=Europe/London \
+  -v /mnt/user/appdata/shelfarr:/data \
+  -v /mnt/user/books:/books \
+  -v /mnt/user/downloads:/downloads \
+  ghcr.io/daprkid/the-library:latest
+```
+
+In Unraid, set **Network Type** to `container:Gluetun`, clear the port mapping on Shelfarr and
+publish `8787:8787` on the Gluetun container instead. With Compose the equivalent is
+`network_mode: "service:gluetun"` on the Shelfarr service. Then keep in mind:
+
+- **Reaching the UI** — `http://<server-ip>:8787` works once Gluetun publishes 8787. Docker
+  refuses to start Shelfarr while Gluetun is stopped, and recreating Gluetun recreates the
+  shared namespace, so restart Shelfarr afterwards.
+- **Download client address** — if qBittorrent or SABnzbd also runs inside Gluetun's namespace,
+  point the client at `127.0.0.1:8080`; otherwise use an address reachable from inside the
+  tunnel, never `localhost`.
+- **Download paths** — the finished path the client reports must be the *same absolute path*
+  inside Shelfarr. Map the download folder into both containers identically (for example
+  `/downloads` in each), or the import fails with a path that does not exist.
+- **LAN access** — Gluetun's firewall blocks outbound LAN traffic by default. If Shelfarr has to
+  reach something on your own network (a LAN indexer, for instance), add that subnet to
+  Gluetun's `FIREWALL_OUTBOUND_SUBNETS`.
+- **Cookies over plain HTTP** — leave `COOKIE_SECURE` unset when you reach the UI over `http://`;
+  set it only when a TLS proxy is in front.
+
 ### Without Docker
 
 Requires Node.js 24+ (Shelfarr uses the built-in `node:sqlite` driver and has no native
