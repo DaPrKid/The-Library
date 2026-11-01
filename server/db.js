@@ -213,6 +213,10 @@ ensureColumn('indexers', 'fail_count', 'fail_count INTEGER NOT NULL DEFAULT 0');
 ensureColumn('indexers', 'quarantined_at', 'quarantined_at TEXT');
 ensureColumn('indexers', 'quarantine_reason', 'quarantine_reason TEXT');
 
+// A synced indexer remembers which Prowlarr indexer it stands for, so a sync
+// updates rows instead of duplicating them.
+ensureColumn('indexers', 'prowlarr_id', 'prowlarr_id INTEGER');
+
 // Long jobs (the metadata backfill) live in the database so a restart during a
 // four-hour run resumes instead of forgetting it.
 db.exec(`
@@ -262,6 +266,8 @@ const DEFAULTS = {
   backupKeep: '7',
   backupIntervalHours: '24',
   lastBackupAt: '',
+  prowlarrUrl: '',
+  prowlarrApiKey: '',
 };
 
 export function getSettings() {

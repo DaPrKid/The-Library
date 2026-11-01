@@ -93,6 +93,9 @@ export interface Release {
   guid: string;
   indexerId: number;
   indexerName: string;
+  // 'usenet' or 'torrent', so the release can be sent to a client that speaks it.
+  protocol?: string;
+  magnetUrl?: string;
   source?: string;
   language?: string;
 }
@@ -138,6 +141,7 @@ export interface Indexer {
   fail_count?: number;
   quarantined_at?: string | null;
   quarantine_reason?: string | null;
+  prowlarr_id?: number | null;
 }
 
 export interface DownloadClient {
@@ -179,7 +183,24 @@ export interface Settings {
   backupKeep: string;
   backupIntervalHours: string;
   lastBackupAt?: string;
+  prowlarrUrl: string;
+  prowlarrApiKey: string;
   dataFolder?: string;
+}
+
+export interface ProwlarrStatus {
+  configured: boolean;
+  url: string;
+  hasKey: boolean;
+  synced: number;
+  enabled: number;
+}
+
+export interface ProwlarrSyncResult {
+  found: number;
+  created: number;
+  updated: number;
+  disabled: number;
 }
 
 export interface BlockedRelease {
@@ -444,8 +465,11 @@ export const api = {
   testIndexer: (body: Partial<Indexer> & { id?: number }) =>
     request<{ ok: boolean; message: string }>('/indexers/test', { method: 'POST', body: JSON.stringify(body) }),
 
+  prowlarr: () => request<ProwlarrStatus>('/prowlarr'),
+  syncProwlarr: () => request<ProwlarrSyncResult>('/prowlarr/sync', { method: 'POST' }),
+
   clients: () => request<DownloadClient[]>('/clients'),
-  clientTypes: () => request<{ type: string; label: string }[]>('/client-types'),
+  clientTypes: () => request<{ type: string; label: string; protocol?: string }[]>('/client-types'),
   createClient: (body: Partial<DownloadClient>) => request<DownloadClient>('/clients', { method: 'POST', body: JSON.stringify(body) }),
   updateClient: (id: number, body: Partial<DownloadClient>) => request<DownloadClient>(`/clients/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteClient: (id: number) => request<{ ok: boolean }>(`/clients/${id}`, { method: 'DELETE' }),

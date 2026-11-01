@@ -168,6 +168,8 @@ function IndexerSettings() {
 
   return (
     <>
+      <ProwlarrCard onSynced={reload} />
+
       <div className="panel panel-flush">
         <div className="panel-head">
           <div>
@@ -206,6 +208,68 @@ function IndexerSettings() {
   );
 }
 
+/**
+ * Prowlarr keeps the indexer definitions; this pulls them in and points the
+ * searches at Prowlarr, so indexers that need their own login keep working.
+ */
+function ProwlarrCard({ onSynced }: { onSynced: () => void }) {
+  const { data, reload } = useApi(() => api.prowlarr(), []);
+  const [url, setUrl] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState('');
+
+  useEffect(() => { if (data?.url) setUrl((current) => current || data.url); }, [data?.url]);
+
+  const save = async (sync: boolean) => {
+    setBusy(true);
+    try {
+      await api.updateSettings({ prowlarrUrl: url, ...(apiKey ? { prowlarrApiKey: apiKey } : {}) });
+      setApiKey('');
+      if (sync) {
+        const res = await api.syncProwlarr();
+        setResult(`${res.found} in Prowlarr — ${res.created} added, ${res.updated} updated${res.disabled ? `, ${res.disabled} disabled` : ''}.`);
+        onSynced();
+      } else {
+        setResult('Saved.');
+      }
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <div className="panel panel-flush">
+      <div className="panel-head">
+        <div>
+          <h2>Prowlarr</h2>
+          <p className="muted small">
+            Manage indexers in Prowlarr and pull them in here. Searches are proxied through Prowlarr,
+            so indexers that need a login, a cookie or a VPN keep working.
+          </p>
+        </div>
+        {data?.configured && <span className="chip">{data.enabled}/{data.synced} enabled</span>}
+      </div>
+      <div className="form-grid">
+        <label className="field"><span>Prowlarr URL</span>
+          <input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://192.168.1.10:9696" />
+        </label>
+        <label className="field"><span>API key</span>
+          <input className="input" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)}
+            placeholder={data?.hasKey ? 'saved — leave blank to keep it' : 'Prowlarr → Settings → General'} />
+        </label>
+      </div>
+      <div className="form-actions">
+        <button className="btn" type="button" disabled={busy || !url} onClick={() => save(false)}>Save</button>
+        <button className="btn btn-primary" type="button" disabled={busy || !url} onClick={() => save(true)}>
+          {busy ? 'Syncing…' : 'Save & sync indexers'}
+        </button>
+        {result && <span className="muted small">{result}</span>}
+      </div>
+    </div>
+  );
+}
+
 function IndexerModal({ indexer, onClose, onSaved }: { indexer: Indexer; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState<Indexer>(indexer);
   const [saving, setSaving] = useState(false);
@@ -236,13 +300,20 @@ function IndexerModal({ indexer, onClose, onSaved }: { indexer: Indexer; onClose
             <option value="gutenberg">Project Gutenberg (built-in)</option>
             <option value="newznab">Newznab</option>
             <option value="torznab">Torznab</option>
+            <option value="prowlarr">Prowlarr (synced)</option>
           </select>
         </label>
-        <label className="field field-full"><span>URL</span>
-          <input className="input" value={form.url || ''} onChange={(e) => setForm({ ...form, url: e.target.value })}
-            placeholder={form.type === 'gutenberg' ? 'https://gutendex.com' : 'https://indexer.example.com'} />
-        </label>
-        {form.type !== 'gutenberg' && (
+        {form.type === 'prowlarr' ? (
+          <p className="muted small field-full">
+            A Prowlarr indexer. Its address and key come from the Prowlarr panel above — change them there.
+          </p>
+        ) : (
+          <label className="field field-full"><span>URL</span>
+            <input className="input" value={form.url || ''} onChange={(e) => setForm({ ...form, url: e.target.value })}
+              placeholder={form.type === 'gutenberg' ? 'https://gutendex.com' : 'https://indexer.example.com'} />
+          </label>
+        )}
+        {form.type !== 'gutenberg' && form.type !== 'prowlarr' && (
           <>
             <label className="field"><span>API key</span>
               <input className="input" type="password" value={form.api_key || ''} onChange={(e) => setForm({ ...form, api_key: e.target.value })} />
@@ -326,6 +397,10 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
   const [form, setForm] = useState<DownloadClient>(client);
   const [saving, setSaving] = useState(false);
   const isRemote = form.type !== 'builtin';
+  // Picking a type fills in its usual port instead of leaving the previous one.
+  const defaultPorts: Record<string, number> = { builtin: 0, qbittorrent: 8080, transmission: 9091, deluge: 8112, sabnzbd: 8080, nzbget: 6789 };
+  const showsUsername = form.type === 'qbittorrent' || form.type === 'nzbget' || form.type === 'transmission';
+  const passwordLabel = form.type === 'sabnzbd' ? 'API key' : 'Password';
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -349,10 +424,15 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
           <input className="input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="qBittorrent" />
         </label>
         <label className="field"><span>Type</span>
-          <select className="input" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
+          <select className="input"
+            value={form.type}
+            onChange={(e) => setForm({ ...form, type: e.target.value, port: defaultPorts[e.target.value] ?? form.port })}>
             <option value="builtin">Built-in Downloader</option>
             <option value="qbittorrent">qBittorrent</option>
+            <option value="transmission">Transmission</option>
+            <option value="deluge">Deluge</option>
             <option value="sabnzbd">SABnzbd</option>
+            <option value="nzbget">NZBGet</option>
           </select>
         </label>
         {isRemote && (
@@ -363,12 +443,12 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
             <label className="field"><span>Port</span>
               <input className="input" type="number" value={form.port || 0} onChange={(e) => setForm({ ...form, port: Number(e.target.value) })} />
             </label>
-            {form.type !== 'sabnzbd' && (
+            {showsUsername && (
               <label className="field"><span>Username</span>
                 <input className="input" value={form.username || ''} onChange={(e) => setForm({ ...form, username: e.target.value })} />
               </label>
             )}
-            <label className="field"><span>{form.type === 'sabnzbd' ? 'API key' : 'Password'}</span>
+            <label className="field"><span>{passwordLabel}</span>
               <input className="input" type="password" value={form.password || ''} onChange={(e) => setForm({ ...form, password: e.target.value })} />
             </label>
             <label className="field"><span>URL base</span>

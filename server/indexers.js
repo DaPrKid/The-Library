@@ -2,6 +2,7 @@
 import { get, getSettings, run, now } from './db.js';
 import { blockedGuids } from './blocklist.js';
 import { notify } from './notify.js';
+import { searchProwlarr } from './prowlarr.js';
 
 const TIMEOUT = Number(process.env.INDEXER_TIMEOUT || 30000);
 // How many failed searches in a row before an indexer is switched off. A dead
@@ -183,6 +184,7 @@ async function searchGutenberg(indexer, query) {
       category: 'Books/Ebooks',
       indexerId: indexer.id,
       indexerName: indexer.name,
+      protocol: 'direct',
       source: 'Project Gutenberg',
       language: book.languages?.[0] || '',
       downloads: book.download_count || 0,
@@ -201,6 +203,8 @@ async function searchNewznab(indexer, query) {
     indexerId: indexer.id,
     indexerName: indexer.name,
     source: indexer.name,
+    // Newznab serves NZBs and Torznab serves torrents; the grabber needs to know.
+    protocol: indexer.type === 'torznab' ? 'torrent' : 'usenet',
   }));
 }
 
@@ -208,6 +212,7 @@ export async function searchIndexer(indexer, query) {
   if (!indexer.enabled) return [];
   if (indexer.type === 'gutenberg') return searchGutenberg(indexer, query);
   if (indexer.type === 'newznab' || indexer.type === 'torznab') return searchNewznab(indexer, query);
+  if (indexer.type === 'prowlarr') return searchProwlarr(indexer, query);
   return [];
 }
 

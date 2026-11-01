@@ -1,6 +1,6 @@
 // Shared grab logic: one code path for manual grabs and automatic searches.
-import { get, run, now, logEvent } from './db.js';
-import { getClientImpl } from './clients.js';
+import { all, get, run, now, logEvent } from './db.js';
+import { getClientImpl, clientTypes, clientProtocols } from './clients.js';
 import { detectFormat } from './indexers.js';
 import { isBlocked } from './blocklist.js';
 import { notify } from './notify.js';
@@ -9,10 +9,25 @@ const asInt = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
 
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 
-export function pickClient(clientId) {
-  return clientId
-    ? get('SELECT * FROM clients WHERE id = ?', clientId)
-    : get("SELECT * FROM clients WHERE enabled = 1 ORDER BY CASE type WHEN 'builtin' THEN 2 ELSE 1 END, id LIMIT 1");
+/**
+ * Chooses a client that speaks the release's protocol. Prowlarr and Torznab
+ * return torrents while Newznab returns NZBs, and sending one to the other kind
+ * of client fails only after the download has been queued.
+ */
+export function pickClient(clientId, protocol) {
+  if (clientId) return get('SELECT * FROM clients WHERE id = ?', clientId);
+
+  const enabled = all('SELECT * FROM clients WHERE enabled = 1 ORDER BY id');
+  const wanted = clientProtocols[String(protocol || '').toLowerCase()];
+
+  if (wanted) {
+    const match = enabled.find((client) => wanted.includes(client.type));
+    if (match) return match;
+    const labels = wanted.filter((type) => clientTypes[type]).map((type) => clientTypes[type].label);
+    throw fail(400, `No ${protocol} download client is enabled (add ${labels.join(' or ')})`);
+  }
+
+  return enabled.find((client) => client.type !== 'builtin') || enabled[0];
 }
 
 /** Send a release to a download client and add it to the queue. */
@@ -23,7 +38,7 @@ export async function grabRelease(bookId, release, clientId) {
   const book = get('SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id WHERE b.id = ?', bookId);
   if (!book) throw fail(404, 'Book not found');
 
-  const client = pickClient(clientId);
+  const client = pickClient(clientId, release.protocol);
   if (!client) throw fail(400, 'No enabled download client configured');
   const impl = getClientImpl(client.type);
   if (!impl) throw fail(400, `Unsupported client type: ${client.type}`);

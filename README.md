@@ -22,8 +22,13 @@ Library → Search release → Download → Import → Available
   membership and publication dates, Wikipedia for author biographies. Google Books can add
   descriptions and covers when you supply an API key.
 - **Indexers** — Project Gutenberg is built in (no API key), plus Newznab and Torznab for
-  your own indexers. Releases are ranked by your preferred formats (EPUB → MOBI → AZW3 → PDF).
-- **Download clients** — built-in HTTP downloader (zero setup), qBittorrent and SABnzbd.
+  your own indexers, plus **Prowlarr**: give Shelfarr the Prowlarr URL and API key and its
+  indexers are mirrored here and searched through Prowlarr itself, so indexers that need a
+  login, a cookie or a VPN connection work without extra configuration. Releases are ranked by
+  your preferred formats (EPUB → MOBI → AZW3 → PDF).
+- **Download clients** — built-in HTTP downloader (zero setup), qBittorrent, Transmission and
+  Deluge for torrents, SABnzbd and NZBGet for usenet. Each release goes to a client that speaks
+  its protocol, so a Prowlarr torrent and an NZB never land in the wrong downloader.
 - **Queue & import** — progress polling, automatic import into
   `{Author}/{Title} ({Year})`, configurable naming template, failure states in Activity.
 - **Wanted** — every monitored book that is missing, with one-click manual search.
@@ -306,6 +311,18 @@ npm run web            # UI on :5173, proxies /api to :8787
 
 Library root, download folder, naming template and preferred formats are also editable in
 **Settings → General** at runtime.
+
+### Prowlarr
+
+Prowlarr can own the indexer definitions: put its URL and API key in
+**Settings → Indexers → Prowlarr** and press **Save & sync indexers**. Each indexer in Prowlarr
+becomes a row here, keeping its own priority, health and quarantine, and every search is sent
+to Prowlarr's `/api/v1/search` rather than to the indexer directly. The download link Prowlarr
+returns carries the API key in its query string, so qBittorrent, NZBGet and the built-in
+downloader can fetch it without extra configuration. Re-syncing updates names and categories
+instead of duplicating rows, and an indexer deleted or disabled in Prowlarr is disabled here
+too. `PROWLARR_TIMEOUT` (seconds × 1000, default `30000`) bounds how long a Prowlarr call may
+take.
 
 ## How it works
 

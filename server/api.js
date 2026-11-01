@@ -10,6 +10,7 @@ import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, getWorkEd
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
 import { searchAll, testIndexer, isFormatAllowed, cleanQuery, clearQuarantine } from './indexers.js';
 import { testClient, clientTypes } from './clients.js';
+import { prowlarrStatus, syncProwlarr } from './prowlarr.js';
 import { grabRelease } from './grab.js';
 import { runAutoSearch, automationState } from './autosearch.js';
 import { embedBookMetadata } from './embed.js';
@@ -696,13 +697,22 @@ api.post('/indexers/test', wrap(async (req, res) => {
   res.json(result);
 }));
 
+// ---------------- Prowlarr ----------------
+api.get('/prowlarr', (_req, res) => {
+  res.json(prowlarrStatus());
+});
+
+api.post('/prowlarr/sync', adminOnly, wrap(async (_req, res) => {
+  res.json(await syncProwlarr());
+}));
+
 // ---------------- download clients ----------------
 api.get('/clients', (_req, res) => {
   res.json(all('SELECT * FROM clients ORDER BY id').map((c) => ({ ...c, enabled: !!c.enabled, password: c.password ? '********' : '' })));
 });
 
 api.get('/client-types', (_req, res) => {
-  res.json(Object.entries(clientTypes).map(([type, cfg]) => ({ type, label: cfg.label })));
+  res.json(Object.entries(clientTypes).map(([type, cfg]) => ({ type, label: cfg.label, protocol: cfg.protocol })));
 });
 
 api.post('/clients', adminOnly, (req, res) => {
@@ -749,7 +759,12 @@ api.post('/clients/test', wrap(async (req, res) => {
 /** Settings as the UI may see them: the SMTP password is masked, never sent. */
 function getSettingsView() {
   const settings = getSettings();
-  return { ...settings, smtpPass: settings.smtpPass ? '********' : '', dataFolder: paths.data };
+  return {
+    ...settings,
+    smtpPass: settings.smtpPass ? '********' : '',
+    prowlarrApiKey: settings.prowlarrApiKey ? '********' : '',
+    dataFolder: paths.data,
+  };
 }
 
 api.get('/settings', (_req, res) => {
@@ -761,11 +776,12 @@ api.put('/settings', adminOnly, (req, res) => {
     'autoSearchInterval', 'autoSearchRetryHours', 'cutoffFormat', 'notifyWebhook', 'notifyEmail',
     'smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'kindleEmail',
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',
-    'backupFolder', 'backupKeep', 'backupIntervalHours'];
+    'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey'];
   const patch = {};
   for (const key of allowed) if (req.body[key] !== undefined) patch[key] = req.body[key];
-  // The masked value the UI sends back must not replace the stored password.
+  // The masked values the UI sends back must not replace the stored secrets.
   if (patch.smtpPass === '********') delete patch.smtpPass;
+  if (patch.prowlarrApiKey === '********') delete patch.prowlarrApiKey;
   setSettings(patch);
   res.json(getSettingsView());
 });

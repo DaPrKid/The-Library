@@ -194,10 +194,216 @@ const sabnzbd = {
   },
 };
 
+// ---------------- shared helpers ----------------
+function hostBase(client, defaultPort) {
+  const scheme = client.host?.startsWith('http') ? '' : 'http://';
+  const base = client.url_base ? `/${String(client.url_base).replace(/^\/|\/$/g, '')}` : '';
+  return `${scheme}${client.host}:${client.port || defaultPort}${base}`;
+}
+
+const basicAuth = (client) =>
+  `Basic ${Buffer.from(`${client.username || ''}:${client.password || ''}`).toString('base64')}`;
+
+const sessionKey = (client) => String(client.id ?? client.client_id ?? `${client.host}:${client.port}`);
+
+// ---------------- NZBGet ----------------
+async function nzbgetCall(client, method, params = []) {
+  const res = await safeFetch(`${hostBase(client, 6789)}/jsonrpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: basicAuth(client) },
+    body: JSON.stringify({ version: '1.1', method, params }),
+  });
+  if (res.status === 401) throw new Error('NZBGet rejected the username or password');
+  if (!res.ok) throw new Error(`NZBGet returned HTTP ${res.status}`);
+  const data = await res.json();
+  if (data?.error) throw new Error(`NZBGet: ${data.error.message || 'request failed'}`);
+  return data?.result;
+}
+
+const nzbget = {
+  async add(item, client) {
+    // appendurl is the add-by-URL call; append() expects the NZB itself.
+    const id = await nzbgetCall(client, 'appendurl', [
+      '', item.download_url, client.category || 'shelfarr', 0, false, false, '', 0, 'score', [],
+    ]);
+    if (!id || Number(id) <= 0) throw new Error('NZBGet did not accept the download');
+    return { downloadId: String(id) };
+  },
+
+  async poll(item, client) {
+    const id = Number(item.download_id);
+    const groups = await nzbgetCall(client, 'listgroups');
+    const group = Array.isArray(groups) ? groups.find((entry) => Number(entry.NZBID) === id) : null;
+
+    if (group) {
+      const size = Number(group.FileSizeMB) || 0;
+      const left = Number(group.RemainingSizeMB) || 0;
+      const progress = size > 0 ? Math.min(99, Math.round(((size - left) / size) * 100)) : 50;
+      return { progress, downloadId: String(id), message: `${group.Status || 'downloading'} ${progress}%` };
+    }
+
+    const history = await nzbgetCall(client, 'history', [false]);
+    const done = Array.isArray(history) ? history.find((entry) => Number(entry.NZBID) === id) : null;
+    if (!done) return { progress: 0, message: 'Waiting in NZBGet' };
+
+    const status = String(done.Status || '');
+    if (/^SUCCESS/i.test(status)) {
+      const sourcePath = done.FinalDir || done.DestDir || '';
+      if (!sourcePath) return { progress: 100, failed: true, error: 'NZBGet finished but reported no folder' };
+      return { progress: 100, complete: true, sourcePath };
+    }
+    if (/^(FAILURE|DELETED|WARNING)/i.test(status)) {
+      return { progress: 0, failed: true, error: `NZBGet status: ${status}${done.Health ? ` (${done.Health})` : ''}` };
+    }
+    return { progress: 0, message: `NZBGet status: ${status}` };
+  },
+
+  async remove(item, client) {
+    const id = Number(item.download_id);
+    if (!Number.isFinite(id) || id <= 0) return;
+    await nzbgetCall(client, 'editqueue', ['GroupDelete', '', [id]]).catch(() => {});
+    await nzbgetCall(client, 'editqueue', ['HistoryDelete', '', [id]]).catch(() => {});
+  },
+};
+
+// ---------------- Transmission ----------------
+// Transmission hands out a session id with a 409 and expects it back, so it is
+// remembered per client and refreshed once when it goes stale.
+const transmissionSessions = new Map();
+
+async function transmissionCall(client, method, args = {}) {
+  const url = `${hostBase(client, 9091)}/transmission/rpc`;
+  const headers = { 'Content-Type': 'application/json' };
+  if (client.username) headers.Authorization = basicAuth(client);
+
+  const send = () => safeFetch(url, {
+    method: 'POST',
+    headers: { ...headers, 'X-Transmission-Session-Id': transmissionSessions.get(sessionKey(client)) || '' },
+    body: JSON.stringify({ method, arguments: args }),
+  });
+
+  let res = await send();
+  if (res.status === 409) {
+    transmissionSessions.set(sessionKey(client), res.headers.get('x-transmission-session-id') || '');
+    res = await send();
+  }
+  if (res.status === 401) throw new Error('Transmission rejected the username or password');
+  if (!res.ok) throw new Error(`Transmission returned HTTP ${res.status}`);
+
+  const data = await res.json();
+  if (data.result !== 'success') throw new Error(`Transmission: ${data.result || 'request failed'}`);
+  return data.arguments || {};
+}
+
+const transmission = {
+  async add(item, client) {
+    const result = await transmissionCall(client, 'torrent-add', { filename: item.download_url });
+    const torrent = result['torrent-added'] || result['torrent-duplicate'];
+    if (!torrent?.hashString) throw new Error('Transmission did not accept the download');
+    return { downloadId: torrent.hashString };
+  },
+
+  async poll(item, client) {
+    const data = await transmissionCall(client, 'torrent-get', {
+      ids: item.download_id ? [item.download_id] : undefined,
+      fields: ['name', 'percentDone', 'status', 'downloadDir', 'isFinished', 'error', 'errorString'],
+    });
+    const torrent = (data.torrents || [])[0];
+    if (!torrent) return { progress: 0, message: 'Not visible in Transmission yet' };
+
+    if (Number(torrent.error)) {
+      return { progress: 0, failed: true, error: `Transmission: ${torrent.errorString || `error ${torrent.error}`}` };
+    }
+    if (torrent.isFinished || Number(torrent.percentDone) >= 1) {
+      const sourcePath = torrent.downloadDir && torrent.name
+        ? path.join(torrent.downloadDir, torrent.name)
+        : torrent.downloadDir;
+      return { progress: 100, complete: true, sourcePath };
+    }
+    const progress = Math.round((Number(torrent.percentDone) || 0) * 100);
+    return { progress: Math.min(99, progress), message: `downloading ${progress}%` };
+  },
+
+  async remove(item, client) {
+    if (!item.download_id) return;
+    await transmissionCall(client, 'torrent-remove', { ids: [item.download_id], 'delete-local-data': true }).catch(() => {});
+  },
+};
+
+// ---------------- Deluge ----------------
+const delugeSessions = new Map();
+let delugeRequest = 0;
+
+async function delugeCall(client, method, params = []) {
+  const key = sessionKey(client);
+  const res = await safeFetch(`${hostBase(client, 8112)}/json`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(delugeSessions.get(key) ? { Cookie: delugeSessions.get(key) } : {}),
+    },
+    body: JSON.stringify({ method, params, id: ++delugeRequest }),
+  });
+  if (res.status === 403) throw new Error('Deluge rejected the password');
+  if (!res.ok) throw new Error(`Deluge returned HTTP ${res.status}`);
+
+  const cookie = res.headers.getSetCookie?.().map((entry) => entry.split(';')[0]).join('; ');
+  if (cookie) delugeSessions.set(key, cookie);
+
+  const data = await res.json();
+  if (data?.error) throw new Error(`Deluge: ${data.error.message || 'request failed'}`);
+  return data?.result;
+}
+
+async function delugeLogin(client) {
+  const ok = await delugeCall(client, 'auth.login', [client.password || '']);
+  if (!ok) throw new Error('Deluge rejected the password');
+}
+
+const deluge = {
+  async add(item, client) {
+    await delugeLogin(client);
+    const id = await delugeCall(client, 'core.add_torrent_url', [item.download_url, {}]);
+    if (!id) throw new Error('Deluge did not accept the download');
+    return { downloadId: String(id) };
+  },
+
+  async poll(item, client) {
+    await delugeLogin(client);
+    const status = await delugeCall(client, 'core.get_torrent_status', [
+      item.download_id, ['progress', 'state', 'download_location', 'save_path', 'name', 'message'],
+    ]);
+    if (!status || !Object.keys(status).length) return { progress: 0, message: 'Not visible in Deluge yet' };
+
+    const progress = Math.round(Number(status.progress) || 0);
+    if (progress >= 100 || /seed|finished/i.test(String(status.state || ''))) {
+      const root = status.download_location || status.save_path || '';
+      const sourcePath = root && status.name ? path.join(root, status.name) : root;
+      return { progress: 100, complete: true, sourcePath };
+    }
+    return { progress: Math.min(99, progress), message: `${status.state || 'downloading'} ${progress}%` };
+  },
+
+  async remove(item, client) {
+    if (!item.download_id) return;
+    await delugeLogin(client);
+    await delugeCall(client, 'core.remove_torrent', [item.download_id, true]).catch(() => {});
+  },
+};
+
 export const clientTypes = {
-  builtin: { label: 'Built-in Downloader', impl: builtin },
-  qbittorrent: { label: 'qBittorrent', impl: qbittorrent },
-  sabnzbd: { label: 'SABnzbd', impl: sabnzbd },
+  builtin: { label: 'Built-in Downloader', protocol: 'direct', impl: builtin },
+  qbittorrent: { label: 'qBittorrent', protocol: 'torrent', impl: qbittorrent },
+  transmission: { label: 'Transmission', protocol: 'torrent', impl: transmission },
+  deluge: { label: 'Deluge', protocol: 'torrent', impl: deluge },
+  sabnzbd: { label: 'SABnzbd', protocol: 'usenet', impl: sabnzbd },
+  nzbget: { label: 'NZBGet', protocol: 'usenet', impl: nzbget },
+};
+
+export const clientProtocols = {
+  usenet: ['nzbget', 'sabnzbd'],
+  torrent: ['qbittorrent', 'transmission', 'deluge'],
+  direct: ['builtin'],
 };
 
 export function getClientImpl(type) {
@@ -237,6 +443,31 @@ export async function testClient(client) {
       const data = await res.json();
       if (!data.version) return { ok: false, message: 'Unexpected response from SABnzbd (check the API key)' };
       return { ok: true, message: `Connected to SABnzbd ${data.version}` };
+    } catch (err) {
+      return { ok: false, message: err.message };
+    }
+  }
+  if (client.type === 'nzbget') {
+    try {
+      const info = await nzbgetCall(client, 'version');
+      return { ok: true, message: `Connected to NZBGet ${info?.version || ''}`.trim() };
+    } catch (err) {
+      return { ok: false, message: err.message };
+    }
+  }
+  if (client.type === 'transmission') {
+    try {
+      const info = await transmissionCall(client, 'session-get');
+      return { ok: true, message: `Connected to Transmission ${info.version || ''}`.trim() };
+    } catch (err) {
+      return { ok: false, message: err.message };
+    }
+  }
+  if (client.type === 'deluge') {
+    try {
+      await delugeLogin(client);
+      await delugeCall(client, 'core.get_config');
+      return { ok: true, message: 'Connected to Deluge' };
     } catch (err) {
       return { ok: false, message: err.message };
     }
