@@ -16,9 +16,13 @@ import { unzipSync } from 'fflate';
 import { all, get, run, now, getSettings, logEvent } from './db.js';
 import { getClientImpl } from './clients.js';
 import { embedBookMetadata } from './embed.js';
-import { buildImportPath, availablePath, hasBookExtension, isInside, moveFile, pruneEmptyDirs, sanitize } from './paths.js';
+import {
+  buildImportPath, buildAudiobookDir, availablePath, hasBookExtension, isInside, libraryRoot, moveFile,
+  pruneEmptyDirs, sanitize,
+} from './paths.js';
 import { notify } from './notify.js';
 import { backupState } from './backup.js';
+import { translatePath } from './remotepaths.js';
 
 const TICK_MS = Number(process.env.QUEUE_TICK_MS || 3000);
 const MAX_ATTEMPTS = Math.max(1, Number(process.env.QUEUE_MAX_ATTEMPTS || 3));
@@ -166,14 +170,28 @@ async function keepUnmatched(files, queueRow) {
   return kept;
 }
 
+/**
+ * Where a file should end up. A multi-file audiobook becomes a folder named by
+ * the template with its tracks inside; everything else is one file.
+ */
+function importTarget(book, author, { format, fileName, multiFile }) {
+  if (book.media_type !== 'audiobook' || !multiFile) return buildImportPath(book, author, { format });
+  return path.join(buildAudiobookDir(book, author), sanitize(fileName || `track.${format}`));
+}
+
 function recordImport(book, targetPath, size, format, previous) {
   const stamp = now();
+  // One row per file: a new EPUB replaces the old EPUB but never the MOBI next to
+  // it, and every track of an audiobook is its own row.
   run(
     `INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)
-     ON CONFLICT(book_id) DO UPDATE SET path = excluded.path, size = excluded.size,
-       format = excluded.format, quality = excluded.quality, added_at = excluded.added_at`,
+     ON CONFLICT(book_id, path) DO UPDATE SET size = excluded.size, format = excluded.format,
+       quality = excluded.quality, added_at = excluded.added_at`,
     book.id, targetPath, size, format, 'default', stamp
   );
+  if (previous && path.resolve(previous.path) !== path.resolve(targetPath)) {
+    run('DELETE FROM book_files WHERE id = ?', previous.id);
+  }
   run("UPDATE books SET status = 'available' WHERE id = ?", book.id);
   logEvent('imported', book.title, `Imported ${path.basename(targetPath)} (${formatBytes(size)})`, book.id);
   return previous;
@@ -206,8 +224,13 @@ export async function importRelease(queueRow, sourcePath, formatHint) {
 
   const assignments = [];
   const used = new Set();
+  const takenFormats = new Set();
   for (const { file, score } of plan) {
-    if (score > 0 && !used.has(primary.id)) {
+    const format = (path.extname(file).slice(1) || formatHint || 'epub').toLowerCase();
+    // The primary book takes every matching format: an EPUB and a MOBI belong to
+    // this book, and every track of an audiobook shares the mp3 format.
+    if (score > 0 && (primary.media_type === 'audiobook' || !takenFormats.has(format))) {
+      takenFormats.add(format);
       used.add(primary.id);
       assignments.push({ file, book: primary });
       continue;
@@ -245,15 +268,21 @@ export async function importRelease(queueRow, sourcePath, formatHint) {
       }
       const author = get('SELECT * FROM authors WHERE id = ?', book.author_id);
       const format = (path.extname(file).slice(1) || formatHint || 'epub').toLowerCase();
-      const previous = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
-      const targetPath = availablePath(buildImportPath(book, author, { format }), previous?.path);
+      const multiFile = book.media_type === 'audiobook' && candidates.length > 1;
+      // A multi-track audiobook has no single previous file to replace.
+      const previous = multiFile ? null : get('SELECT * FROM book_files WHERE book_id = ? AND format = ?', book.id, format);
+      const targetPath = availablePath(
+        importTarget(book, author, { format, fileName: path.basename(file), multiFile }),
+        previous?.path
+      );
       await moveFile(file, targetPath);
       const size = (await fsp.stat(targetPath)).size;
 
       recordImport(book, targetPath, size, format, previous);
+      // Only the copy of this format is replaced; other formats stay on the shelf.
       if (previous && path.resolve(previous.path) !== path.resolve(targetPath)) {
         await fsp.rm(previous.path, { force: true }).catch(() => {});
-        await pruneEmptyDirs(path.dirname(previous.path), getSettings().rootFolder);
+        await pruneEmptyDirs(path.dirname(previous.path), libraryRoot(book, author));
       }
       // The file should describe itself the way the library does. A failure here
       // is reported but never undoes a good import.
@@ -389,7 +418,14 @@ export async function tickQueue() {
 
       if (result.complete) {
         try {
-          await importRelease(row, result.sourcePath || row.download_path, row.format);
+          const reported = result.sourcePath || row.download_path;
+          // A client in another container reports its own filesystem, so the
+          // path may have to be translated before anything can be moved.
+          const source = translatePath(row.client_id, reported);
+          if (source !== reported) {
+            logEvent('pathMapping', row.book_title, `Client path ${reported} → ${source}`, row.book_id);
+          }
+          await importRelease(row, source, row.format);
         } catch (err) {
           markFailed(row, `Import failed: ${err.message}`);
         }

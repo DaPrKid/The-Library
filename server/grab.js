@@ -14,8 +14,18 @@ const fail = (status, message, extra = {}) => Object.assign(new Error(message), 
  * return torrents while Newznab returns NZBs, and sending one to the other kind
  * of client fails only after the download has been queued.
  */
-export function pickClient(clientId, protocol) {
+export function pickClient(clientId, protocol, indexerId = null) {
   if (clientId) return get('SELECT * FROM clients WHERE id = ?', clientId);
+
+  // An indexer can name its own client: a private tracker behind a VPN should
+  // not have its torrents queued into a client that is not.
+  if (indexerId) {
+    const indexer = get('SELECT client_id FROM indexers WHERE id = ?', Number(indexerId));
+    if (indexer?.client_id) {
+      const pinned = get('SELECT * FROM clients WHERE id = ? AND enabled = 1', Number(indexer.client_id));
+      if (pinned) return pinned;
+    }
+  }
 
   const enabled = all('SELECT * FROM clients WHERE enabled = 1 ORDER BY id');
   const wanted = clientProtocols[String(protocol || '').toLowerCase()];
@@ -38,7 +48,7 @@ export async function grabRelease(bookId, release, clientId) {
   const book = get('SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id WHERE b.id = ?', bookId);
   if (!book) throw fail(404, 'Book not found');
 
-  const client = pickClient(clientId, release.protocol);
+  const client = pickClient(clientId, release.protocol, asInt(release.indexerId));
   if (!client) throw fail(400, 'No enabled download client configured');
   const impl = getClientImpl(client.type);
   if (!impl) throw fail(400, `Unsupported client type: ${client.type}`);

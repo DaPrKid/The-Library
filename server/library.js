@@ -10,8 +10,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { all, get, run, now, getSettings, logEvent } from './db.js';
 import {
-  BOOK_EXTENSIONS, buildImportPath, availablePath, hasBookExtension, isInside, pruneEmptyDirs, sanitize,
+  BOOK_EXTENSIONS, buildImportPath, availablePath, hasBookExtension, isInside, libraryRoot, pruneEmptyDirs, sanitize,
 } from './paths.js';
+import { listRootPaths } from './roots.js';
 import { normTitle } from './sources.js';
 import { embedBookMetadata } from './embed.js';
 
@@ -23,6 +24,12 @@ const MIME_BY_FORMAT = {
   mobi: 'application/x-mobipocket-ebook',
   azw3: 'application/vnd.amazon.ebook',
   cbz: 'application/vnd.comicbook+zip',
+  mp3: 'audio/mpeg',
+  m4b: 'audio/mp4',
+  m4a: 'audio/mp4',
+  flac: 'audio/flac',
+  ogg: 'audio/ogg',
+  opus: 'audio/opus',
 };
 
 // ---------- one library job at a time ----------
@@ -98,10 +105,14 @@ export async function scanLibrary({ createMissing = false } = {}) {
   const release = acquire('A library scan');
   try {
     const settings = getSettings();
-    const root = path.resolve(settings.rootFolder);
-    if (!fs.existsSync(root)) throw fail(400, `Library folder ${root} does not exist in this container`);
+    // Every root folder is scanned, so an audiobook shelf is adopted too.
+    const roots = listRootPaths().map((value) => path.resolve(value)).filter((value) => fs.existsSync(value));
+    if (!roots.length) {
+      throw fail(400, `Library folder ${path.resolve(settings.rootFolder)} does not exist in this container`);
+    }
 
-    const files = await walk(root);
+    const files = [];
+    for (const root of roots) files.push(...await walk(root));
     const known = new Set(all('SELECT path FROM book_files').map((r) => path.resolve(r.path)));
     const books = all(`SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id`);
     const byTitle = new Map();
@@ -117,6 +128,7 @@ export async function scanLibrary({ createMissing = false } = {}) {
       const resolved = path.resolve(filePath);
       if (known.has(resolved)) { result.skipped += 1; continue; }
 
+      const root = roots.find((candidate) => isInside(candidate, filePath)) || roots[0];
       const parsed = parseLibraryPath(root, filePath);
       const stat = await fsp.stat(filePath).catch(() => null);
       if (!stat) continue;
@@ -132,7 +144,8 @@ export async function scanLibrary({ createMissing = false } = {}) {
       }
 
       if (book) {
-        const existing = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
+        // A book may hold several formats; only the same format counts as a skip.
+        const existing = get('SELECT * FROM book_files WHERE book_id = ? AND format = ?', book.id, parsed.format);
         if (existing) {
           result.skipped += 1;
           continue;
@@ -201,42 +214,56 @@ export const mimeForFormat = (format) => MIME_BY_FORMAT[String(format || '').toL
 export async function organizeBook(bookId, { dryRun = false } = {}) {
   const settings = getSettings();
   const row = get(
-    `SELECT b.*, a.name AS author_name, f.id AS file_id, f.path AS file_path, f.format AS file_format
-     FROM books b JOIN authors a ON a.id = b.author_id
-     LEFT JOIN book_files f ON f.book_id = b.id WHERE b.id = ?`,
+    `SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id WHERE b.id = ?`,
     bookId
   );
   if (!row) throw fail(404, 'Book not found');
-  if (!row.file_path) throw fail(400, 'Book has no file to organise');
-  if (!fs.existsSync(row.file_path)) throw fail(400, 'The file is missing on disk');
+  const files = all('SELECT * FROM book_files WHERE book_id = ? ORDER BY id ASC', row.id);
+  if (!files.length) throw fail(400, 'Book has no file to organise');
 
-  const root = path.resolve(settings.rootFolder);
-  if (!isInside(root, row.file_path)) {
-    throw fail(400, `Refusing to move ${row.file_path}: it is outside the library folder`);
+  const author = { name: row.author_name };
+  const root = path.resolve(libraryRoot(row, author));
+  const moved = [];
+  for (const file of files) {
+    if (!fs.existsSync(file.path)) continue;
+    if (!isInside(root, file.path)) {
+      throw fail(400, `Refusing to move ${file.path}: it is outside the library folder`);
+    }
+
+    const format = (file.format || path.extname(file.path).slice(1) || 'epub').toLowerCase();
+    const desired = buildImportPath(row, author, { format });
+    if (!isInside(root, desired)) throw fail(400, 'The naming template points outside the library folder');
+    const target = availablePath(desired, file.path);
+    if (path.resolve(target) === path.resolve(file.path)) continue;
+    if (dryRun) {
+      moved.push({ from: file.path, to: target, dryRun: true });
+      continue;
+    }
+
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    try {
+      await fsp.rename(file.path, target);
+    } catch {
+      await fsp.copyFile(file.path, target);
+      await fsp.rm(file.path, { force: true });
+    }
+    const size = (await fsp.stat(target)).size;
+    run('UPDATE book_files SET path = ?, size = ?, format = ? WHERE id = ?', target, size, format, file.id);
+    await pruneEmptyDirs(path.dirname(file.path), root);
+    logEvent('organized', row.title, `Moved ${path.basename(file.path)} → ${path.relative(root, target)}`, row.id);
+    moved.push({ from: file.path, to: target });
   }
 
-  const format = (row.file_format || path.extname(row.file_path).slice(1) || 'epub').toLowerCase();
-  const desired = buildImportPath(row, { name: row.author_name }, { format });
-  if (!isInside(root, desired)) throw fail(400, 'The naming template points outside the library folder');
-  const target = availablePath(desired, row.file_path);
-
-  if (path.resolve(target) === path.resolve(row.file_path)) {
-    return { moved: false, from: row.file_path, to: row.file_path };
+  if (!moved.length) {
+    return { moved: false, from: files[0].path, to: files[0].path, files: files.length };
   }
-  if (dryRun) return { moved: false, dryRun: true, from: row.file_path, to: target };
-
-  await fsp.mkdir(path.dirname(target), { recursive: true });
-  try {
-    await fsp.rename(row.file_path, target);
-  } catch {
-    await fsp.copyFile(row.file_path, target);
-    await fsp.rm(row.file_path, { force: true });
-  }
-  const size = (await fsp.stat(target)).size;
-  run('UPDATE book_files SET path = ?, size = ?, format = ? WHERE id = ?', target, size, format, row.file_id);
-  await pruneEmptyDirs(path.dirname(row.file_path), root);
-  logEvent('organized', row.title, `Moved ${path.basename(row.file_path)} → ${path.relative(root, target)}`, row.id);
-  return { moved: true, from: row.file_path, to: target };
+  return {
+    moved: !dryRun,
+    dryRun: dryRun || undefined,
+    from: moved[0].from,
+    to: moved[moved.length - 1].to,
+    files: moved.length,
+  };
 }
 
 /** Applies the template to every book that has a file. */
@@ -276,7 +303,7 @@ function backfillQuery() {
   return all(
     `SELECT b.*, a.name AS author_name, a.sort_name AS author_sort, f.path AS file_path
      FROM books b JOIN authors a ON a.id = b.author_id JOIN book_files f ON f.book_id = b.id
-     WHERE lower(f.path) LIKE '%.epub'
+     WHERE lower(f.path) LIKE '%.epub' AND f.format = 'epub'
      ORDER BY f.book_id ASC`
   );
 }
@@ -418,7 +445,7 @@ export function findDuplicates() {
     `SELECT b.id, b.title, b.foreign_id, b.status, a.id AS author_id, a.name AS author_name,
             f.path AS file_path, f.format AS file_format
      FROM books b JOIN authors a ON a.id = b.author_id
-     LEFT JOIN book_files f ON f.book_id = b.id`
+     LEFT JOIN book_files f ON f.id = (SELECT id FROM book_files WHERE book_id = b.id ORDER BY id LIMIT 1)`
   );
 
   const groups = new Map();
@@ -478,7 +505,7 @@ export function seriesOverview() {
     `SELECT b.id, b.title, b.series, b.series_index, b.monitored, b.status,
             a.name AS author_name, f.id AS file_id
      FROM books b JOIN authors a ON a.id = b.author_id
-     LEFT JOIN book_files f ON f.book_id = b.id
+     LEFT JOIN book_files f ON f.id = (SELECT id FROM book_files WHERE book_id = b.id ORDER BY id LIMIT 1)
      WHERE b.series IS NOT NULL AND TRIM(b.series) <> ''`
   );
 

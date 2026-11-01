@@ -1,8 +1,8 @@
 // Automatic search: look for missing monitored books and grab the best release.
 import { all, run, now, getSettings, logEvent } from './db.js';
-import { cleanQuery, isFormatAllowed, searchAll } from './indexers.js';
+import { cleanQuery, searchAll } from './indexers.js';
 import { grabRelease } from './grab.js';
-import { cutoffRank, formatRank } from './paths.js';
+import { profileAllows, profileFor, profileRank, wantsUpgrade } from './quality.js';
 
 const DEFAULT_INTERVAL_MIN = 60;
 const DEFAULT_RETRY_HOURS = 24;
@@ -49,18 +49,19 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
   const startedAt = now();
   const retryHours = Math.max(1, Number(settings.autoSearchRetryHours) || DEFAULT_RETRY_HOURS);
   const since = new Date(Date.now() - retryHours * 3600_000).toISOString();
-  const cutoff = cutoffRank(settings);
   const summary = emptyResult();
 
   try {
     const candidates = all(
-      `SELECT b.*, a.name AS author_name, f.format AS file_format
+      `SELECT b.*, a.name AS author_name, a.quality_profile_id AS author_profile_id,
+              a.monitor_policy AS monitor_policy,
+              (SELECT format FROM book_files f WHERE f.book_id = b.id ORDER BY id LIMIT 1) AS file_format
        FROM books b
        JOIN authors a ON a.id = b.author_id
-       LEFT JOIN book_files f ON f.book_id = b.id
        WHERE b.monitored = 1
          AND a.monitored = 1
-         AND (f.id IS NULL OR b.status = 'available')
+         AND COALESCE(a.monitor_policy, 'all') <> 'none'
+         AND (NOT EXISTS (SELECT 1 FROM book_files f2 WHERE f2.book_id = b.id) OR b.status = 'available')
          AND b.status IN ('wanted', 'missing', 'available')
          AND NOT EXISTS (SELECT 1 FROM queue q WHERE q.book_id = b.id AND q.status IN ('queued', 'downloading'))
          AND (b.last_search_at IS NULL OR b.last_search_at < ?)
@@ -68,10 +69,11 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
       since
     );
 
-    // A book that already has a file is only worth searching again when that
-    // file is worse than the format cutoff — that is what makes upgrades happen.
+    // A book that already has a file is only worth searching again when its own
+    // quality profile still allows an upgrade — that is what makes upgrades happen.
     const books = candidates
-      .filter((book) => !book.file_format || formatRank(book.file_format, settings.preferredFormat) > cutoff)
+      .filter((book) => !book.file_format
+        || wantsUpgrade(book.file_format, profileFor({ book, author: { quality_profile_id: book.author_profile_id } }), settings))
       .slice(0, Math.min(Math.max(Number(limit) || BATCH, 1), 50));
 
     summary.checked = books.length;
@@ -81,13 +83,19 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
       run('UPDATE books SET last_search_at = ? WHERE id = ?', now(), book.id);
       summary.searched += 1;
       try {
-        const { releases, errors } = await searchAll(indexerRows(), cleanQuery(book.title));
+        const profile = profileFor({ book, author: { quality_profile_id: book.author_profile_id } });
+        const { releases, errors } = await searchAll(indexerRows(), cleanQuery(book.title), {
+          profile,
+          settings,
+          mediaType: book.media_type || 'ebook',
+          language: book.language || '',
+        });
         for (const err of errors) summary.errors.push(`${err.indexer}: ${err.error}`);
 
-        const currentRank = book.file_format ? formatRank(book.file_format, settings.preferredFormat) : null;
+        const currentRank = book.file_format ? profileRank(book.file_format, profile, settings) : null;
         const allowed = releases
-          .filter((r) => isFormatAllowed(r, settings.preferredFormat))
-          .filter((r) => currentRank === null || formatRank(r.format, settings.preferredFormat) < currentRank);
+          .filter((r) => profileAllows(r.format, profile, settings))
+          .filter((r) => currentRank === null || profileRank(r.format, profile, settings) < currentRank);
         if (!allowed.length) {
           // Indexer errors mean "unknown", not "no release" — retry on the next run.
           if (errors.length && releases.length === 0) {

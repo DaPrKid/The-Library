@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, relativeTime } from '../lib/api';
-import type { DownloadClient, Indexer, Settings } from '../lib/api';
+import type {
+  DownloadClient, Indexer, NotificationTarget, NotificationType, PathMapping, QualityProfile, RootFolder, Settings,
+} from '../lib/api';
 import { Loading, Modal, toast, useApi } from '../components/ui';
 import { MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
 
@@ -24,9 +26,20 @@ export default function SettingsPage() {
         <button className={tab === 'users' ? 'tab active' : 'tab'} onClick={() => setTab('users')}>Accounts</button>
       </div>
 
-      {tab === 'general' && <GeneralSettings />}
+      {tab === 'general' && (
+        <>
+          <GeneralSettings />
+          <QualityProfiles />
+          <RootFolders />
+        </>
+      )}
       {tab === 'maintenance' && <MaintenanceSettings />}
-      {tab === 'notifications' && <NotificationSettings />}
+      {tab === 'notifications' && (
+        <>
+          <NotificationSettings />
+          <NotificationTargets />
+        </>
+      )}
       {tab === 'indexers' && <IndexerSettings />}
       {tab === 'clients' && <ClientSettings />}
       {tab === 'users' && <UserSettings />}
@@ -273,6 +286,7 @@ function ProwlarrCard({ onSynced }: { onSynced: () => void }) {
 function IndexerModal({ indexer, onClose, onSaved }: { indexer: Indexer; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState<Indexer>(indexer);
   const [saving, setSaving] = useState(false);
+  const clients = useApi(() => api.clients(), []);
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -323,6 +337,26 @@ function IndexerModal({ indexer, onClose, onSaved }: { indexer: Indexer; onClose
             </label>
           </>
         )}
+        <label className="field"><span>Audiobook categories</span>
+          <input className="input" value={form.categories_audiobook || ''} onChange={(e) => setForm({ ...form, categories_audiobook: e.target.value })} placeholder="3030,3000" />
+        </label>
+        <label className="field"><span>Minimum seeders</span>
+          <input className="input" type="number" min={0} value={form.min_seeders ?? 0} onChange={(e) => setForm({ ...form, min_seeders: Number(e.target.value) })} />
+        </label>
+        <label className="field"><span>Maximum age (days)</span>
+          <input className="input" type="number" min={0} value={form.max_age_days ?? 0} onChange={(e) => setForm({ ...form, max_age_days: Number(e.target.value) })} />
+        </label>
+        <label className="field"><span>Maximum size (MB)</span>
+          <input className="input" type="number" min={0} value={form.max_size_mb ?? 0} onChange={(e) => setForm({ ...form, max_size_mb: Number(e.target.value) })} />
+        </label>
+        <label className="field"><span>Download client</span>
+          <select className="input" value={form.client_id ?? ''}
+            onChange={(e) => setForm({ ...form, client_id: e.target.value ? Number(e.target.value) : null })}>
+            <option value="">Protocol default</option>
+            {(clients.data || []).map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+          </select>
+          <small className="muted">Optional: send this indexer's releases to one client.</small>
+        </label>
         <label className="field"><span>Priority</span>
           <input className="input" type="number" value={form.priority ?? 25} onChange={(e) => setForm({ ...form, priority: Number(e.target.value) })} />
         </label>
@@ -388,6 +422,8 @@ function ClientSettings() {
         </table>
       </div>
 
+      <PathMappings />
+
       {editing && <ClientModal client={editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </>
   );
@@ -398,8 +434,11 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
   const [saving, setSaving] = useState(false);
   const isRemote = form.type !== 'builtin';
   // Picking a type fills in its usual port instead of leaving the previous one.
-  const defaultPorts: Record<string, number> = { builtin: 0, qbittorrent: 8080, transmission: 9091, deluge: 8112, sabnzbd: 8080, nzbget: 6789 };
-  const showsUsername = form.type === 'qbittorrent' || form.type === 'nzbget' || form.type === 'transmission';
+  const defaultPorts: Record<string, number> = {
+    builtin: 0, qbittorrent: 8080, transmission: 9091, deluge: 8112, rtorrent: 8080,
+    utorrent: 8080, downloadstation: 5000, hadouken: 7070, sabnzbd: 8080, nzbget: 6789,
+  };
+  const showsUsername = ['qbittorrent', 'nzbget', 'transmission', 'utorrent', 'downloadstation'].includes(form.type);
   const passwordLabel = form.type === 'sabnzbd' ? 'API key' : 'Password';
 
   const save = async (event: React.FormEvent) => {
@@ -431,6 +470,10 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
             <option value="qbittorrent">qBittorrent</option>
             <option value="transmission">Transmission</option>
             <option value="deluge">Deluge</option>
+            <option value="rtorrent">rTorrent</option>
+            <option value="utorrent">uTorrent</option>
+            <option value="downloadstation">Synology Download Station</option>
+            <option value="hadouken">Hadouken</option>
             <option value="sabnzbd">SABnzbd</option>
             <option value="nzbget">NZBGet</option>
           </select>
@@ -463,6 +506,335 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
           <span>Enabled</span></label>
       </form>
     </Modal>
+  );
+}
+
+/** Formats a profile allows, best first, and the point where upgrades stop. */
+function QualityProfiles() {
+  const { data, error, loading, reload } = useApi(() => api.qualityProfiles(), []);
+  const [form, setForm] = useState({ name: '', formats: 'epub,mobi,azw3,pdf', cutoff: 'epub', upgradeAllowed: true });
+  const [saving, setSaving] = useState(false);
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await api.createProfile({
+        name: form.name,
+        formats: form.formats.split(',').map((value) => value.trim().toLowerCase()).filter(Boolean),
+        cutoff: form.cutoff.trim().toLowerCase(),
+        upgradeAllowed: form.upgradeAllowed,
+      });
+      setForm({ name: '', formats: 'epub,mobi,azw3,pdf', cutoff: 'epub', upgradeAllowed: true });
+      toast('Quality profile added', 'success');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSaving(false); }
+  };
+
+  const makeDefault = async (profile: QualityProfile) => {
+    try { await api.updateProfile(profile.id, { isDefault: true }); reload(); }
+    catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const remove = async (profile: QualityProfile) => {
+    if (!confirm(`Delete the profile "${profile.name}"? Books using it fall back to the default.`)) return;
+    try { await api.deleteProfile(profile.id); toast('Profile deleted', 'success'); reload(); }
+    catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  return (
+    <section className="panel panel-flush">
+      <div className="panel-head">
+        <div>
+          <h2>Quality profiles</h2>
+          <p className="muted small">
+            Which formats are acceptable and when a book stops being upgraded. Assign one to an author
+            or to a single book; anything without one follows the formats above.
+          </p>
+        </div>
+      </div>
+      {loading && <Loading />}
+      {error && <div className="alert alert-error">{error}</div>}
+      <table className="table">
+        <thead><tr><th>Name</th><th>Formats</th><th>Upgrade until</th><th>Upgrades</th><th /></tr></thead>
+        <tbody>
+          {(data || []).map((profile) => (
+            <tr key={profile.id}>
+              <td className="cell-strong">
+                {profile.name}{profile.is_default && <span className="chip" style={{ marginLeft: 6 }}>default</span>}
+              </td>
+              <td className="muted">{profile.formats.join(' → ')}</td>
+              <td className="muted">{profile.cutoff.toUpperCase()}</td>
+              <td className="muted">{profile.upgrade_allowed ? 'allowed' : 'never'}</td>
+              <td className="cell-actions">
+                {!profile.is_default && <button className="btn btn-sm btn-ghost" onClick={() => makeDefault(profile)}>Make default</button>}
+                <button className="btn btn-sm btn-danger-ghost" onClick={() => remove(profile)}>Delete</button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <form className="form-grid" onSubmit={create}>
+        <label className="field"><span>Name</span>
+          <input className="input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="EPUB or better" />
+        </label>
+        <label className="field"><span>Formats (best first)</span>
+          <input className="input" value={form.formats} onChange={(e) => setForm({ ...form, formats: e.target.value })} />
+        </label>
+        <label className="field"><span>Upgrade until</span>
+          <input className="input" value={form.cutoff} onChange={(e) => setForm({ ...form, cutoff: e.target.value })} />
+        </label>
+        <label className="field checkline">
+          <input type="checkbox" checked={form.upgradeAllowed} onChange={(e) => setForm({ ...form, upgradeAllowed: e.target.checked })} />
+          <span>Allow upgrades</span>
+        </label>
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : '+ Add profile'}</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+/** One shelf per media type: an audiobook library usually lives elsewhere. */
+function RootFolders() {
+  const { data, error, loading, reload } = useApi(() => api.rootFolders(), []);
+  const [form, setForm] = useState({ path: '', mediaType: 'ebook', isDefault: true });
+  const [saving, setSaving] = useState(false);
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await api.createRootFolder({ path: form.path, mediaType: form.mediaType as 'ebook' | 'audiobook', isDefault: form.isDefault });
+      setForm({ path: '', mediaType: 'ebook', isDefault: true });
+      toast('Root folder added', 'success');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSaving(false); }
+  };
+
+  const remove = async (root: RootFolder) => {
+    if (!confirm(`Remove the root folder ${root.path}? Nothing on disk is deleted.`)) return;
+    try { await api.deleteRootFolder(root.id); toast('Root folder removed', 'success'); reload(); }
+    catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  return (
+    <section className="panel panel-flush">
+      <div className="panel-head">
+        <div>
+          <h2>Root folders</h2>
+          <p className="muted small">Where books are imported. Audiobooks usually live on their own share.</p>
+        </div>
+      </div>
+      {loading && <Loading />}
+      {error && <div className="alert alert-error">{error}</div>}
+      <table className="table">
+        <thead><tr><th>Path</th><th>Media type</th><th /></tr></thead>
+        <tbody>
+          {(data || []).map((root) => (
+            <tr key={root.id}>
+              <td className="cell-strong">{root.path}{root.is_default && <span className="chip" style={{ marginLeft: 6 }}>default</span>}</td>
+              <td className="muted">{root.media_type}</td>
+              <td className="cell-actions">
+                <button className="btn btn-sm btn-danger-ghost" onClick={() => remove(root)}>Remove</button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <form className="form-grid" onSubmit={create}>
+        <label className="field"><span>Path in this container</span>
+          <input className="input" required value={form.path} onChange={(e) => setForm({ ...form, path: e.target.value })} placeholder="/audiobooks" />
+        </label>
+        <label className="field"><span>Media type</span>
+          <select className="input" value={form.mediaType} onChange={(e) => setForm({ ...form, mediaType: e.target.value })}>
+            <option value="ebook">Ebooks</option>
+            <option value="audiobook">Audiobooks</option>
+          </select>
+        </label>
+        <label className="field checkline">
+          <input type="checkbox" checked={form.isDefault} onChange={(e) => setForm({ ...form, isDefault: e.target.checked })} />
+          <span>Default for this media type</span>
+        </label>
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : '+ Add root folder'}</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+/** Gotify, ntfy, Discord, Telegram, Slack, Pushover and plain webhooks. */
+function NotificationTargets() {
+  const targets = useApi(() => api.notificationTargets(), []);
+  const types = useApi(() => api.notificationTypes(), []);
+  const [form, setForm] = useState({ name: '', type: 'gotify', url: '', token: '', events: '*', enabled: true });
+  const [saving, setSaving] = useState(false);
+
+  const chosen = (types.data || []).find((entry: NotificationType) => entry.type === form.type);
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await api.createNotificationTarget(form);
+      setForm({ name: '', type: 'gotify', url: '', token: '', events: '*', enabled: true });
+      toast('Notification added', 'success');
+      targets.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSaving(false); }
+  };
+
+  const test = async (target: NotificationTarget) => {
+    try {
+      const res = await api.testNotificationTarget(target.id);
+      const row = res.results[0];
+      toast(row?.ok ? `Sent to ${target.name}` : `${target.name}: ${row?.error || 'failed'}`, row?.ok ? 'success' : 'error');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const remove = async (target: NotificationTarget) => {
+    if (!confirm(`Delete the notification "${target.name}"?`)) return;
+    try { await api.deleteNotificationTarget(target.id); toast('Notification deleted', 'success'); targets.reload(); }
+    catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  return (
+    <section className="panel panel-flush">
+      <div className="panel-head">
+        <div>
+          <h2>Chat notifications</h2>
+          <p className="muted small">Send events to a chat service as well as the webhook and email above.</p>
+        </div>
+      </div>
+      {targets.loading && <Loading />}
+      {targets.error && <div className="alert alert-error">{targets.error}</div>}
+      <table className="table">
+        <thead><tr><th>Name</th><th>Type</th><th>Events</th><th>Enabled</th><th /></tr></thead>
+        <tbody>
+          {(targets.data || []).map((target) => (
+            <tr key={target.id}>
+              <td className="cell-strong">{target.name}</td>
+              <td><span className="chip">{target.type}</span></td>
+              <td className="muted">{target.events === '*' ? 'all events' : target.events}</td>
+              <td><span className={target.enabled ? 'dot dot-on' : 'dot'} /></td>
+              <td className="cell-actions">
+                <button className="btn btn-sm btn-ghost" onClick={() => test(target)}>Test</button>
+                <button className="btn btn-sm btn-danger-ghost" onClick={() => remove(target)}>Delete</button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <form className="form-grid" onSubmit={create}>
+        <label className="field"><span>Name</span>
+          <input className="input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Phone" />
+        </label>
+        <label className="field"><span>Type</span>
+          <select className="input" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
+            {(types.data || []).map((entry: NotificationType) => (
+              <option key={entry.type} value={entry.type}>{entry.label}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field"><span>{chosen?.fields.includes('url') ? 'URL / chat id' : 'URL'}</span>
+          <input className="input" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} />
+        </label>
+        <label className="field"><span>{chosen?.fields.includes('token') ? 'Token / topic' : 'Token'}</span>
+          <input className="input" type="password" value={form.token} onChange={(e) => setForm({ ...form, token: e.target.value })} />
+        </label>
+        <label className="field"><span>Events</span>
+          <input className="input" value={form.events} onChange={(e) => setForm({ ...form, events: e.target.value })} placeholder="* or imported,downloadFailed" />
+        </label>
+        <p className="muted small field-full">{chosen?.hint}</p>
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : '+ Add notification'}</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+/** Translates the paths a client reports into the paths this container sees. */
+function PathMappings() {
+  const mappings = useApi(() => api.pathMappings(), []);
+  const clients = useApi(() => api.clients(), []);
+  const [form, setForm] = useState({ clientId: '', remotePath: '', localPath: '' });
+  const [saving, setSaving] = useState(false);
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await api.createPathMapping({
+        clientId: form.clientId ? Number(form.clientId) : null,
+        remotePath: form.remotePath,
+        localPath: form.localPath,
+      });
+      setForm({ clientId: '', remotePath: '', localPath: '' });
+      toast('Path mapping added', 'success');
+      mappings.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSaving(false); }
+  };
+
+  const remove = async (mapping: PathMapping) => {
+    try { await api.deletePathMapping(mapping.id); mappings.reload(); }
+    catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  return (
+    <section className="panel panel-flush">
+      <div className="panel-head">
+        <div>
+          <h2>Remote path mapping</h2>
+          <p className="muted small">
+            A client in another container reports its own paths. Map them to the folders this container sees,
+            or imports fail even though the file is there.
+          </p>
+        </div>
+      </div>
+      {mappings.loading && <Loading />}
+      {mappings.error && <div className="alert alert-error">{mappings.error}</div>}
+      <table className="table">
+        <thead><tr><th>Client</th><th>Client path</th><th>This container</th><th /></tr></thead>
+        <tbody>
+          {(mappings.data || []).map((mapping) => {
+            const owner = (clients.data || []).find((client) => client.id === mapping.client_id);
+            return (
+              <tr key={mapping.id}>
+                <td className="cell-strong">{owner?.name || 'Every client'}</td>
+                <td className="muted"><code>{mapping.remote_path}</code></td>
+                <td className="muted"><code>{mapping.local_path}</code></td>
+                <td className="cell-actions">
+                  <button className="btn btn-sm btn-danger-ghost" onClick={() => remove(mapping)}>Remove</button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <form className="form-grid" onSubmit={create}>
+        <label className="field"><span>Client</span>
+          <select className="input" value={form.clientId} onChange={(e) => setForm({ ...form, clientId: e.target.value })}>
+            <option value="">Every client</option>
+            {(clients.data || []).map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+          </select>
+        </label>
+        <label className="field"><span>Path the client reports</span>
+          <input className="input" value={form.remotePath} onChange={(e) => setForm({ ...form, remotePath: e.target.value })} placeholder="/downloads" />
+        </label>
+        <label className="field"><span>Path in this container</span>
+          <input className="input" value={form.localPath} onChange={(e) => setForm({ ...form, localPath: e.target.value })} placeholder="/mnt/user/downloads" />
+        </label>
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : '+ Add mapping'}</button>
+        </div>
+      </form>
+    </section>
   );
 }
 

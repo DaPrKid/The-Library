@@ -217,6 +217,84 @@ ensureColumn('indexers', 'quarantine_reason', 'quarantine_reason TEXT');
 // updates rows instead of duplicating them.
 ensureColumn('indexers', 'prowlarr_id', 'prowlarr_id INTEGER');
 
+// Per-author behaviour: the profile to reach for, where their books live, and how
+// much of the bibliography is wanted. `all` keeps the old "monitor everything".
+ensureColumn('authors', 'quality_profile_id', 'quality_profile_id INTEGER');
+ensureColumn('authors', 'root_folder_id', 'root_folder_id INTEGER');
+ensureColumn('authors', 'monitor_policy', "monitor_policy TEXT NOT NULL DEFAULT 'all'");
+
+// Per-book overrides of the same choices, plus the media type: audiobooks are a
+// separate shelf with their own folder and formats, and one edition may be
+// pinned so refreshes stop moving the book between printings.
+ensureColumn('books', 'quality_profile_id', 'quality_profile_id INTEGER');
+ensureColumn('books', 'root_folder_id', 'root_folder_id INTEGER');
+ensureColumn('books', 'media_type', "media_type TEXT NOT NULL DEFAULT 'ebook'");
+ensureColumn('books', 'edition_key', 'edition_key TEXT');
+
+// What a release has to clear before it is worth grabbing. Zero means no limit.
+ensureColumn('indexers', 'min_seeders', 'min_seeders INTEGER NOT NULL DEFAULT 0');
+ensureColumn('indexers', 'max_age_days', 'max_age_days INTEGER NOT NULL DEFAULT 0');
+ensureColumn('indexers', 'max_size_mb', 'max_size_mb INTEGER NOT NULL DEFAULT 0');
+ensureColumn('indexers', 'categories_audiobook', "categories_audiobook TEXT NOT NULL DEFAULT ''");
+// Indexers can send their releases to a specific client; useful when one client
+// is behind a VPN and another is not.
+ensureColumn('indexers', 'client_id', 'client_id INTEGER');
+
+// ---------- profiles, roots, mappings, editions, notifications ----------
+db.exec(`
+CREATE TABLE IF NOT EXISTS quality_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  formats TEXT NOT NULL DEFAULT 'epub,mobi,azw3,pdf',
+  cutoff TEXT NOT NULL DEFAULT 'epub',
+  upgrade_allowed INTEGER NOT NULL DEFAULT 1,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS root_folders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL UNIQUE,
+  media_type TEXT NOT NULL DEFAULT 'ebook',
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS path_mappings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  remote_path TEXT NOT NULL,
+  local_path TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notification_targets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  url TEXT,
+  token TEXT,
+  events TEXT NOT NULL DEFAULT '*',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS book_editions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  source_key TEXT NOT NULL,
+  title TEXT,
+  publisher TEXT,
+  publish_date TEXT,
+  page_count INTEGER,
+  isbn TEXT,
+  language TEXT,
+  cover_url TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(book_id, source_key)
+);
+`);
+
 // Long jobs (the metadata backfill) live in the database so a restart during a
 // four-hour run resumes instead of forgetting it.
 db.exec(`
@@ -238,6 +316,52 @@ CREATE TABLE IF NOT EXISTS jobs (
 db.exec("DELETE FROM settings WHERE key = 'grabDelay'");
 }
 migrate();
+
+/**
+ * A book used to hold exactly one file, enforced by UNIQUE on book_id. Keeping an
+ * EPUB next to a MOBI — and every track of an audiobook — needs one row per file,
+ * so the table is rebuilt once around the path.
+ */
+function allowMultipleFiles() {
+  const row = get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'book_files'");
+  if (!row) return;
+  const single = /book_id INTEGER NOT NULL UNIQUE/i.test(row.sql);
+  const byFormat = /UNIQUE\s*\(\s*book_id\s*,\s*format\s*\)/i.test(row.sql);
+  if (!single && !byFormat) return;
+  db.exec(`
+    CREATE TABLE book_files_multi (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      path TEXT NOT NULL,
+      size INTEGER NOT NULL DEFAULT 0,
+      format TEXT,
+      quality TEXT,
+      added_at TEXT NOT NULL,
+      UNIQUE(book_id, path)
+    );
+    INSERT OR IGNORE INTO book_files_multi(id, book_id, path, size, format, quality, added_at)
+      SELECT id, book_id, path, size, format, quality, added_at FROM book_files;
+    DROP TABLE book_files;
+    ALTER TABLE book_files_multi RENAME TO book_files;
+  `);
+}
+
+/** Closest thing to a migration for the new tables: one usable default each. */
+function seedLibraryDefaults() {
+  if (!get('SELECT id FROM quality_profiles LIMIT 1')) {
+    const settings = getSettings();
+    run(
+      'INSERT INTO quality_profiles(name, formats, cutoff, upgrade_allowed, is_default, created_at) VALUES(?,?,?,?,?,?)',
+      'Default', settings.preferredFormat || 'epub,mobi,azw3,pdf', settings.cutoffFormat || 'epub', 1, 1, now()
+    );
+  }
+  if (!get('SELECT id FROM root_folders LIMIT 1')) {
+    run('INSERT INTO root_folders(path, media_type, is_default, created_at) VALUES(?,?,?,?)',
+      getSettings().rootFolder || paths.library, 'ebook', 1, now());
+  }
+}
+
+allowMultipleFiles();
 
 // ---------- settings ----------
 const DEFAULTS = {
@@ -420,6 +544,9 @@ export function deleteExpiredSessions() {
 function seed() {
   const count = get('SELECT COUNT(*) AS n FROM settings').n;
   if (count === 0) setSettings(DEFAULTS);
+  // Profiles and roots are defaults built from settings, so they can only be
+  // created once DEFAULTS is initialised — not during migrate().
+  seedLibraryDefaults();
 
   // Optional hands-off bootstrap. Without ADMIN_PASSWORD the database stays
   // empty and /setup creates the first administrator in the browser.

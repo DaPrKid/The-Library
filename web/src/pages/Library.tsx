@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, yearOf } from '../lib/api';
-import type { Author, Book } from '../lib/api';
+import { api, formatBytes, yearOf } from '../lib/api';
+import type { Author, Book, ManualCandidate } from '../lib/api';
 import { AddAuthor } from '../components/AddAuthor';
 import { AddBook } from '../components/AddBook';
 import { ReleaseSearch } from '../components/AddAuthor';
-import { Cover, Empty, Loading, StatusBadge } from '../components/ui';
+import { Cover, Empty, Loading, Modal, StatusBadge, toast } from '../components/ui';
 import { useApi } from '../components/ui';
 
 export default function Library() {
@@ -16,6 +16,7 @@ export default function Library() {
   const [adding, setAdding] = useState(false);
   const [addingBook, setAddingBook] = useState(false);
   const [searching, setSearching] = useState<Book | null>(null);
+  const [importing, setImporting] = useState(false);
 
   const filteredAuthors = useMemo(() => {
     const list = authors.data || [];
@@ -54,6 +55,7 @@ export default function Library() {
         </div>
         <div className="page-actions">
           <input className="input input-search" placeholder="Filter library" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <button className="btn" onClick={() => setImporting(true)}>Manual import</button>
           <button className="btn" onClick={() => setAddingBook(true)}>+ Add book</button>
           <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add author</button>
         </div>
@@ -111,7 +113,68 @@ export default function Library() {
       {adding && <AddAuthor onClose={() => setAdding(false)} onAdded={refresh} />}
       {addingBook && <AddBook onClose={() => setAddingBook(false)} onAdded={refresh} />}
       {searching && <ReleaseSearch bookId={searching.id} bookTitle={searching.title} onClose={() => { setSearching(null); refresh(); }} />}
+      {importing && <ManualImport onClose={() => setImporting(false)} onDone={refresh} />}
     </div>
+  );
+}
+
+/** Files in downloads that no book owns, each waiting to be pointed at one. */
+function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const { data, error, loading, reload } = useApi(() => api.manualImport(), []);
+  const [choice, setChoice] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState('');
+
+  const apply = async (file: ManualCandidate) => {
+    const bookId = Number(choice[file.path] || file.suggestions[0]?.id || 0);
+    if (!bookId) { toast('Pick the book this file belongs to', 'error'); return; }
+    setBusy(file.path);
+    try {
+      await api.applyManualImport(file.path, bookId);
+      toast('Imported into the library', 'success');
+      reload();
+      onDone();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  return (
+    <Modal title="Manual import" onClose={onClose} wide
+      footer={<button className="btn" type="button" onClick={onClose}>Close</button>}>
+      <p className="muted small">
+        Files in the downloads folder that no book owns. Matching guesses are shown where they exist —
+        pick the book and the file is moved into the library like a finished download.
+      </p>
+      {loading && <Loading />}
+      {error && <div className="alert alert-error">{error}</div>}
+      {!loading && (data?.files.length || 0) === 0 && (
+        <p className="muted small">Nothing to import — every file in downloads is already in the library.</p>
+      )}
+      {(data?.files || []).map((file) => {
+        const options = file.suggestions.length
+          ? file.suggestions.map((entry) => ({ id: entry.id, label: `${entry.title} — ${entry.author}` }))
+          : (data?.books || []).map((book) => ({ id: book.id, label: `${book.title} — ${book.author_name}` }));
+        return (
+          <div key={file.path} className="match-row">
+            <div className="match-info">
+              <div className="link-strong">{file.relative}</div>
+              <div className="muted small">
+                {file.format.toUpperCase()} · {formatBytes(file.size)}
+                {file.guess.title ? ` · guessed “${file.guess.title}”` : ''}
+                {file.guess.author ? ` by ${file.guess.author}` : ''}
+              </div>
+            </div>
+            <select className="input" value={choice[file.path] ?? String(file.suggestions[0]?.id ?? '')}
+              onChange={(e) => setChoice({ ...choice, [file.path]: e.target.value })}>
+              <option value="">Choose a book…</option>
+              {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select>
+            <button className="btn btn-sm btn-primary" disabled={busy === file.path} onClick={() => apply(file)}>
+              {busy === file.path ? 'Importing…' : 'Import'}
+            </button>
+          </div>
+        );
+      })}
+    </Modal>
   );
 }
 

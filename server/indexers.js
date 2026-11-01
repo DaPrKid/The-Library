@@ -1,5 +1,6 @@
 // Indexers: Project Gutenberg (built-in, keyless), Newznab and Torznab.
 import { get, getSettings, run, now } from './db.js';
+import { profileFormats } from './quality.js';
 import { blockedGuids } from './blocklist.js';
 import { notify } from './notify.js';
 import { searchProwlarr } from './prowlarr.js';
@@ -25,7 +26,15 @@ const FORMAT_HINTS = [
   ['azw3', /\.azw3\b|azw3/i],
   ['pdf', /\.pdf\b|pdf/i],
   ['cbz', /\.cbz\b|comic/i],
+  // Audio last: "MP3 audiobook (EPUB also included)" should stay an EPUB.
+  ['m4b', /\.m4b\b|\bm4b\b/i],
+  ['mp3', /\.mp3\b/i],
+  ['m4a', /\.m4a\b/i],
+  ['flac', /\.flac\b/i],
+  ['opus', /\.opus\b/i],
 ];
+
+export const AUDIO_FORMATS = new Set(['mp3', 'm4b', 'm4a', 'flac', 'ogg', 'opus']);
 
 export function detectFormat(text = '') {
   for (const [format, re] of FORMAT_HINTS) if (re.test(text)) return format;
@@ -56,7 +65,7 @@ export function releaseQuality(release = {}) {
   return score;
 }
 
-export function rankReleases(releases, preferredFormat, priorities = new Map()) {
+export function rankReleases(releases, preferredFormat, priorities = new Map(), { language = '' } = {}) {
   const order = String(preferredFormat || '')
     .split(',').map((f) => f.trim().toLowerCase()).filter(Boolean);
   const rank = (format) => {
@@ -68,10 +77,22 @@ export function rankReleases(releases, preferredFormat, priorities = new Map()) 
     const n = Number(raw);
     return Number.isFinite(n) ? n : 25;
   };
+  // A book pinned to a language prefers releases in it; unknown language sits
+  // between a match and a mismatch rather than being punished as one.
+  const wantedLanguage = String(language || '').slice(0, 2).toLowerCase();
+  const langRank = (release) => {
+    if (!wantedLanguage) return 0;
+    const got = String(release.language || '').slice(0, 2).toLowerCase();
+    if (!got) return 1;
+    return got === wantedLanguage ? 0 : 2;
+  };
   return releases.sort((a, b) => {
     const ar = rank(a.format);
     const br = rank(b.format);
     if (ar !== br) return ar - br;
+    const al = langRank(a);
+    const bl = langRank(b);
+    if (al !== bl) return al - bl;
     const aq = releaseQuality(a);
     const bq = releaseQuality(b);
     if (aq !== bq) return aq - bq;
@@ -148,6 +169,7 @@ export function parseNewznab(xml) {
     const link = attr(block, 'enclosure', 'url') || tag(block, 'link');
     const size = Number(attr(block, 'size') || tag(block, 'size') || 0);
     const guid = tag(block, 'guid') || link;
+    const seeders = Number(attr(block, 'seeders') || attr(block, 'seed') || tag(block, 'seeders') || 0);
     return {
       title,
       size,
@@ -156,6 +178,9 @@ export function parseNewznab(xml) {
       pubDate: tag(block, 'pubDate') || null,
       format: detectFormat(`${title} ${tag(block, 'category')}`),
       category: tag(block, 'category'),
+      // Extended Newznab/Torznab attributes; absent on plain RSS.
+      seeders: Number.isFinite(seeders) ? seeders : 0,
+      language: attr(block, 'language').toLowerCase(),
     };
   }).filter((r) => r.title && r.downloadUrl);
 }
@@ -192,10 +217,14 @@ async function searchGutenberg(indexer, query) {
   }).filter(Boolean);
 }
 
-async function searchNewznab(indexer, query) {
+async function searchNewznab(indexer, query, options = {}) {
   const base = (indexer.url || '').replace(/\/+$/, '');
   if (!base) throw new Error('Indexer URL is not configured');
-  const cats = indexer.categories || '7000,7020';
+  // Audiobooks live in a different part of the category tree (30xx) than ebooks
+  // (70xx), so the categories have to follow the media type being searched.
+  const cats = options.mediaType === 'audiobook'
+    ? (indexer.categories_audiobook || '3030,3000')
+    : (indexer.categories || '7000,7020');
   const url = `${base}/api?t=search&extended=1&apikey=${encodeURIComponent(indexer.api_key || '')}`
     + `&q=${encodeURIComponent(query)}&cat=${encodeURIComponent(cats)}`;
   return parseNewznab(await fetchText(url)).map((r) => ({
@@ -208,10 +237,10 @@ async function searchNewznab(indexer, query) {
   }));
 }
 
-export async function searchIndexer(indexer, query) {
+export async function searchIndexer(indexer, query, options = {}) {
   if (!indexer.enabled) return [];
   if (indexer.type === 'gutenberg') return searchGutenberg(indexer, query);
-  if (indexer.type === 'newznab' || indexer.type === 'torznab') return searchNewznab(indexer, query);
+  if (indexer.type === 'newznab' || indexer.type === 'torznab') return searchNewznab(indexer, query, options);
   if (indexer.type === 'prowlarr') return searchProwlarr(indexer, query);
   return [];
 }
@@ -249,12 +278,50 @@ export function clearQuarantine(id, { reenable = true } = {}) {
   if (reenable) run('UPDATE indexers SET enabled = 1 WHERE id = ?', Number(id));
 }
 
-/** Search every enabled indexer for a book, collecting per-indexer errors. */
-export async function searchAll(indexers, query) {
-  const preferred = getSettings().preferredFormat;
+/**
+ * Why a release is not wanted, or null when it is. Kept separate from the search
+ * so the UI can say what was skipped instead of only how many.
+ */
+export function rejectReason(release, { formats = [], indexer = null, mediaType = 'ebook', settings = null } = {}) {
+  const format = String(release.format || '').toLowerCase();
+  const allowed = formats.length ? formats : String(settings?.preferredFormat || getSettings().preferredFormat)
+    .split(',').map((value) => value.trim().toLowerCase()).filter(Boolean);
+  if (allowed.length && !allowed.includes(format)) {
+    return `${(format || 'Unknown').toUpperCase()} is not in this quality profile`;
+  }
+  if (mediaType === 'audiobook' && !AUDIO_FORMATS.has(format)) return 'Not an audiobook';
+  if (mediaType !== 'audiobook' && AUDIO_FORMATS.has(format)) return 'Audiobook, not an ebook';
+
+  if (indexer) {
+    const maxSize = Number(indexer.max_size_mb) || 0;
+    if (maxSize > 0 && Number(release.size) > maxSize * 1024 * 1024) return `Larger than ${maxSize} MB`;
+    const minSeeders = Number(indexer.min_seeders) || 0;
+    if (minSeeders > 0 && Number(release.seeders || 0) < minSeeders) return `Fewer than ${minSeeders} seeders`;
+    const maxAge = Number(indexer.max_age_days) || 0;
+    if (maxAge > 0 && release.pubDate) {
+      const age = (Date.now() - new Date(release.pubDate).getTime()) / 86_400_000;
+      if (Number.isFinite(age) && age > maxAge) return `Older than ${maxAge} days`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Search every enabled indexer for a book, collecting per-indexer errors.
+ * `options.profile` is the book's quality profile; without one the global
+ * preferred formats decide, exactly as before profiles existed.
+ */
+export async function searchAll(indexers, query, options = {}) {
+  const settings = options.settings || getSettings();
+  const profile = options.profile || null;
+  // An explicit list wins: a caller checking one profile's formats should not be
+  // silently widened to the global settings.
+  const formats = options.formats?.length ? options.formats : profileFormats(profile, settings);
+  const mediaType = options.mediaType === 'audiobook' ? 'audiobook' : 'ebook';
+
   const results = await Promise.all(indexers.map(async (indexer) => {
     try {
-      return { indexer, releases: await searchIndexer(indexer, query) };
+      return { indexer, releases: await searchIndexer(indexer, query, { mediaType, language: options.language }) };
     } catch (err) {
       return { indexer, releases: [], error: err.message };
     }
@@ -266,11 +333,26 @@ export async function searchAll(indexers, query) {
   const found = results.flatMap((r) => r.releases.map((release) => ({
     ...release,
     indexerPriority: r.indexer.priority ?? 25,
+    indexerRow: r.indexer,
   })));
-  const allowed = found.filter((release) => !blocked.has(release.guid));
-  const releases = rankReleases(allowed, preferred, priorities);
+
+  const kept = [];
+  const rejections = [];
+  let blockedCount = 0;
+  for (const release of found) {
+    if (blocked.has(release.guid)) { blockedCount += 1; continue; }
+    const reason = rejectReason(release, { formats, indexer: release.indexerRow, mediaType, settings });
+    if (reason) {
+      rejections.push({ title: release.title, indexer: release.indexerName, reason });
+      continue;
+    }
+    const { indexerRow, ...clean } = release;
+    kept.push(clean);
+  }
+
+  const releases = rankReleases(kept, formats.join(','), priorities, { language: options.language });
   const errors = results.filter((r) => r.error).map((r) => ({ indexer: r.indexer.name, error: r.error }));
-  return { releases, errors, blocked: found.length - allowed.length };
+  return { releases, errors, blocked: blockedCount, rejections };
 }
 
 export async function testIndexer(indexer) {

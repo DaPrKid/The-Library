@@ -67,7 +67,7 @@ test('import puts the file where the template says and records it', async () => 
   assert.equal(get('SELECT status FROM books WHERE id = ?', bookId).status, 'available');
 });
 
-test('an upgrade replaces the old file instead of doubling the shelf', async () => {
+test('a second format sits beside the first, and a repeat of one replaces it', async () => {
   const { bookId } = seedBook({ title: 'Upgrade Me' });
   const downloads = getSettings().downloadsFolder;
 
@@ -75,7 +75,7 @@ test('an upgrade replaces the old file instead of doubling the shelf', async () 
   fs.mkdirSync(path.dirname(epubSource), { recursive: true });
   makeEpub(epubSource);
   await importRelease(queueRow(bookId), epubSource, 'epub');
-  const first = get('SELECT * FROM book_files WHERE book_id = ?', bookId);
+  const first = get("SELECT * FROM book_files WHERE book_id = ? AND format = 'epub'", bookId);
   assert.ok(fs.existsSync(first.path));
 
   const pdfSource = path.join(downloads, 'upgrade-b', 'book.pdf');
@@ -83,10 +83,25 @@ test('an upgrade replaces the old file instead of doubling the shelf', async () 
   fs.writeFileSync(pdfSource, '%PDF-1.4 test');
   await importRelease(queueRow(bookId), pdfSource, 'pdf');
 
-  const second = get('SELECT * FROM book_files WHERE book_id = ?', bookId);
-  assert.match(second.path, /\.pdf$/);
-  assert.equal(fs.existsSync(second.path), true);
-  assert.equal(fs.existsSync(first.path), false, 'the replaced EPUB was left on disk');
+  // Several formats per book is the point: the PDF does not evict the EPUB.
+  assert.equal(get('SELECT COUNT(*) AS n FROM book_files WHERE book_id = ?', bookId).n, 2);
+  const pdf = get("SELECT * FROM book_files WHERE book_id = ? AND format = 'pdf'", bookId);
+  assert.equal(fs.existsSync(pdf.path), true);
+  assert.equal(fs.existsSync(first.path), true, 'the EPUB should still be on the shelf');
+
+  // A newer EPUB replaces the old EPUB, and only the old EPUB.
+  const better = path.join(downloads, 'upgrade-c', 'book.epub');
+  fs.mkdirSync(path.dirname(better), { recursive: true });
+  makeEpub(better);
+  await importRelease(queueRow(bookId), better, 'epub');
+
+  assert.equal(get('SELECT COUNT(*) AS n FROM book_files WHERE book_id = ?', bookId).n, 2);
+  const epub = get("SELECT * FROM book_files WHERE book_id = ? AND format = 'epub'", bookId);
+  // The slot is reused rather than turned into a second "(2)" copy, and the file
+  // that lands there is the new one: same name, new contents.
+  assert.equal(epub.path, first.path);
+  assert.equal(fs.existsSync(epub.path), true, 'the new EPUB is in place');
+  assert.equal(fs.existsSync(pdf.path), true, 'the PDF was taken with it');
 });
 
 test('scan adopts a file that matches a known book', async () => {

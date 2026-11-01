@@ -25,6 +25,17 @@ export default function AuthorPage() {
   const [busy, setBusy] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [seriesBusy, setSeriesBusy] = useState<string | null>(null);
+  const profiles = useApi(() => api.qualityProfiles(), []);
+  const roots = useApi(() => api.rootFolders(), []);
+
+  const saveSetting = async (patch: Record<string, unknown>) => {
+    if (!data) return;
+    try {
+      await api.updateAuthor(data.id, patch);
+      toast('Author settings saved', 'success');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
 
   const toggleAuthor = async () => {
     if (!data) return;
@@ -216,6 +227,40 @@ export default function AuthorPage() {
           </div>
         </div>
       </header>
+
+      <section className="panel panel-flush">
+        <div className="panel-head">
+          <div>
+            <h2>Author settings</h2>
+            <p className="muted small">How much of this bibliography is wanted, which profile to grab in, and where the books are filed.</p>
+          </div>
+        </div>
+        <div className="form-grid">
+          <label className="field"><span>Monitor</span>
+            <select className="input" value={data.monitor_policy || 'all'}
+              onChange={(e) => saveSetting({ monitorPolicy: e.target.value })}>
+              <option value="all">Everything in the bibliography</option>
+              <option value="future">Only books not released yet</option>
+              <option value="missing">Only books missing a file</option>
+              <option value="none">Nothing</option>
+            </select>
+          </label>
+          <label className="field"><span>Quality profile</span>
+            <select className="input" value={data.quality_profile_id ?? ''}
+              onChange={(e) => saveSetting({ qualityProfileId: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">Default profile</option>
+              {(profiles.data || []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+            </select>
+          </label>
+          <label className="field"><span>Root folder</span>
+            <select className="input" value={data.root_folder_id ?? ''}
+              onChange={(e) => saveSetting({ rootFolderId: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">Default for the media type</option>
+              {(roots.data || []).map((root) => <option key={root.id} value={root.id}>{root.path} ({root.media_type})</option>)}
+            </select>
+          </label>
+        </div>
+      </section>
 
       {books.length === 0 ? (
         <Empty title="No books for this author" hint="Open Library returned an empty bibliography for this author." />

@@ -26,9 +26,30 @@ Library → Search release → Download → Import → Available
   indexers are mirrored here and searched through Prowlarr itself, so indexers that need a
   login, a cookie or a VPN connection work without extra configuration. Releases are ranked by
   your preferred formats (EPUB → MOBI → AZW3 → PDF).
-- **Download clients** — built-in HTTP downloader (zero setup), qBittorrent, Transmission and
-  Deluge for torrents, SABnzbd and NZBGet for usenet. Each release goes to a client that speaks
-  its protocol, so a Prowlarr torrent and an NZB never land in the wrong downloader.
+- **Download clients** — built-in HTTP downloader (zero setup), qBittorrent, Transmission,
+  Deluge, rTorrent, uTorrent, Synology Download Station and Hadouken for torrents, SABnzbd and
+  NZBGet for usenet. Each release goes to a client that speaks its protocol, so a Prowlarr
+  torrent and an NZB never land in the wrong downloader. An indexer can also name its own
+  client, and **remote path mapping** translates the paths a client reports into the folders
+  this container sees.
+- **Quality profiles** — name the formats you accept, the point where upgrading stops, and
+  whether a book may be replaced at all. Assign a profile to an author or to one book; anything
+  without one follows the global format order.
+- **Ebooks and audiobooks side by side** — several root folders, one per media type, so a
+  library can store EPUBs on `/books` and audio on `/audiobooks`. A book may hold more than one
+  format at once, and a multi-track audiobook is filed as one folder.
+- **Per-author control** — a monitor policy (everything, only unreleased books, only missing
+  files, or nothing), a quality profile, and a root folder, per author and per book.
+- **Editions** — read the printings of a work and pin the one that matches the copy on your
+  shelf, so its publisher, pages, ISBN and language stop moving on the next refresh. Searches
+  then prefer releases in that language.
+- **Manual import** — files sitting in downloads that no book owns are listed with their best
+  guessed book; pick one and the file is moved into the library like a finished download.
+- **Indexer limits** — a minimum seeder count, maximum age and maximum size per indexer, plus
+  separate audiobook categories. Releases that fail a limit are reported with the reason
+  instead of silently disappearing.
+- **Notifications** — webhook and email, plus Gotify, ntfy, Discord, Telegram, Slack, Pushover
+  and a JSON webhook, each with its own event filter.
 - **Queue & import** — progress polling, automatic import into
   `{Author}/{Title} ({Year})`, configurable naming template, failure states in Activity.
 - **Wanted** — every monitored book that is missing, with one-click manual search.

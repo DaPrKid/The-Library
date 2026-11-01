@@ -18,9 +18,13 @@ export interface Author {
   monitored: boolean;
   book_count?: number;
   file_count?: number;
+  quality_profile_id?: number | null;
+  root_folder_id?: number | null;
+  monitor_policy?: 'all' | 'future' | 'missing' | 'none';
 }
 
 export interface BookFile {
+  id?: number;
   path: string;
   size: number;
   format: string;
@@ -47,6 +51,11 @@ export interface Book {
   status: 'wanted' | 'downloading' | 'available' | 'missing';
   hasFile: boolean;
   file: BookFile | null;
+  files?: BookFile[];
+  media_type?: 'ebook' | 'audiobook';
+  quality_profile_id?: number | null;
+  root_folder_id?: number | null;
+  edition_key?: string | null;
   file_path?: string;
   file_size?: number;
   file_format?: string;
@@ -142,6 +151,79 @@ export interface Indexer {
   quarantined_at?: string | null;
   quarantine_reason?: string | null;
   prowlarr_id?: number | null;
+  categories_audiobook?: string;
+  min_seeders?: number;
+  max_age_days?: number;
+  max_size_mb?: number;
+  client_id?: number | null;
+}
+
+export interface QualityProfile {
+  id: number;
+  name: string;
+  formats: string[];
+  cutoff: string;
+  upgrade_allowed: boolean;
+  is_default: boolean;
+}
+
+export interface RootFolder {
+  id: number;
+  path: string;
+  media_type: 'ebook' | 'audiobook';
+  is_default: boolean;
+}
+
+export interface PathMapping {
+  id: number;
+  client_id: number | null;
+  remote_path: string;
+  local_path: string;
+}
+
+export interface NotificationTarget {
+  id: number;
+  name: string;
+  type: string;
+  url: string;
+  token: string;
+  events: string;
+  enabled: boolean;
+}
+
+export interface NotificationType {
+  type: string;
+  label: string;
+  fields: string[];
+  hint: string;
+}
+
+export interface Edition {
+  id: number;
+  book_id: number;
+  source_key: string;
+  title: string;
+  publisher: string;
+  publish_date: string;
+  page_count: number | null;
+  isbn: string;
+  language: string;
+  cover_url: string;
+}
+
+export interface ManualCandidate {
+  path: string;
+  relative: string;
+  format: string;
+  size: number;
+  guess: { title: string; author: string };
+  suggestions: { id: number; title: string; author: string; mediaType: string; hasFile: boolean; score: number }[];
+}
+
+export interface ManualImportListing {
+  root: string;
+  files: ManualCandidate[];
+  books: { id: number; title: string; author_name: string; media_type: string }[];
 }
 
 export interface DownloadClient {
@@ -395,7 +477,15 @@ export const api = {
   deleteBook: (id: number, deleteFiles = false) =>
     request<{ ok: boolean }>(`/books/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
   releases: (id: number, q?: string) =>
-    request<{ book: { id: number; title: string; author: string }; query: string; releases: Release[]; rejected: number; errors: { indexer: string; error: string }[] }>(
+    request<{
+      book: { id: number; title: string; author: string };
+      query: string;
+      releases: Release[];
+      rejected: number;
+      rejections?: { title: string; indexer: string; reason: string }[];
+      profile?: { id: number; name: string } | null;
+      errors: { indexer: string; error: string }[];
+    }>(
       `/books/${id}/releases${qs({ q }) }`
     ),
   grab: (body: { bookId: number; release: Release; clientId?: number }) =>
@@ -468,6 +558,50 @@ export const api = {
   prowlarr: () => request<ProwlarrStatus>('/prowlarr'),
   syncProwlarr: () => request<ProwlarrSyncResult>('/prowlarr/sync', { method: 'POST' }),
 
+  qualityProfiles: () => request<QualityProfile[]>('/quality-profiles'),
+  createProfile: (body: { name: string; formats: string[]; cutoff: string; upgradeAllowed?: boolean; isDefault?: boolean }) =>
+    request<QualityProfile>('/quality-profiles', { method: 'POST', body: JSON.stringify(body) }),
+  updateProfile: (id: number, body: { name?: string; formats?: string[]; cutoff?: string; upgradeAllowed?: boolean; isDefault?: boolean }) =>
+    request<QualityProfile>(`/quality-profiles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteProfile: (id: number) => request<{ ok: boolean }>(`/quality-profiles/${id}`, { method: 'DELETE' }),
+
+  rootFolders: () => request<RootFolder[]>('/root-folders'),
+  createRootFolder: (body: { path: string; mediaType?: 'ebook' | 'audiobook'; isDefault?: boolean }) =>
+    request<RootFolder>('/root-folders', { method: 'POST', body: JSON.stringify(body) }),
+  updateRootFolder: (id: number, body: { path?: string; mediaType?: 'ebook' | 'audiobook'; isDefault?: boolean }) =>
+    request<RootFolder>(`/root-folders/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteRootFolder: (id: number) => request<{ ok: boolean }>(`/root-folders/${id}`, { method: 'DELETE' }),
+
+  pathMappings: () => request<PathMapping[]>('/path-mappings'),
+  createPathMapping: (body: { clientId?: number | null; remotePath: string; localPath: string }) =>
+    request<PathMapping>('/path-mappings', { method: 'POST', body: JSON.stringify(body) }),
+  updatePathMapping: (id: number, body: { clientId?: number | null; remotePath?: string; localPath?: string }) =>
+    request<PathMapping>(`/path-mappings/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deletePathMapping: (id: number) => request<{ ok: boolean }>(`/path-mappings/${id}`, { method: 'DELETE' }),
+
+  notificationTypes: () => request<NotificationType[]>('/notification-types'),
+  notificationTargets: () => request<NotificationTarget[]>('/notification-targets'),
+  createNotificationTarget: (body: Partial<NotificationTarget>) =>
+    request<NotificationTarget>('/notification-targets', { method: 'POST', body: JSON.stringify(body) }),
+  updateNotificationTarget: (id: number, body: Partial<NotificationTarget>) =>
+    request<NotificationTarget>(`/notification-targets/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteNotificationTarget: (id: number) => request<{ ok: boolean }>(`/notification-targets/${id}`, { method: 'DELETE' }),
+  testNotificationTarget: (id?: number) =>
+    request<{ ok: boolean; results: { name: string; ok: boolean; error?: string }[] }>(
+      '/notification-targets/test', { method: 'POST', body: JSON.stringify({ id }) }
+    ),
+
+  manualImport: () => request<ManualImportListing>('/manual-import'),
+  applyManualImport: (path: string, bookId: number) =>
+    request<{ ok: boolean; path: string; format: string; replaced: boolean }>('/manual-import', {
+      method: 'POST', body: JSON.stringify({ path, bookId }),
+    }),
+
+  editions: (id: number, refresh = false) =>
+    request<{ book: Book; editions: Edition[]; warning?: string | null }>(`/books/${id}/editions${refresh ? '?refresh=1' : ''}`),
+  pinEdition: (id: number, sourceKey: string) =>
+    request<{ book: Book; edition: Edition }>(`/books/${id}/edition`, { method: 'POST', body: JSON.stringify({ sourceKey }) }),
+
   clients: () => request<DownloadClient[]>('/clients'),
   clientTypes: () => request<{ type: string; label: string; protocol?: string }[]>('/client-types'),
   createClient: (body: Partial<DownloadClient>) => request<DownloadClient>('/clients', { method: 'POST', body: JSON.stringify(body) }),
@@ -485,7 +619,8 @@ export const api = {
   prune: () => request<{ removed: number }>('/system/prune', { method: 'POST' }),
 };
 
-export const bookFileUrl = (id: number) => `${BASE}/books/${id}/file`;
+export const bookFileUrl = (id: number, fileId?: number) =>
+  `${BASE}/books/${id}/file${fileId ? `?fileId=${fileId}` : ''}`;
 export const systemBackupUrl = `${BASE}/system/backup`;
 
 export function formatBytes(bytes = 0): string {

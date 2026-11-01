@@ -11,6 +11,12 @@ import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from '.
 import { searchAll, testIndexer, isFormatAllowed, cleanQuery, clearQuarantine } from './indexers.js';
 import { testClient, clientTypes } from './clients.js';
 import { prowlarrStatus, syncProwlarr } from './prowlarr.js';
+import { listProfiles, createProfile, updateProfile, deleteProfile, profileFor } from './quality.js';
+import { listRoots, createRoot, updateRoot, deleteRoot, applyMonitorPolicy } from './roots.js';
+import { listMappings, createMapping, updateMapping, deleteMapping } from './remotepaths.js';
+import { listTargets, createTarget, updateTarget, deleteTarget, testTargets, notificationTypes } from './notifications.js';
+import { listCandidates, applyManualImport, importTargets } from './manual.js';
+import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './editions.js';
 import { grabRelease } from './grab.js';
 import { runAutoSearch, automationState } from './autosearch.js';
 import { embedBookMetadata } from './embed.js';
@@ -49,8 +55,10 @@ const authorWithCounts = `
   FROM authors a`;
 
 function bookRow(book) {
-  const file = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
-  return { ...book, monitored: !!book.monitored, file: file || null, hasFile: !!file };
+  const files = all('SELECT * FROM book_files WHERE book_id = ? ORDER BY id ASC', book.id);
+  // `file` stays the primary file so older screens keep working; `files` is every
+  // format on the shelf, which is what an upgraded library actually holds.
+  return { ...book, monitored: !!book.monitored, file: files[0] || null, files, hasFile: files.length > 0 };
 }
 
 /**
@@ -171,7 +179,7 @@ const bookWithFile = `
   SELECT b.*, a.name AS author_name,
     f.path AS file_path, f.size AS file_size, f.format AS file_format, f.added_at AS file_added_at
   FROM books b JOIN authors a ON a.id = b.author_id
-  LEFT JOIN book_files f ON f.book_id = b.id`;
+  LEFT JOIN book_files f ON f.id = (SELECT id FROM book_files WHERE book_id = b.id ORDER BY id LIMIT 1)`;
 
 // ---------------- status ----------------
 api.get('/health', (_req, res) => {
@@ -210,7 +218,10 @@ api.get('/authors/:id', (req, res) => {
 });
 
 api.post('/authors', wrap(async (req, res) => {
-  const { foreignId, name, monitored = true } = req.body || {};
+  const {
+    foreignId, name, monitored = true,
+    qualityProfileId = null, rootFolderId = null, monitorPolicy = 'all',
+  } = req.body || {};
   if (!foreignId || !name) return res.status(400).json({ error: 'foreignId and name are required' });
   if (get('SELECT id FROM authors WHERE foreign_id = ?', foreignId)) {
     return res.status(409).json({ error: 'Author is already in the library' });
@@ -224,11 +235,13 @@ api.post('/authors', wrap(async (req, res) => {
     warning = `Author added, but fetching their bibliography failed: ${err.message}`;
   }
 
+  const policy = ['all', 'future', 'missing', 'none'].includes(monitorPolicy) ? monitorPolicy : 'all';
   const info = run(
-    'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
+    'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at, quality_profile_id, root_folder_id, monitor_policy) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
     foreignId, name, sortName(name), req.body.description || '', req.body.imageUrl || '',
     bool(monitored), path.join(getSettings().rootFolder, name.replace(/[<>:"/\\|?*]/g, '')),
-    now()
+    now(), qualityProfileId ? Number(qualityProfileId) : null,
+    rootFolderId ? Number(rootFolderId) : null, policy
   );
   const authorId = Number(info.lastInsertRowid);
   const insertBook = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
@@ -236,6 +249,8 @@ api.post('/authors', wrap(async (req, res) => {
     run(insertBook, authorId, work.foreignId, work.title, work.sortTitle, work.releaseDate,
       work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
   }
+  // A policy other than `all` decides which of those books are actually wanted.
+  if (policy !== 'all') applyMonitorPolicy(authorId, policy);
   logEvent('authorAdded', name, `Added author with ${works.length} book${works.length === 1 ? '' : 's'}`, null);
   await fillAuthorFromWikipedia(authorId, name);
   res.status(201).json({ id: authorId, booksAdded: works.length, warning });
@@ -247,6 +262,19 @@ api.put('/authors/:id', (req, res) => {
   const monitored = req.body.monitored === undefined ? !!author.monitored : !!req.body.monitored;
   run('UPDATE authors SET monitored = ? WHERE id = ?', bool(monitored), author.id);
   if (req.body.monitorBooks) run('UPDATE books SET monitored = ? WHERE author_id = ?', bool(monitored), author.id);
+  if (req.body.qualityProfileId !== undefined) {
+    run('UPDATE authors SET quality_profile_id = ? WHERE id = ?',
+      req.body.qualityProfileId ? Number(req.body.qualityProfileId) : null, author.id);
+  }
+  if (req.body.rootFolderId !== undefined) {
+    run('UPDATE authors SET root_folder_id = ? WHERE id = ?',
+      req.body.rootFolderId ? Number(req.body.rootFolderId) : null, author.id);
+  }
+  if (req.body.monitorPolicy !== undefined) {
+    const policy = ['all', 'future', 'missing', 'none'].includes(req.body.monitorPolicy) ? req.body.monitorPolicy : 'all';
+    run('UPDATE authors SET monitor_policy = ? WHERE id = ?', policy, author.id);
+    applyMonitorPolicy(author.id, policy);
+  }
   const row = get(`${authorWithCounts} WHERE a.id = ?`, author.id);
   res.json({ ...row, monitored: !!row.monitored });
 });
@@ -324,6 +352,7 @@ api.post('/books', wrap(async (req, res) => {
   const {
     foreignId, title, authorKey, authorName, releaseDate = null,
     coverUrl = '', overview = '', monitored = true, searchNow = false,
+    mediaType = 'ebook', qualityProfileId = null, rootFolderId = null,
   } = req.body || {};
   if (!foreignId || !title) return res.status(400).json({ error: 'foreignId and title are required' });
 
@@ -348,8 +377,11 @@ api.post('/books', wrap(async (req, res) => {
   }
 
   const info = run(
-    'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-    author.id, foreignId, title, sortTitleOf(title), releaseDate, overview, coverUrl, bool(monitored), 'wanted', now()
+    'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at, media_type, quality_profile_id, root_folder_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    author.id, foreignId, title, sortTitleOf(title), releaseDate, overview, coverUrl, bool(monitored), 'wanted', now(),
+    mediaType === 'audiobook' ? 'audiobook' : 'ebook',
+    qualityProfileId ? Number(qualityProfileId) : null,
+    rootFolderId ? Number(rootFolderId) : null
   );
   const bookId = Number(info.lastInsertRowid);
   logEvent('bookAdded', title, `Added to ${author.name}`, bookId);
@@ -382,8 +414,13 @@ api.post('/books', wrap(async (req, res) => {
   if (searchNow) {
     try {
       const settings = getSettings();
-      const { releases, errors } = await searchAll(indexerRows(), cleanQuery(title));
-      const allowed = releases.filter((r) => isFormatAllowed(r, settings.preferredFormat));
+      const created = get('SELECT * FROM books WHERE id = ?', bookId);
+      const { releases, errors } = await searchAll(indexerRows(), cleanQuery(title), {
+        profile: profileFor({ book: created }),
+        settings,
+        mediaType: created?.media_type || 'ebook',
+      });
+      const allowed = releases;
       if (allowed.length) queued = await grabRelease(bookId, allowed[0], null);
       else if (errors.length) warning = `Book added, but the search failed: ${errors[0].indexer}: ${errors[0].error}`;
       else warning = 'Book added, but no releases were found yet — it is in Wanted.';
@@ -475,6 +512,20 @@ api.put('/books/:id', wrap(async (req, res) => {
 
   if (body.monitored !== undefined) run('UPDATE books SET monitored = ? WHERE id = ?', bool(body.monitored), book.id);
   if (body.metadata_locked !== undefined) run('UPDATE books SET metadata_locked = ? WHERE id = ?', bool(body.metadata_locked), book.id);
+  // Per-book overrides: the profile to hunt in, the shelf it lives on, and
+  // whether it is an ebook or an audiobook.
+  if (body.quality_profile_id !== undefined) {
+    run('UPDATE books SET quality_profile_id = ? WHERE id = ?',
+      body.quality_profile_id ? Number(body.quality_profile_id) : null, book.id);
+  }
+  if (body.root_folder_id !== undefined) {
+    run('UPDATE books SET root_folder_id = ? WHERE id = ?',
+      body.root_folder_id ? Number(body.root_folder_id) : null, book.id);
+  }
+  if (body.media_type !== undefined) {
+    run('UPDATE books SET media_type = ? WHERE id = ?',
+      body.media_type === 'audiobook' ? 'audiobook' : 'ebook', book.id);
+  }
 
   const changes = {};
   if (body.title !== undefined) {
@@ -546,7 +597,10 @@ api.delete('/books/:id/file', (req, res) => {
 });
 
 api.get('/books/:id/file', (req, res) => {
-  const file = get('SELECT * FROM book_files WHERE book_id = ?', req.params.id);
+  // A book can hold several formats now, so a specific one can be asked for.
+  const file = req.query.fileId
+    ? get('SELECT * FROM book_files WHERE id = ? AND book_id = ?', Number(req.query.fileId), Number(req.params.id))
+    : get('SELECT * FROM book_files WHERE book_id = ? ORDER BY id LIMIT 1', req.params.id);
   if (!file || !fs.existsSync(file.path)) return res.status(404).json({ error: 'File not found on disk' });
   res.download(file.path, path.basename(file.path));
 });
@@ -560,14 +614,23 @@ api.get('/books/:id/releases', wrap(async (req, res) => {
   const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
   const settings = getSettings();
+  const author = get('SELECT * FROM authors WHERE id = ?', book.author_id);
+  const profile = profileFor({ book, author });
   const query = String(req.query.q || '').trim() || cleanQuery(book.title);
-  const { releases, errors } = await searchAll(indexerRows(), query);
-  const filtered = releases.filter((r) => isFormatAllowed(r, settings.preferredFormat));
+  const { releases, errors, rejections } = await searchAll(indexerRows(), query, {
+    profile,
+    settings,
+    mediaType: book.media_type || 'ebook',
+    language: preferredLanguage(book),
+  });
   res.json({
     book: { id: book.id, title: book.title, author: book.author_name },
     query,
-    releases: filtered,
-    rejected: releases.length - filtered.length,
+    releases,
+    // Rejections say why a release was skipped instead of only how many were.
+    rejected: rejections.length,
+    rejections,
+    profile: profile ? { id: profile.id, name: profile.name } : null,
     errors,
   });
 }));
@@ -654,21 +717,36 @@ api.get('/indexers', (_req, res) => {
 });
 
 api.post('/indexers', adminOnly, (req, res) => {
-  const { name, type = 'newznab', url = '', apiKey = '', categories = '7000,7020', enabled = true, priority = 25 } = req.body || {};
+  const {
+    name, type = 'newznab', url = '', apiKey = '', categories = '7000,7020',
+    categoriesAudiobook = '', enabled = true, priority = 25,
+    minSeeders = 0, maxAgeDays = 0, maxSizeMb = 0, clientId = null,
+  } = req.body || {};
   if (!name) return res.status(400).json({ error: 'Name is required' });
-  const info = run('INSERT INTO indexers(name, type, url, api_key, categories, enabled, priority, added_at) VALUES(?,?,?,?,?,?,?,?)',
-    name, type, url, apiKey, categories, bool(enabled), asInt(priority) || 25, now());
+  const info = run(`INSERT INTO indexers(name, type, url, api_key, categories, categories_audiobook,
+      enabled, priority, min_seeders, max_age_days, max_size_mb, client_id, added_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    name, type, url, apiKey, categories, categoriesAudiobook, bool(enabled), asInt(priority) || 25,
+    Math.max(0, asInt(minSeeders) || 0), Math.max(0, asInt(maxAgeDays) || 0),
+    Math.max(0, asInt(maxSizeMb) || 0), clientId ? Number(clientId) : null, now());
   res.status(201).json(get('SELECT * FROM indexers WHERE id = ?', Number(info.lastInsertRowid)));
 });
 
 api.put('/indexers/:id', adminOnly, (req, res) => {
   const indexer = get('SELECT * FROM indexers WHERE id = ?', req.params.id);
   if (!indexer) return res.status(404).json({ error: 'Indexer not found' });
-  run(`UPDATE indexers SET name = ?, type = ?, url = ?, api_key = ?, categories = ?, enabled = ?, priority = ? WHERE id = ?`,
+  run(`UPDATE indexers SET name = ?, type = ?, url = ?, api_key = ?, categories = ?, enabled = ?, priority = ?,
+         categories_audiobook = ?, min_seeders = ?, max_age_days = ?, max_size_mb = ?, client_id = ? WHERE id = ?`,
     req.body.name ?? indexer.name, req.body.type ?? indexer.type, req.body.url ?? indexer.url,
     req.body.apiKey ?? indexer.api_key, req.body.categories ?? indexer.categories,
     req.body.enabled === undefined ? indexer.enabled : bool(req.body.enabled),
-    asInt(req.body.priority) ?? indexer.priority, indexer.id);
+    asInt(req.body.priority) ?? indexer.priority,
+    req.body.categoriesAudiobook ?? indexer.categories_audiobook ?? '',
+    Math.max(0, asInt(req.body.minSeeders) ?? indexer.min_seeders ?? 0),
+    Math.max(0, asInt(req.body.maxAgeDays) ?? indexer.max_age_days ?? 0),
+    Math.max(0, asInt(req.body.maxSizeMb) ?? indexer.max_size_mb ?? 0),
+    req.body.clientId === undefined ? indexer.client_id : (req.body.clientId ? Number(req.body.clientId) : null),
+    indexer.id);
   // Turning an indexer back on is the user's decision; the failure count that
   // quarantined it should not immediately do it again.
   if (req.body.enabled === true || req.body.enabled === 1) clearQuarantine(indexer.id);
@@ -753,6 +831,104 @@ api.post('/clients/test', wrap(async (req, res) => {
     url_base: req.body.urlBase ?? existing?.url_base ?? '',
   };
   res.json(await testClient(candidate));
+}));
+
+// ---------------- quality profiles ----------------
+api.get('/quality-profiles', (_req, res) => {
+  res.json(listProfiles());
+});
+
+api.post('/quality-profiles', adminOnly, wrap(async (req, res) => {
+  res.status(201).json(createProfile(req.body || {}));
+}));
+
+api.put('/quality-profiles/:id', adminOnly, wrap(async (req, res) => {
+  res.json(updateProfile(req.params.id, req.body || {}));
+}));
+
+api.delete('/quality-profiles/:id', adminOnly, wrap(async (req, res) => {
+  res.json(deleteProfile(req.params.id));
+}));
+
+// ---------------- root folders ----------------
+api.get('/root-folders', (_req, res) => {
+  res.json(listRoots());
+});
+
+api.post('/root-folders', adminOnly, wrap(async (req, res) => {
+  res.status(201).json(createRoot(req.body || {}));
+}));
+
+api.put('/root-folders/:id', adminOnly, wrap(async (req, res) => {
+  res.json(updateRoot(req.params.id, req.body || {}));
+}));
+
+api.delete('/root-folders/:id', adminOnly, wrap(async (req, res) => {
+  res.json(deleteRoot(req.params.id));
+}));
+
+// ---------------- remote path mappings ----------------
+api.get('/path-mappings', (req, res) => {
+  res.json(listMappings(req.query.clientId ?? null));
+});
+
+api.post('/path-mappings', adminOnly, wrap(async (req, res) => {
+  res.status(201).json(createMapping(req.body || {}));
+}));
+
+api.put('/path-mappings/:id', adminOnly, wrap(async (req, res) => {
+  res.json(updateMapping(req.params.id, req.body || {}));
+}));
+
+api.delete('/path-mappings/:id', adminOnly, wrap(async (req, res) => {
+  res.json(deleteMapping(req.params.id));
+}));
+
+// ---------------- notification targets ----------------
+api.get('/notification-types', (_req, res) => {
+  res.json(Object.entries(notificationTypes).map(([type, cfg]) => ({
+    type, label: cfg.label, fields: cfg.fields, hint: cfg.hint,
+  })));
+});
+
+api.get('/notification-targets', (_req, res) => {
+  // Tokens are as sensitive as a password: the UI only needs to know one exists.
+  res.json(listTargets().map((target) => ({ ...target, token: target.token ? '********' : '' })));
+});
+
+api.post('/notification-targets', adminOnly, wrap(async (req, res) => {
+  res.status(201).json(createTarget(req.body || {}));
+}));
+
+api.put('/notification-targets/:id', adminOnly, wrap(async (req, res) => {
+  res.json(updateTarget(req.params.id, req.body || {}));
+}));
+
+api.delete('/notification-targets/:id', adminOnly, wrap(async (req, res) => {
+  res.json(deleteTarget(req.params.id));
+}));
+
+api.post('/notification-targets/test', adminOnly, wrap(async (req, res) => {
+  res.json(await testTargets(req.body?.id));
+}));
+
+// ---------------- manual import ----------------
+api.get('/manual-import', wrap(async (_req, res) => {
+  const { root, files } = await listCandidates();
+  res.json({ root, files, books: importTargets() });
+}));
+
+api.post('/manual-import', wrap(async (req, res) => {
+  res.json(await applyManualImport({ path: req.body?.path, bookId: req.body?.bookId }));
+}));
+
+// ---------------- editions ----------------
+api.get('/books/:id/editions', wrap(async (req, res) => {
+  res.json(await fetchEditions(req.params.id, { refresh: req.query.refresh === '1' }));
+}));
+
+api.post('/books/:id/edition', wrap(async (req, res) => {
+  res.json(await pinEdition(req.params.id, req.body?.sourceKey));
 }));
 
 // ---------------- settings ----------------
@@ -873,7 +1049,9 @@ api.post('/system/backups/restore', adminOnly, wrap(async (req, res) => {
 }));
 
 api.post('/system/notify-test', adminOnly, wrap(async (_req, res) => {
-  res.json(await sendTestNotification());
+  const legacy = await sendTestNotification();
+  const targets = await testTargets();
+  res.json({ ...legacy, targets });
 }));
 
 /** A consistent copy of the database, downloaded and then removed from disk. */
@@ -965,9 +1143,15 @@ api.post('/library/series/search', adminOnly, wrap(async (req, res) => {
   const summary = { series: name, checked: books.length, grabbed: 0, notFound: 0, errors: [] };
   for (const book of books) {
     try {
-      const { releases, errors } = await searchAll(indexerRows(), cleanQuery(book.title));
+      const author = get('SELECT * FROM authors WHERE id = ?', book.author_id);
+      const { releases, errors } = await searchAll(indexerRows(), cleanQuery(book.title), {
+        profile: profileFor({ book, author }),
+        settings,
+        mediaType: book.media_type || 'ebook',
+        language: preferredLanguage(book),
+      });
       for (const err of errors) summary.errors.push(`${err.indexer}: ${err.error}`);
-      const allowed = releases.filter((release) => isFormatAllowed(release, settings.preferredFormat));
+      const allowed = releases;
       if (!allowed.length) { summary.notFound += 1; continue; }
       await grabRelease(book.id, allowed[0], null);
       summary.grabbed += 1;

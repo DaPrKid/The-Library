@@ -5,6 +5,7 @@ import path from 'node:path';
 import { get, getSettings, logEvent } from './db.js';
 import { sendMail } from './smtp.js';
 import { mimeForFormat } from './library.js';
+import { dispatch } from './notifications.js';
 
 const TIMEOUT = 8000;
 
@@ -74,8 +75,15 @@ export async function notify(event, { title = '', message = '', bookId = null } 
     }));
   }
 
+  // Extra channels (Gotify, ntfy, Discord, Telegram, Slack, Pushover) are rows of
+  // their own, each with its own event filter.
+  const dispatched = await dispatch(event, payload).catch(() => []);
   if (tasks.length) await Promise.all(tasks);
-  return { sent: tasks.length, event };
+  return {
+    sent: tasks.length + dispatched.filter((row) => row.ok).length,
+    event,
+    targets: dispatched.length,
+  };
 }
 
 /**

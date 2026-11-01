@@ -391,18 +391,302 @@ const deluge = {
   },
 };
 
+// ---------------- rTorrent ----------------
+const xmlEscape = (value) => String(value)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const xmlUnescape = (value) => String(value)
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+  .replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+
+// rTorrent speaks XML-RPC and nothing else. This is a deliberately small parser:
+// <value>, <string>, <int>, <double>, <boolean>, <array>/<data>, <struct>/<member>.
+function parseXmlNode(xml, pos = 0) {
+  const open = /^<([A-Za-z0-9_:.-]+)([^>]*?)(\/?)>/.exec(xml.slice(pos));
+  if (!open) return null;
+  const node = { name: open[1], children: [], text: '' };
+  pos += open[0].length;
+  if (open[3] === '/') return { node, pos };
+
+  while (pos < xml.length) {
+    const next = xml.indexOf('<', pos);
+    if (next === -1) { node.text += xml.slice(pos); break; }
+    node.text += xml.slice(pos, next);
+    pos = next;
+    const close = /^<\/([A-Za-z0-9_:.-]+)>/.exec(xml.slice(pos));
+    if (close) {
+      pos += close[0].length;
+      if (close[1] === node.name) break;
+      continue;
+    }
+    const child = parseXmlNode(xml, pos);
+    if (!child) { pos += 1; continue; }
+    node.children.push(child.node);
+    pos = child.pos;
+  }
+  return { node, pos };
+}
+
+function xmlValue(node) {
+  if (!node) return null;
+  const value = node.children.filter((child) => child.name !== 'name').pop();
+  if (!value) return xmlUnescape(node.text.trim());
+  if (value.name === 'array') {
+    const data = value.children.find((child) => child.name === 'data');
+    return (data?.children || []).filter((child) => child.name === 'value').map(xmlValue);
+  }
+  if (value.name === 'struct') {
+    const out = {};
+    for (const member of value.children.filter((child) => child.name === 'member')) {
+      const key = member.children.find((child) => child.name === 'name');
+      const entry = member.children.find((child) => child.name === 'value');
+      out[xmlUnescape(key?.text.trim() || '')] = xmlValue(entry);
+    }
+    return out;
+  }
+  if (value.name === 'int' || value.name === 'i4') return Number(value.text.trim());
+  if (value.name === 'double') return Number(value.text.trim());
+  if (value.name === 'boolean') return value.text.trim() === '1';
+  if (value.name === 'nil') return null;
+  return xmlUnescape(value.text);
+}
+
+async function xmlrpcCall(client, method, params = [], { pathName = '/RPC2', defaultPort = 8080 } = {}) {
+  const body = `<?xml version="1.0"?><methodCall><methodName>${method}</methodName><params>${
+    params.map((value) => `<param><value><string>${xmlEscape(value)}</string></value></param>`).join('')
+  }</params></methodCall>`;
+  const headers = { 'Content-Type': 'text/xml' };
+  if (client.username || client.password) headers.Authorization = basicAuth(client);
+  const res = await safeFetch(`${hostBase(client, defaultPort)}${pathName}`, { method: 'POST', headers, body });
+  if (res.status === 401) throw new Error('The client rejected the credentials');
+  if (!res.ok) throw new Error(`${method} returned HTTP ${res.status}`);
+  const xml = await res.text();
+  if (/<fault>/i.test(xml)) {
+    const fault = /<name>\s*faultString\s*<\/name>\s*<value>\s*<string>([\s\S]*?)<\/string>/.exec(xml);
+    throw new Error(fault ? xmlUnescape(fault[1]) : 'The client rejected the request');
+  }
+  // Strip the XML declaration and comments: they are not elements, and the
+  // parser would otherwise give up on the very first character.
+  const cleaned = xml.replace(/<\?[\s\S]*?\?>/g, '').replace(/<!--[\s\S]*?-->/g, '').trim();
+  const parsed = parseXmlNode(cleaned);
+  const paramsNode = parsed?.node.children.find((child) => child.name === 'params');
+  const param = paramsNode?.children.find((child) => child.name === 'param');
+  return xmlValue(param?.children.find((child) => child.name === 'value')) ?? xmlValue(paramsNode?.children[0]);
+}
+
+const rtorrent = {
+  async add(item, client) {
+    // load.start('', url) works on 0.9.6 and later; the empty target means "start now".
+    await xmlrpcCall(client, 'load.start', ['', item.download_url]);
+    return { downloadId: 'pending' };
+  },
+
+  async poll(item, client) {
+    const rows = await xmlrpcCall(client, 'd.multicall2', [
+      '', 'main', 'd.hash=', 'd.name=', 'd.complete=', 'd.directory=', 'd.size_bytes=', 'd.bytes_done=',
+    ]);
+    const torrents = Array.isArray(rows) ? rows : [];
+    const wanted = String(item.download_id || '');
+    const match = torrents.find((row) => wanted && wanted !== 'pending' && row[0] === wanted)
+      || torrents.find((row) => String(row[1] || '').toLowerCase()
+        .includes(String(item.title || '').toLowerCase().slice(0, 25)))
+      || (torrents.length === 1 ? torrents[0] : null);
+    if (!match) return { progress: 0, message: 'Not visible in rTorrent yet' };
+
+    const [hash, name, complete, directory, size, done] = match;
+    const progress = Number(size) > 0 ? Math.min(100, Math.round((Number(done) / Number(size)) * 100)) : 0;
+    if (Number(complete) === 1 || progress >= 100) {
+      return { progress: 100, complete: true, downloadId: hash, sourcePath: path.join(String(directory || ''), String(name || '')) };
+    }
+    return { progress, downloadId: hash, message: `downloading ${progress}%` };
+  },
+
+  async remove(item, client) {
+    if (!item.download_id || item.download_id === 'pending') return;
+    await xmlrpcCall(client, 'd.erase', [item.download_id]).catch(() => {});
+  },
+};
+
+// ---------------- uTorrent ----------------
+// The Web UI hands out a token per page load; every call has to carry it.
+async function utorrentToken(client) {
+  const base = hostBase(client, 8080);
+  const headers = {};
+  if (client.username || client.password) headers.Authorization = basicAuth(client);
+  const res = await safeFetch(`${base}/gui/token.html`, { headers });
+  if (res.status === 401) throw new Error('uTorrent rejected the credentials');
+  const html = await res.text();
+  const match = /id=["']token["'][^>]*>([^<]+)</i.exec(html);
+  if (!match) throw new Error('uTorrent returned no token — enable the Web UI and check the credentials');
+  return { base, headers, token: match[1].trim() };
+}
+
+async function utorrentCall(client, params) {
+  const { base, headers, token } = await utorrentToken(client);
+  const query = new URLSearchParams({ token, ...params });
+  const res = await safeFetch(`${base}/gui/?${query.toString()}`, { headers });
+  if (!res.ok) throw new Error(`uTorrent returned HTTP ${res.status}`);
+  return res.json();
+}
+
+const utorrent = {
+  async add(item, client) {
+    await utorrentCall(client, { action: 'add-url', s: item.download_url });
+    return { downloadId: 'pending' };
+  },
+
+  async poll(item, client) {
+    const data = await utorrentCall(client, { list: '1' });
+    const torrents = Array.isArray(data?.torrents) ? data.torrents : [];
+    const wanted = String(item.download_id || '');
+    const match = torrents.find((row) => wanted && wanted !== 'pending' && row[0] === wanted)
+      || torrents.find((row) => String(row[2] || '').toLowerCase()
+        .includes(String(item.title || '').toLowerCase().slice(0, 25)))
+      || (torrents.length === 1 ? torrents[0] : null);
+    if (!match) return { progress: 0, message: 'Not visible in uTorrent yet' };
+
+    // Torrent rows are positional: 0 hash, 1 status flags, 2 name, 4 per-mille, 26 save path.
+    const progress = Math.min(100, Math.round(Number(match[4] || 0) / 10));
+    const complete = progress >= 100 || (Number(match[1]) & 16) !== 0;
+    if (complete) {
+      return { progress: 100, complete: true, downloadId: match[0], sourcePath: path.join(String(match[26] || ''), String(match[2] || '')) };
+    }
+    return { progress, downloadId: match[0], message: `downloading ${progress}%` };
+  },
+
+  async remove(item, client) {
+    if (!item.download_id || item.download_id === 'pending') return;
+    await utorrentCall(client, { action: 'remove', hash: item.download_id }).catch(() => {});
+  },
+};
+
+// ---------------- Synology Download Station ----------------
+const synologySessions = new Map();
+
+async function synologySession(client) {
+  const key = sessionKey(client);
+  if (synologySessions.has(key)) return synologySessions.get(key);
+  const query = new URLSearchParams({
+    api: 'SYNO.API.Auth', version: '6', method: 'login',
+    account: client.username || '', passwd: client.password || '',
+    session: 'DownloadStation', format: 'sid',
+  });
+  const res = await safeFetch(`${hostBase(client, 5000)}/webapi/auth.cgi?${query.toString()}`);
+  const data = await res.json().catch(() => ({}));
+  if (!data.success) throw new Error('Download Station rejected the credentials');
+  synologySessions.set(key, data.data.sid);
+  return data.data.sid;
+}
+
+async function synologyCall(client, api, method, params = {}) {
+  const sid = await synologySession(client);
+  const query = new URLSearchParams({ api, version: '2', method, _sid: sid, ...params });
+  const res = await safeFetch(`${hostBase(client, 5000)}/webapi/DownloadStation/task.cgi?${query.toString()}`);
+  const data = await res.json().catch(() => ({}));
+  if (!data.success) {
+    // An expired sid is the common failure; the next call logs in again.
+    synologySessions.delete(sessionKey(client));
+    throw new Error(`Download Station ${method} failed (code ${data.error?.code ?? 'unknown'})`);
+  }
+  return data.data;
+}
+
+const downloadstation = {
+  async add(item, client) {
+    await synologyCall(client, 'SYNO.DownloadStation.Task', 'create', { uri: item.download_url });
+    return { downloadId: 'pending' };
+  },
+
+  async poll(item, client) {
+    const data = await synologyCall(client, 'SYNO.DownloadStation.Task', 'list', { additional: 'detail,transfer' });
+    const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+    const wanted = String(item.download_id || '');
+    const match = tasks.find((task) => wanted && wanted !== 'pending' && String(task.id) === wanted)
+      || tasks.find((task) => String(task.title || '').toLowerCase()
+        .includes(String(item.title || '').toLowerCase().slice(0, 25)))
+      || (tasks.length === 1 ? tasks[0] : null);
+    if (!match) return { progress: 0, message: 'Not visible in Download Station yet' };
+
+    const downloaded = Number(match.additional?.transfer?.size_downloaded || 0);
+    const size = Number(match.size || 0);
+    const progress = size > 0 ? Math.round((downloaded / size) * 100) : 0;
+    if (match.status === 'finished' || match.status === 'seeding') {
+      const destination = match.additional?.detail?.destination || '';
+      return { progress: 100, complete: true, downloadId: String(match.id), sourcePath: path.join(destination, match.title || '') };
+    }
+    if (match.status === 'error') {
+      return { progress, failed: true, error: match.additional?.detail?.error_detail || 'Download Station reported an error' };
+    }
+    return { progress: Math.min(99, progress), downloadId: String(match.id), message: `${match.status || 'downloading'} ${progress}%` };
+  },
+
+  async remove(item, client) {
+    if (!item.download_id || item.download_id === 'pending') return;
+    await synologyCall(client, 'SYNO.DownloadStation.Task', 'delete', { id: item.download_id }).catch(() => {});
+  },
+};
+
+// ---------------- Hadouken ----------------
+async function hadoukenCall(client, method, params = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (client.username || client.password) headers.Authorization = basicAuth(client);
+  const res = await safeFetch(`${hostBase(client, 7070)}/api`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  if (res.status === 401) throw new Error('Hadouken rejected the credentials');
+  if (!res.ok) throw new Error(`Hadouken returned HTTP ${res.status}`);
+  const data = await res.json().catch(() => ({}));
+  if (data.error) throw new Error(`Hadouken: ${data.error.message || 'request failed'}`);
+  return data.result;
+}
+
+const hadouken = {
+  async add(item, client) {
+    const result = await hadoukenCall(client, 'torrent.addUrl', { url: item.download_url });
+    return { downloadId: String(result?.infoHash || result?.hash || '') || 'pending' };
+  },
+
+  async poll(item, client) {
+    const result = await hadoukenCall(client, 'torrent.list', {});
+    const torrents = Array.isArray(result) ? result : [];
+    const wanted = String(item.download_id || '');
+    const match = torrents.find((torrent) => String(torrent.infoHash || torrent.hash || '') === wanted)
+      || (torrents.length === 1 ? torrents[0] : null);
+    if (!match) return { progress: 0, message: 'Not visible in Hadouken yet' };
+
+    const progress = Math.round(Number(match.progress || 0) * 100);
+    if (match.isComplete || progress >= 100) {
+      return {
+        progress: 100, complete: true, downloadId: match.infoHash || match.hash,
+        sourcePath: path.join(String(match.savePath || ''), String(match.name || '')),
+      };
+    }
+    return { progress: Math.min(99, progress), downloadId: match.infoHash || match.hash, message: `downloading ${progress}%` };
+  },
+
+  async remove(item, client) {
+    if (!item.download_id || item.download_id === 'pending') return;
+    await hadoukenCall(client, 'torrent.remove', { infoHash: item.download_id }).catch(() => {});
+  },
+};
+
 export const clientTypes = {
   builtin: { label: 'Built-in Downloader', protocol: 'direct', impl: builtin },
   qbittorrent: { label: 'qBittorrent', protocol: 'torrent', impl: qbittorrent },
   transmission: { label: 'Transmission', protocol: 'torrent', impl: transmission },
   deluge: { label: 'Deluge', protocol: 'torrent', impl: deluge },
+  rtorrent: { label: 'rTorrent', protocol: 'torrent', impl: rtorrent },
+  utorrent: { label: 'uTorrent', protocol: 'torrent', impl: utorrent },
+  downloadstation: { label: 'Synology Download Station', protocol: 'torrent', impl: downloadstation },
+  hadouken: { label: 'Hadouken', protocol: 'torrent', impl: hadouken },
   sabnzbd: { label: 'SABnzbd', protocol: 'usenet', impl: sabnzbd },
   nzbget: { label: 'NZBGet', protocol: 'usenet', impl: nzbget },
 };
 
 export const clientProtocols = {
   usenet: ['nzbget', 'sabnzbd'],
-  torrent: ['qbittorrent', 'transmission', 'deluge'],
+  torrent: ['qbittorrent', 'transmission', 'deluge', 'rtorrent', 'utorrent', 'downloadstation', 'hadouken'],
   direct: ['builtin'],
 };
 
@@ -468,6 +752,38 @@ export async function testClient(client) {
       await delugeLogin(client);
       await delugeCall(client, 'core.get_config');
       return { ok: true, message: 'Connected to Deluge' };
+    } catch (err) {
+      return { ok: false, message: err.message };
+    }
+  }
+  if (client.type === 'rtorrent') {
+    try {
+      const version = await xmlrpcCall(client, 'system.client_version');
+      return { ok: true, message: `Connected to rTorrent ${version ?? ''}`.trim() };
+    } catch (err) {
+      return { ok: false, message: err.message };
+    }
+  }
+  if (client.type === 'utorrent') {
+    try {
+      await utorrentCall(client, { list: '1' });
+      return { ok: true, message: 'Connected to uTorrent' };
+    } catch (err) {
+      return { ok: false, message: err.message };
+    }
+  }
+  if (client.type === 'downloadstation') {
+    try {
+      await synologyCall(client, 'SYNO.DownloadStation.Info', 'getinfo');
+      return { ok: true, message: 'Connected to Download Station' };
+    } catch (err) {
+      return { ok: false, message: err.message };
+    }
+  }
+  if (client.type === 'hadouken') {
+    try {
+      await hadoukenCall(client, 'core.getVersion', {});
+      return { ok: true, message: 'Connected to Hadouken' };
     } catch (err) {
       return { ok: false, message: err.message };
     }

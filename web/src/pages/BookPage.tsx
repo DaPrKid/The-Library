@@ -142,6 +142,8 @@ export default function BookPage() {
           </dl>
           {data.file && <div className="book-file-path" title={data.file.path}>{data.file.path}</div>}
         </section>
+
+        <BookExtras book={data} onChanged={reload} />
       </div>
 
       {searching && (
@@ -297,5 +299,89 @@ function EditBookModal({ book, onClose, onSaved }: { book: Book; onClose: () => 
         </p>
       </form>
     </Modal>
+  );
+}
+
+/** Every file on the shelf, the book's own settings, and its printable editions. */
+function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) {
+  const profiles = useApi(() => api.qualityProfiles(), []);
+  const editions = useApi(() => api.editions(book.id), [book.id]);
+  const [pinning, setPinning] = useState('');
+  const files = book.files && book.files.length ? book.files : (book.file ? [book.file] : []);
+
+  const save = async (patch: Record<string, unknown>) => {
+    try {
+      await api.updateBook(book.id, patch);
+      toast('Book settings saved', 'success');
+      onChanged();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const pin = async (sourceKey: string) => {
+    setPinning(sourceKey);
+    try {
+      await api.pinEdition(book.id, sourceKey);
+      toast('Edition pinned', 'success');
+      editions.reload();
+      onChanged();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setPinning(''); }
+  };
+
+  return (
+    <section className="panel">
+      <h2>Files</h2>
+      {files.length === 0 && <p className="muted small">No file on the shelf yet.</p>}
+      <div className="detail-list">
+        {files.map((file, index) => (
+          <div key={file.id ?? `${file.path}-${index}`}>
+            <dt>{(file.format || '').toUpperCase()} · {formatBytes(file.size)}</dt>
+            <dd>
+              <a className="btn btn-xs" href={bookFileUrl(book.id, file.id)}>Download</a>
+            </dd>
+          </div>
+        ))}
+      </div>
+
+      <h2 style={{ marginTop: 18 }}>Book settings</h2>
+      <div className="form-grid">
+        <label className="field"><span>Media type</span>
+          <select className="input" value={book.media_type || 'ebook'} onChange={(e) => save({ media_type: e.target.value })}>
+            <option value="ebook">Ebook</option>
+            <option value="audiobook">Audiobook</option>
+          </select>
+        </label>
+        <label className="field"><span>Quality profile</span>
+          <select className="input" value={book.quality_profile_id ?? ''}
+            onChange={(e) => save({ quality_profile_id: e.target.value ? Number(e.target.value) : null })}>
+            <option value="">Author / default</option>
+            {(profiles.data || []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+          </select>
+        </label>
+      </div>
+
+      <h2 style={{ marginTop: 18 }}>Editions</h2>
+      <p className="muted small">Pin the printing this book is, so refreshes keep its publisher, pages, ISBN and language.</p>
+      {editions.loading && <Loading />}
+      {editions.data?.warning && <p className="muted small">{editions.data.warning}</p>}
+      {(editions.data?.editions || []).slice(0, 30).map((edition) => (
+        <div key={edition.id} className="match-row">
+          <div className="match-info">
+            <div className="link-strong">{edition.title || book.title}</div>
+            <div className="muted small">
+              {[edition.publisher, edition.publish_date, edition.page_count ? `${edition.page_count} pages` : '', edition.isbn, edition.language]
+                .filter(Boolean).join(' · ') || 'No printing details'}
+            </div>
+          </div>
+          <button className="btn btn-sm" disabled={pinning === edition.source_key || book.edition_key === edition.source_key}
+            onClick={() => pin(edition.source_key)}>
+            {book.edition_key === edition.source_key ? 'Pinned' : pinning === edition.source_key ? 'Pinning…' : 'Use this'}
+          </button>
+        </div>
+      ))}
+      <div className="form-actions">
+        <button className="btn btn-sm btn-ghost" type="button" onClick={() => editions.reload()}>Refresh editions</button>
+      </div>
+    </section>
   );
 }

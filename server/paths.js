@@ -5,11 +5,35 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { getSettings } from './db.js';
+import { all, getSettings } from './db.js';
 
 export const BOOK_EXTENSIONS = ['.epub', '.mobi', '.azw3', '.pdf', '.cbz'];
+// Audiobooks are a folder of tracks as often as a single file, so every track
+// format counts as a book file; the importer decides what to do with the set.
+export const AUDIO_EXTENSIONS = ['.mp3', '.m4b', '.m4a', '.flac', '.ogg', '.opus'];
 
-export const hasBookExtension = (file) => BOOK_EXTENSIONS.includes(path.extname(file).toLowerCase());
+export const hasBookExtension = (file) =>
+  [...BOOK_EXTENSIONS, ...AUDIO_EXTENSIONS].includes(path.extname(file).toLowerCase());
+
+export const isAudioFile = (file) => AUDIO_EXTENSIONS.includes(path.extname(file).toLowerCase());
+
+/**
+ * The folder a book belongs in, honouring a book's own root, then its author's,
+ * then the default for its media type. Falls back to the rootFolder setting so
+ * an install that never created a second root keeps working.
+ */
+export function libraryRoot(book, author) {
+  const roots = all('SELECT * FROM root_folders ORDER BY is_default DESC, id ASC');
+  const byId = (id) => (id ? roots.find((row) => row.id === Number(id)) : null);
+  const direct = byId(book?.root_folder_id) || byId(author?.root_folder_id);
+  if (direct) return direct.path;
+
+  const wanted = book?.media_type === 'audiobook' ? 'audiobook' : 'ebook';
+  const match = roots.find((row) => row.media_type === wanted && row.is_default)
+    || roots.find((row) => row.media_type === wanted)
+    || roots[0];
+  return match?.path || getSettings().rootFolder;
+}
 
 /** Strips characters that are invalid on Windows/SMB shares and trims trailing dots. */
 export const sanitize = (value = '') => String(value)
@@ -26,10 +50,9 @@ export function sanitizePathTemplate(template) {
     .join('/');
 }
 
-export function buildImportPath(book, author, release = {}) {
+function namingRelative(book, author, format) {
   const settings = getSettings();
   const year = (book.release_date || '').slice(0, 4) || 'Unknown Year';
-  const format = (release.format || 'epub').toLowerCase();
   const tokens = {
     '{Author}': sanitize(author?.name || 'Unknown Author'),
     '{Title}': sanitize(book.title),
@@ -38,7 +61,17 @@ export function buildImportPath(book, author, release = {}) {
   };
   let relative = sanitizePathTemplate(settings.namingTemplate || '{Author}/{Title} ({Year})');
   for (const [token, value] of Object.entries(tokens)) relative = relative.split(token).join(value);
-  return path.join(settings.rootFolder, `${relative.replace(/\/{2,}/g, '/')}.${format}`);
+  return relative.replace(/\/{2,}/g, '/');
+}
+
+export function buildImportPath(book, author, release = {}) {
+  const format = (release.format || 'epub').toLowerCase();
+  return path.join(libraryRoot(book, author), `${namingRelative(book, author, format)}.${format}`);
+}
+
+/** A multi-file audiobook is a folder named by the template, with the tracks in it. */
+export function buildAudiobookDir(book, author) {
+  return path.join(libraryRoot(book, author), namingRelative(book, author, 'audiobook'));
 }
 
 /** True when `target` stays inside `root` (blocks ../ escapes and sibling folders). */
