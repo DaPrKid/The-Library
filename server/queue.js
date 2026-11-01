@@ -18,7 +18,7 @@ import { getClientImpl } from './clients.js';
 import { embedBookMetadata } from './embed.js';
 import {
   buildImportPath, buildAudiobookDir, availablePath, hasBookExtension, isInside, libraryRoot, moveFile,
-  pruneEmptyDirs, sanitize,
+  placeFile, pruneEmptyDirs, sanitize,
 } from './paths.js';
 import { notify } from './notify.js';
 import { backupState } from './backup.js';
@@ -275,7 +275,13 @@ export async function importRelease(queueRow, sourcePath, formatHint) {
         importTarget(book, author, { format, fileName: path.basename(file), multiFile }),
         previous?.path
       );
-      await moveFile(file, targetPath);
+      // move by default; a hardlink keeps a torrent seeding, a copy keeps the
+      // download entirely. Both leave the source where it is, so the tidy-up
+      // below only removes folders that really are empty.
+      const placed = await placeFile(file, targetPath, getSettings().importMode || 'move');
+      if (placed.method === 'hardlink') {
+        logEvent('imported', book.title, `Linked ${path.basename(targetPath)} to the download (hardlink)`, book.id);
+      }
       const size = (await fsp.stat(targetPath)).size;
 
       recordImport(book, targetPath, size, format, previous);

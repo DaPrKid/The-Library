@@ -35,6 +35,9 @@ Library → Search release → Download → Import → Available
 - **Quality profiles** — name the formats you accept, the point where upgrading stops, and
   whether a book may be replaced at all. Assign a profile to an author or to one book; anything
   without one follows the global format order.
+- **Release profiles** — words a release must contain, words that rule it out, and words worth a
+  bonus, so the German rip of an English book, a scan next to a retail edition, or a `part 1`
+  dump is filtered before you ever see it, and the words you care about decide what ranks first.
 - **Ebooks and audiobooks side by side** — several root folders, one per media type, so a
   library can store EPUBs on `/books` and audio on `/audiobooks`. A book may hold more than one
   format at once, and a multi-track audiobook is filed as one folder.
@@ -48,8 +51,8 @@ Library → Search release → Download → Import → Available
 - **Indexer limits** — a minimum seeder count, maximum age and maximum size per indexer, plus
   separate audiobook categories. Releases that fail a limit are reported with the reason
   instead of silently disappearing.
-- **Notifications** — webhook and email, plus Gotify, ntfy, Discord, Telegram, Slack, Pushover
-  and a JSON webhook, each with its own event filter.
+- **Notifications** — webhook and email, plus Gotify, ntfy, Discord, Telegram, Slack and
+  Pushover, each with its own event filter and a Test button that reports what it actually did.
 - **Queue & import** — progress polling, automatic import into
   `{Author}/{Title} ({Year})`, configurable naming template, failure states in Activity.
 - **Wanted** — every monitored book that is missing, with one-click manual search.
@@ -64,16 +67,16 @@ Library → Search release → Download → Import → Available
   search, not just logged.
 - **E-readers** — a token-protected OPDS catalogue for Kobo, Kindle, BOOX and KOReader, plus
   Send to Kindle through your own SMTP server.
-- **Notifications** — a JSON webhook and optional email, with separate switches for grabs,
-  imports, upgrades and failures, plus a button that reports what each channel actually did.
 - **Accounts** — an administrator who can change settings, plus viewer accounts.
 - **Calendar** — releases inside a rolling ±90 day window.
 - **History** — grabs, imports, failures and library changes.
 - **Single container** — SQLite database (Node's built-in driver), no external services.
-- **Downloads really move** — when a download completes the file leaves the downloads
-  folder, is unpacked first if it arrived as a zip, and lands under the naming template.
-  Folders are only removed when the import leaves them empty, so a shared client category
-  can never be wiped.
+- **Downloads really move** — when a download completes it is unpacked first if it arrived as
+  a zip, and lands under the naming template. The default import mode **moves** it, so the
+  downloads folder is left clean and is only tidied when a folder is empty, so a shared client
+  category can never be wiped. Choose **hardlink** to give the library and a seeding torrent
+  one file (the same inode, no extra space; it falls back to a move across filesystems) or
+  **copy** to leave the download untouched and spend the space twice.
 - **Interruptible work** — the metadata rewrite records its progress in the database, can be
   cancelled between files, and resumes after a container restart instead of starting over.
 - **Scheduled backups** — a rolling set of database copies in a folder of your choice, pruned
@@ -96,9 +99,11 @@ Library → Search release → Download → Import → Available
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — `npm test` covers the EPUB writer, import and upgrades, moving and unpacking
-  downloads, library scanning, release ranking, SMTP and the HTTP API, and CI runs it on
-  every push.
+- **Tested** — 85 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
+  and unpacking downloads, multi-format and audiobook imports, manual import, library scanning,
+  quality and release profiles, root folders, remote path mapping, indexer limits, editions,
+  notifications, the extra download clients against protocol fakes, SMTP and the HTTP API. CI
+  runs the suite on every push.
 
 ## Quick start
 
@@ -330,8 +335,8 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `SERIES_BUDGET_MS`  | `45000`        | Time per refresh spent filling series gaps from Open Library |
 | `EMBED_METADATA`    | `1`            | Write library metadata into imported EPUB files |
 
-Library root, download folder, naming template and preferred formats are also editable in
-**Settings → General** at runtime.
+Library root, download folder, naming template, import mode and preferred formats are also
+editable in **Settings → General** at runtime.
 
 ### Prowlarr
 
@@ -401,6 +406,14 @@ GET    /automation              POST /automation/search
 GET    /system/status           GET  /system/backup        POST /system/opds-token
 GET    /users                   POST /users                PUT /users/:id/password
 DELETE /users/:id               GET  /system/path-check
+GET|POST /quality-profiles      PUT|DELETE /quality-profiles/:id
+GET|POST /release-profiles      PUT|DELETE /release-profiles/:id
+GET|POST /root-folders          PUT|DELETE /root-folders/:id
+GET|POST /path-mappings         PUT|DELETE /path-mappings/:id
+GET      /notification-types
+GET|POST /notification-targets  PUT|DELETE /notification-targets/:id
+GET      /manual-import         POST /manual-import
+GET      /books/:id/editions    POST /books/:id/edition
 ```
 
 The OPDS catalogue is not under `/api`: it lives at `/opds` and accepts either a browser
@@ -447,8 +460,16 @@ server/
   api.js        REST endpoints
   db.js         Schema, settings, seed data (node:sqlite)
   metadata.js   Open Library lookups
-  indexers.js   Gutenberg / Newznab / Torznab search + XML parsing + ranking
-  clients.js    Built-in downloader, qBittorrent, SABnzbd
+  indexers.js   Gutenberg / Newznab / Torznab search + XML parsing + limits + ranking
+  releaseprofiles.js  Required, excluded and preferred words applied to every search
+  quality.js    Quality profiles: formats, cutoff, upgrade rules
+  roots.js      Root folders per media type, monitor policies
+  remotepaths.js Client path → local path translation
+  clients.js    Built-in downloader, qBittorrent, Transmission, Deluge, rTorrent, uTorrent,
+                Download Station, Hadouken, SABnzbd, NZBGet
+  editions.js   Open Library printings, pinned editions, language preference
+  manual.js     Files in downloads that no book owns
+  notifications.js Gotify, ntfy, Discord, Telegram, Slack, Pushover and JSON webhooks
   grab.js       Shared grab path (queue row + client hand-off)
   autosearch.js Background search: missing books and format upgrades
   queue.js      Download polling, import/naming, history

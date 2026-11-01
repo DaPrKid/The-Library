@@ -293,6 +293,16 @@ CREATE TABLE IF NOT EXISTS book_editions (
   created_at TEXT NOT NULL,
   UNIQUE(book_id, source_key)
 );
+
+CREATE TABLE IF NOT EXISTS release_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  required TEXT NOT NULL DEFAULT '',
+  excluded TEXT NOT NULL DEFAULT '',
+  preferred TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
 `);
 
 // Long jobs (the metadata backfill) live in the database so a restart during a
@@ -368,6 +378,9 @@ const DEFAULTS = {
   rootFolder: paths.library,
   downloadsFolder: paths.downloads,
   namingTemplate: '{Author}/{Title} ({Year})',
+  // move | hardlink | copy. Hardlinks let a torrent keep seeding the file it
+  // already has; copy keeps the download even when a link is impossible.
+  importMode: 'move',
   preferredFormat: 'epub,mobi,azw3,pdf',
   autoSearch: 'true',
   autoSearchInterval: '60',

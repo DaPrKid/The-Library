@@ -15,6 +15,9 @@ import { listProfiles, createProfile, updateProfile, deleteProfile, profileFor }
 import { listRoots, createRoot, updateRoot, deleteRoot, applyMonitorPolicy } from './roots.js';
 import { listMappings, createMapping, updateMapping, deleteMapping } from './remotepaths.js';
 import { listTargets, createTarget, updateTarget, deleteTarget, testTargets, notificationTypes } from './notifications.js';
+import {
+  listReleaseProfiles, createReleaseProfile, updateReleaseProfile, deleteReleaseProfile,
+} from './releaseprofiles.js';
 import { listCandidates, applyManualImport, importTargets } from './manual.js';
 import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './editions.js';
 import { grabRelease } from './grab.js';
@@ -850,6 +853,23 @@ api.delete('/quality-profiles/:id', adminOnly, wrap(async (req, res) => {
   res.json(deleteProfile(req.params.id));
 }));
 
+// ---------------- release profiles ----------------
+api.get('/release-profiles', (_req, res) => {
+  res.json(listReleaseProfiles());
+});
+
+api.post('/release-profiles', adminOnly, wrap(async (req, res) => {
+  res.status(201).json(createReleaseProfile(req.body || {}));
+}));
+
+api.put('/release-profiles/:id', adminOnly, wrap(async (req, res) => {
+  res.json(updateReleaseProfile(req.params.id, req.body || {}));
+}));
+
+api.delete('/release-profiles/:id', adminOnly, wrap(async (req, res) => {
+  res.json(deleteReleaseProfile(req.params.id));
+}));
+
 // ---------------- root folders ----------------
 api.get('/root-folders', (_req, res) => {
   res.json(listRoots());
@@ -948,7 +968,7 @@ api.get('/settings', (_req, res) => {
 });
 
 api.put('/settings', adminOnly, (req, res) => {
-  const allowed = ['rootFolder', 'downloadsFolder', 'namingTemplate', 'preferredFormat', 'autoSearch',
+  const allowed = ['rootFolder', 'downloadsFolder', 'namingTemplate', 'importMode', 'preferredFormat', 'autoSearch',
     'autoSearchInterval', 'autoSearchRetryHours', 'cutoffFormat', 'notifyWebhook', 'notifyEmail',
     'smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'kindleEmail',
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',

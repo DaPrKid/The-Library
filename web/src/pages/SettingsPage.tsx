@@ -31,6 +31,7 @@ export default function SettingsPage() {
           <GeneralSettings />
           <QualityProfiles />
           <RootFolders />
+          <ReleaseProfiles />
         </>
       )}
       {tab === 'maintenance' && <MaintenanceSettings />}
@@ -96,6 +97,19 @@ function GeneralSettings() {
           <span>Downloads folder</span>
           <input className="input" value={form.downloadsFolder} onChange={set('downloadsFolder')} />
           <small className="muted">Scratch space for in-progress downloads (usually <code>/downloads</code>).</small>
+        </label>
+        <label className="field">
+          <span>Import mode</span>
+          <select className="input" value={form.importMode} onChange={(e) => setForm({ ...form, importMode: e.target.value })}>
+            <option value="move">Move — the file leaves the downloads folder</option>
+            <option value="hardlink">Hardlink — library and torrent share one file</option>
+            <option value="copy">Copy — the download is kept, using twice the space</option>
+          </select>
+          <small className="muted">
+            A hardlink lets a torrent keep seeding what it already has; it needs the downloads
+            folder and the library on the same filesystem, and otherwise falls back to a move.
+            Copy leaves the download in place even across disks.
+          </small>
         </label>
         <label className="field">
           <span>File naming template</span>
@@ -661,6 +675,113 @@ function RootFolders() {
         </label>
         <div className="form-actions">
           <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : '+ Add root folder'}</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+/** Words a release must contain, must not contain, or is rewarded for. */
+function ReleaseProfiles() {
+  const { data, error, loading, reload } = useApi(() => api.releaseProfiles(), []);
+  const [form, setForm] = useState({ name: '', required: '', excluded: '', preferred: '' });
+  const [saving, setSaving] = useState(false);
+
+  const terms = (value: string) => value.split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await api.createReleaseProfile({
+        name: form.name,
+        required: terms(form.required),
+        excluded: terms(form.excluded),
+        preferred: terms(form.preferred),
+      });
+      setForm({ name: '', required: '', excluded: '', preferred: '' });
+      toast('Release profile saved', 'success');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSaving(false); }
+  };
+
+  const toggle = async (profile: { id: number; enabled: boolean }) => {
+    try {
+      await api.updateReleaseProfile(profile.id, { enabled: !profile.enabled });
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const remove = async (profile: { id: number; name: string }) => {
+    if (!confirm(`Delete release profile "${profile.name}"?`)) return;
+    try {
+      await api.deleteReleaseProfile(profile.id);
+      toast('Release profile deleted', 'success');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  return (
+    <section className="panel">
+      <h2>Release profiles</h2>
+      <p className="muted small">
+        Rules every search has to pass. An excluded word rules a release out, a required word means
+        at least one must appear, and preferred words add score — write <code>retail:25</code> to
+        give a word a weight other than 10.
+      </p>
+      {error && <div className="alert alert-error">{error}</div>}
+      {loading && <Loading />}
+      {!loading && (data || []).length > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr><th>Profile</th><th>Must contain</th><th>Must not contain</th><th>Preferred</th><th /></tr>
+            </thead>
+            <tbody>
+              {(data || []).map((profile) => (
+                <tr key={profile.id}>
+                  <td className="cell-title">
+                    {profile.name} {!profile.enabled && <span className="chip chip-muted">Off</span>}
+                  </td>
+                  <td className="muted small">{profile.required.join(', ') || '—'}</td>
+                  <td className="muted small">{profile.excluded.join(', ') || '—'}</td>
+                  <td className="muted small">{profile.preferred.join(', ') || '—'}</td>
+                  <td className="cell-actions">
+                    <button className="btn btn-xs" type="button" onClick={() => toggle(profile)}>
+                      {profile.enabled ? 'Disable' : 'Enable'}
+                    </button>
+                    <button className="btn btn-xs btn-danger-ghost" type="button" onClick={() => remove(profile)}>
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <form className="form-grid" onSubmit={create}>
+        <label className="field"><span>Name</span>
+          <input className="input" required value={form.name} placeholder="No scans"
+            onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        </label>
+        <label className="field"><span>Must contain (any of)</span>
+          <input className="input" value={form.required} placeholder="epub, retail"
+            onChange={(e) => setForm({ ...form, required: e.target.value })} />
+        </label>
+        <label className="field"><span>Must not contain</span>
+          <input className="input" value={form.excluded} placeholder="scan, german"
+            onChange={(e) => setForm({ ...form, excluded: e.target.value })} />
+        </label>
+        <label className="field"><span>Preferred (score)</span>
+          <input className="input" value={form.preferred} placeholder="retail:25, illustrated"
+            onChange={(e) => setForm({ ...form, preferred: e.target.value })} />
+        </label>
+        <div className="form-actions field-full">
+          <button className="btn btn-primary" type="submit" disabled={saving}>
+            {saving ? 'Saving…' : 'Add profile'}
+          </button>
         </div>
       </form>
     </section>

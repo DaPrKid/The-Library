@@ -1,6 +1,7 @@
 // Indexers: Project Gutenberg (built-in, keyless), Newznab and Torznab.
 import { get, getSettings, run, now } from './db.js';
 import { profileFormats } from './quality.js';
+import { enabledReleaseProfiles, preferredScore, releaseProfileReason } from './releaseprofiles.js';
 import { blockedGuids } from './blocklist.js';
 import { notify } from './notify.js';
 import { searchProwlarr } from './prowlarr.js';
@@ -93,6 +94,11 @@ export function rankReleases(releases, preferredFormat, priorities = new Map(), 
     const al = langRank(a);
     const bl = langRank(b);
     if (al !== bl) return al - bl;
+    // Preferred words outrank the retail/scan guess: a term the person chose is
+    // a stronger signal than one this file infers from the title.
+    const ab = Number(a.profileScore || 0);
+    const bb = Number(b.profileScore || 0);
+    if (ab !== bb) return bb - ab;
     const aq = releaseQuality(a);
     const bq = releaseQuality(b);
     if (aq !== bq) return aq - bq;
@@ -336,17 +342,25 @@ export async function searchAll(indexers, query, options = {}) {
     indexerRow: r.indexer,
   })));
 
+  const profiles = options.releaseProfiles ?? enabledReleaseProfiles();
   const kept = [];
   const rejections = [];
   let blockedCount = 0;
   for (const release of found) {
     if (blocked.has(release.guid)) { blockedCount += 1; continue; }
+    const profileReason = releaseProfileReason(release, profiles);
+    if (profileReason) {
+      rejections.push({ title: release.title, indexer: release.indexerName, reason: profileReason });
+      continue;
+    }
     const reason = rejectReason(release, { formats, indexer: release.indexerRow, mediaType, settings });
     if (reason) {
       rejections.push({ title: release.title, indexer: release.indexerName, reason });
       continue;
     }
     const { indexerRow, ...clean } = release;
+    // The score travels with the release so ranking never needs the profiles again.
+    clean.profileScore = preferredScore(release, profiles);
     kept.push(clean);
   }
 

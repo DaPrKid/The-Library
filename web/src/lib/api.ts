@@ -239,10 +239,21 @@ export interface DownloadClient {
   enabled: boolean;
 }
 
+export interface ReleaseProfile {
+  id: number;
+  name: string;
+  required: string[];
+  excluded: string[];
+  preferred: string[];
+  enabled: boolean;
+  created_at: string;
+}
+
 export interface Settings {
   rootFolder: string;
   downloadsFolder: string;
   namingTemplate: string;
+  importMode: string;
   preferredFormat: string;
   autoSearch: string;
   autoSearchInterval: string;
@@ -564,6 +575,13 @@ export const api = {
   updateProfile: (id: number, body: { name?: string; formats?: string[]; cutoff?: string; upgradeAllowed?: boolean; isDefault?: boolean }) =>
     request<QualityProfile>(`/quality-profiles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteProfile: (id: number) => request<{ ok: boolean }>(`/quality-profiles/${id}`, { method: 'DELETE' }),
+
+  releaseProfiles: () => request<ReleaseProfile[]>('/release-profiles'),
+  createReleaseProfile: (body: { name: string; required?: string[]; excluded?: string[]; preferred?: string[]; enabled?: boolean }) =>
+    request<ReleaseProfile>('/release-profiles', { method: 'POST', body: JSON.stringify(body) }),
+  updateReleaseProfile: (id: number, body: { name?: string; required?: string[]; excluded?: string[]; preferred?: string[]; enabled?: boolean }) =>
+    request<ReleaseProfile>(`/release-profiles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteReleaseProfile: (id: number) => request<{ ok: boolean }>(`/release-profiles/${id}`, { method: 'DELETE' }),
 
   rootFolders: () => request<RootFolder[]>('/root-folders'),
   createRootFolder: (body: { path: string; mediaType?: 'ebook' | 'audiobook'; isDefault?: boolean }) =>

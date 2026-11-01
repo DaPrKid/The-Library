@@ -5,7 +5,13 @@ import { Loading, Modal, StatusBadge, toast } from './ui';
 
 /** Manual release search for a single book, with a grab action per release. */
 export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; bookTitle: string; onClose: () => void }) {
-  const [state, setState] = useState<{ query: string; releases: Release[]; rejected: number; errors: { indexer: string; error: string }[] } | null>(null);
+  const [state, setState] = useState<{
+    query: string;
+    releases: Release[];
+    rejected: number;
+    rejections?: { title: string; indexer: string; reason: string }[];
+    errors: { indexer: string; error: string }[];
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [grabbing, setGrabbing] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -58,7 +64,21 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
             </div>
           )}
           {state.rejected > 0 && (
-            <p className="muted small">{state.rejected} release(s) hidden because their format is not in your preferred formats.</p>
+            <details className="rejections">
+              <summary className="muted small">
+                {state.rejected} release(s) skipped — see why
+              </summary>
+              <ul className="rejections-list" style={{ maxHeight: 170, overflow: 'auto', margin: '6px 0 0', paddingLeft: 18 }}>
+                {(state.rejections || []).map((row, index) => (
+                  <li key={`${row.indexer}-${index}`} className="small">
+                    <span className="muted">{row.indexer}</span> · {row.title} — <strong>{row.reason}</strong>
+                  </li>
+                ))}
+                {(state.rejections || []).length === 0 && (
+                  <li className="muted small">No reasons were recorded for these.</li>
+                )}
+              </ul>
+            </details>
           )}
           <p className="muted small">{state.releases.length} release(s) for “{state.query}”. Edit the terms above if this edition is not listed.</p>
           {state.releases.length === 0 ? (
