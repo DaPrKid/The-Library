@@ -44,6 +44,21 @@ export function enabledReleaseProfiles() {
 }
 
 /**
+ * The profiles that apply to one search. A book's own choice wins over its
+ * author's, and an author's wins over the global set; an assigned profile that
+ * has been switched off leaves the global rules in force rather than silently
+ * letting everything through.
+ */
+export function releaseProfilesFor({ book = null, author = null } = {}) {
+  const assigned = book?.release_profile_id ?? author?.release_profile_id ?? null;
+  if (assigned) {
+    const profile = findReleaseProfile(assigned);
+    if (profile?.enabled) return [profile];
+  }
+  return enabledReleaseProfiles();
+}
+
+/**
  * A preferred term is `retail` (worth 10) or `illustrated:25`; the number lets a
  * term that really matters outrank a cosmetic one.
  */

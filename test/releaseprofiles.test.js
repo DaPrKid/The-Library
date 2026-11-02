@@ -116,3 +116,33 @@ test('a search reports the profile that skipped a release', async () => {
 
   await new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); });
 });
+
+test('an assigned profile replaces the global set for its author or book', async () => {
+  const { releaseProfilesFor } = await import('../server/releaseprofiles.js');
+  const { run, now } = await import('../server/db.js');
+
+  const authorProfile = createReleaseProfile({ name: 'Author scoped', excluded: ['aa'] });
+  const bookProfile = createReleaseProfile({ name: 'Book scoped', excluded: ['bb'] });
+  const authorId = Number(run(
+    'INSERT INTO authors(foreign_id, name, sort_name, monitored, release_profile_id, added_at) VALUES(?,?,?,1,?,?)',
+    'OL-SCOPED', 'Scoped Author', 'Scoped Author', authorProfile.id, now()
+  ).lastInsertRowid);
+  const bookId = Number(run(
+    'INSERT INTO books(author_id, foreign_id, title, sort_title, monitored, status, release_profile_id, added_at) VALUES(?,?,?,?,1,?,?,?)',
+    authorId, 'OL-SCOPED-W', 'Scoped Book', 'scoped book', 'wanted', bookProfile.id, now()
+  ).lastInsertRowid);
+
+  const book = { id: bookId, release_profile_id: bookProfile.id, author_id: authorId };
+  const author = { id: authorId, release_profile_id: authorProfile.id };
+
+  assert.deepEqual(releaseProfilesFor({ author }).map((row) => row.id), [authorProfile.id]);
+  // The book's own choice wins over its author's.
+  assert.deepEqual(releaseProfilesFor({ book, author }).map((row) => row.id), [bookProfile.id]);
+  // Anything without an assignment still gets every enabled profile.
+  assert.ok(releaseProfilesFor({ author: {} }).length >= 3);
+
+  // Switching the assigned profile off leaves the global rules in force, rather
+  // than silently letting every release through.
+  updateReleaseProfile(bookProfile.id, { enabled: false });
+  assert.ok(releaseProfilesFor({ book }).length >= 3);
+});

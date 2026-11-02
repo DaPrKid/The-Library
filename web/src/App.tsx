@@ -22,6 +22,10 @@ export default function App() {
   const me = useApi(() => api.me(), []);
   const counts = health.data?.counts;
   const username = me.data?.user.username;
+  const role = me.data?.user.role;
+  // Settings change what the whole container does, so a viewer does not see the
+  // tab at all — the API refuses those writes anyway.
+  const items = nav.filter((item) => item.to !== '/settings' || role === 'admin');
 
   return (
     <div className="shell">
@@ -35,7 +39,7 @@ export default function App() {
         </div>
 
         <nav className="nav">
-          {nav.map((item) => (
+          {items.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end}
               className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}>
               <span className="nav-icon">{item.icon}</span>

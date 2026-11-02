@@ -38,6 +38,8 @@ Library → Search release → Download → Import → Available
 - **Release profiles** — words a release must contain, words that rule it out, and words worth a
   bonus, so the German rip of an English book, a scan next to a retail edition, or a `part 1`
   dump is filtered before you ever see it, and the words you care about decide what ranks first.
+  Every enabled profile applies to every search, or a profile can be assigned to one author or one
+  book when the rules are not universal.
 - **Ebooks and audiobooks side by side** — several root folders, one per media type, so a
   library can store EPUBs on `/books` and audio on `/audiobooks`. A book may hold more than one
   format at once, and a multi-track audiobook is filed as one folder.
@@ -48,6 +50,8 @@ Library → Search release → Download → Import → Available
   then prefer releases in that language.
 - **Manual import** — files sitting in downloads that no book owns are listed with their best
   guessed book; pick one and the file is moved into the library like a finished download.
+- **Import lists** — paste a Goodreads or StoryGraph CSV export (or choose the file), preview what
+  is new against your shelf, then add the missing rows as wanted books in one go.
 - **Indexer limits** — a minimum seeder count, maximum age and maximum size per indexer, plus
   separate audiobook categories. Releases that fail a limit are reported with the reason
   instead of silently disappearing.
@@ -55,9 +59,15 @@ Library → Search release → Download → Import → Available
   Pushover, each with its own event filter and a Test button that reports what it actually did.
 - **Queue & import** — progress polling, automatic import into
   `{Author}/{Title} ({Year})`, configurable naming template, failure states in Activity.
-- **Wanted** — every monitored book that is missing, with one-click manual search.
+- **Wanted** — every monitored book that is missing, with one-click manual search and the reason
+  the last automatic search gave up.
 - **Automatic search** — a background worker searches missing monitored books, grabs the best
-  release in your preferred format and cools down books that have no release yet.
+  release in your preferred format and cools down books that have no release yet. A book that
+  finds nothing records why — no releases, everything the wrong format, or excluded by a named
+  profile — and every run that looked at something writes a History row.
+- **Scheduled author refresh** — monitored authors are checked again every day by default, so a
+  new book by someone you follow appears in Wanted and on the calendar without pressing Refresh.
+  The interval is a setting, and `0` turns it off for a purely manual library.
 - **Upgrades** — set a format cutoff (EPUB by default) and the background search replaces a PDF
   or MOBI with a better edition when one appears, deleting the file it replaced.
 - **Library management** — scan the books folder to adopt files Shelfarr did not download,
@@ -67,7 +77,8 @@ Library → Search release → Download → Import → Available
   search, not just logged.
 - **E-readers** — a token-protected OPDS catalogue for Kobo, Kindle, BOOX and KOReader, plus
   Send to Kindle through your own SMTP server.
-- **Accounts** — an administrator who can change settings, plus viewer accounts.
+- **Accounts** — an administrator who can change settings, plus read-only viewer accounts that
+  can browse, search and download but whose every change is refused by the API.
 - **Calendar** — releases inside a rolling ±90 day window.
 - **History** — grabs, imports, failures and library changes.
 - **Single container** — SQLite database (Node's built-in driver), no external services.
@@ -99,11 +110,12 @@ Library → Search release → Download → Import → Available
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — 85 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
-  and unpacking downloads, multi-format and audiobook imports, manual import, library scanning,
-  quality and release profiles, root folders, remote path mapping, indexer limits, editions,
-  notifications, the extra download clients against protocol fakes, SMTP and the HTTP API. CI
-  runs the suite on every push.
+- **Tested** — 112 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
+  and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
+  library scanning, quality and release profiles (including scoping), the scheduled author
+  refresh, root folders, remote path mapping, indexer limits, editions, notifications, the extra
+  download clients against protocol fakes, SMTP, the viewer/administrator split and the HTTP API.
+  CI runs the suite on every push.
 
 ## Quick start
 
@@ -331,12 +343,16 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `SOURCE_TIMEOUT`    | `15000`        | Wikidata/Wikipedia request timeout in ms       |
 | `WIKIDATA_SPARQL_URL` | `https://query.wikidata.org/sparql` | SPARQL endpoint        |
 | `AUTO_SEARCH_START_DELAY_MS` | `60000` | Wait before the first automatic search at boot |
+| `AUTHOR_REFRESH_BATCH` | `3` | Authors checked per scheduled refresh |
+| `AUTHOR_REFRESH_CHECK_MS` | `600000` | How often the refresh worker looks for due authors |
+| `AUTHOR_REFRESH_START_DELAY_MS` | `120000` | Wait before the first scheduled refresh at boot |
 | `GOOGLE_BOOKS_KEY`  | empty          | Optional Google Books API key; adds a description/cover source |
 | `SERIES_BUDGET_MS`  | `45000`        | Time per refresh spent filling series gaps from Open Library |
 | `EMBED_METADATA`    | `1`            | Write library metadata into imported EPUB files |
 
-Library root, download folder, naming template, import mode and preferred formats are also
-editable in **Settings → General** at runtime.
+Library root, download folder, naming template, import mode, preferred formats, the automatic
+search interval and the author refresh interval are also editable in **Settings → General** at
+runtime.
 
 ### Prowlarr
 
@@ -402,7 +418,7 @@ GET    /system/tokens           POST /system/tokens           DELETE /system/tok
 GET|POST /indexers              PUT|DELETE /indexers/:id   POST /indexers/test
 GET|POST /clients               PUT|DELETE /clients/:id    POST /clients/test
 GET|PUT /settings               POST /system/prune
-GET    /automation              POST /automation/search
+GET    /automation              POST /automation/search   POST /automation/refresh-authors
 GET    /system/status           GET  /system/backup        POST /system/opds-token
 GET    /users                   POST /users                PUT /users/:id/password
 DELETE /users/:id               GET  /system/path-check
@@ -412,7 +428,8 @@ GET|POST /root-folders          PUT|DELETE /root-folders/:id
 GET|POST /path-mappings         PUT|DELETE /path-mappings/:id
 GET      /notification-types
 GET|POST /notification-targets  PUT|DELETE /notification-targets/:id
-GET      /manual-import         POST /manual-import
+GET|POST /manual-import         POST /manual-import
+POST   /import-lists/preview  POST /import-lists/apply
 GET      /books/:id/editions    POST /books/:id/edition
 ```
 
@@ -433,9 +450,11 @@ only revoked. Revoking invalidates it immediately.
 
 ## Notes and limitations
 
-- **Accounts are all-or-nothing.** The administrator can add viewer accounts, but a viewer
-  sees and can change the whole library; there are no per-library permissions. Neither role
-  should be exposed to the internet without a TLS reverse proxy in front of it.
+- **Viewers are read-only, but there are no per-library permissions.** A viewer can browse the
+  library, search releases and download files; adding, editing, grabbing, importing and changing
+  settings are refused with a 403, and the Settings tab is hidden from them. Every viewer still
+  sees the whole library, so do not expose the sign-in page to the internet without a TLS reverse
+  proxy in front of it.
 - **The OPDS token is a bearer credential.** Anyone holding it can download every book, so
   treat it like a password and rotate it in **Settings → Maintenance** if it leaks.
 - **No DRM handling.** Release files are imported as-is.
@@ -469,9 +488,11 @@ server/
                 Download Station, Hadouken, SABnzbd, NZBGet
   editions.js   Open Library printings, pinned editions, language preference
   manual.js     Files in downloads that no book owns
+  importlists.js Goodreads/StoryGraph CSV parsing, preview and import
   notifications.js Gotify, ntfy, Discord, Telegram, Slack, Pushover and JSON webhooks
   grab.js       Shared grab path (queue row + client hand-off)
-  autosearch.js Background search: missing books and format upgrades
+  autosearch.js Background search: missing books, upgrades and why a book was skipped
+  authorrefresh.js Scheduled bibliography refresh and its worker
   queue.js      Download polling, import/naming, history
   paths.js      Naming template, path safety, tidying empty folders
   blocklist.js  Releases that must never be grabbed again

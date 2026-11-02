@@ -369,6 +369,20 @@ export async function searchAll(indexers, query, options = {}) {
   return { releases, errors, blocked: blockedCount, rejections };
 }
 
+/**
+ * One line explaining why a set of releases was skipped, for the automatic
+ * search, which has nowhere to show a per-release list.
+ */
+export function summarizeRejections(rejections = []) {
+  const counts = new Map();
+  for (const row of rejections) counts.set(row.reason, (counts.get(row.reason) || 0) + 1);
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 2)
+    .map(([reason, count]) => (count > 1 ? `${reason} (×${count})` : reason))
+    .join('; ');
+}
+
 export async function testIndexer(indexer) {
   try {
     const releases = await searchIndexer({ ...indexer, enabled: 1 }, 'the time machine');

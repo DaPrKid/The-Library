@@ -20,7 +20,9 @@ export interface Author {
   file_count?: number;
   quality_profile_id?: number | null;
   root_folder_id?: number | null;
+  release_profile_id?: number | null;
   monitor_policy?: 'all' | 'future' | 'missing' | 'none';
+  last_refresh_at?: string | null;
 }
 
 export interface BookFile {
@@ -55,7 +57,10 @@ export interface Book {
   media_type?: 'ebook' | 'audiobook';
   quality_profile_id?: number | null;
   root_folder_id?: number | null;
+  release_profile_id?: number | null;
   edition_key?: string | null;
+  // Why the last automatic search grabbed nothing, when it did not.
+  last_search_reason?: string | null;
   file_path?: string;
   file_size?: number;
   file_format?: string;
@@ -80,8 +85,29 @@ export interface AutoSearchResult {
   notFound: number;
   failed: number;
   titles: string[];
+  reasons?: string[];
   errors: string[];
   finishedAt?: string;
+}
+
+export interface AuthorRefreshResult {
+  skipped?: string;
+  checked: number;
+  refreshed: number;
+  added: number;
+  failed: number;
+  authors: string[];
+  errors: string[];
+  finishedAt?: string;
+}
+
+export interface AuthorRefreshState {
+  enabled: boolean;
+  intervalHours: number;
+  batchSize: number;
+  running: boolean;
+  lastRunAt: string | null;
+  lastResult: AuthorRefreshResult | null;
 }
 
 export interface AutomationState {
@@ -92,6 +118,7 @@ export interface AutomationState {
   running: boolean;
   lastRunAt: string | null;
   lastResult: AutoSearchResult | null;
+  authorRefresh?: AuthorRefreshState;
 }
 
 export interface Release {
@@ -258,6 +285,7 @@ export interface Settings {
   autoSearch: string;
   autoSearchInterval: string;
   autoSearchRetryHours: string;
+  refreshIntervalHours: string;
   cutoffFormat: string;
   notifyWebhook: string;
   notifyEmail: string;
@@ -421,6 +449,39 @@ export interface UserAccount {
   created_at?: string;
 }
 
+export interface ImportListRecord {
+  line: number;
+  title: string;
+  author: string;
+  isbn: string;
+  shelf: string;
+}
+
+export interface ImportListPreviewItem extends ImportListRecord {
+  status: 'new' | 'in-library';
+  bookId?: number;
+  matchedTitle?: string;
+}
+
+export interface ImportListPreview {
+  source: string;
+  items: ImportListPreviewItem[];
+  summary: { rows: number; inLibrary: number; newBooks: number };
+}
+
+export interface ImportListResult {
+  added: number;
+  skipped: number;
+  failed: number;
+  truncated: boolean;
+  items: (ImportListRecord & {
+    status: string;
+    bookId?: number;
+    matchedTitle?: string;
+    error?: string;
+  })[];
+}
+
 const BASE = '/api';
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -494,6 +555,7 @@ export const api = {
       releases: Release[];
       rejected: number;
       rejections?: { title: string; indexer: string; reason: string }[];
+      releaseProfiles?: { id: number; name: string }[];
       profile?: { id: number; name: string } | null;
       errors: { indexer: string; error: string }[];
     }>(
@@ -631,6 +693,12 @@ export const api = {
   automation: () => request<AutomationState>('/automation'),
   runAutoSearch: (limit = 5) =>
     request<AutoSearchResult>('/automation/search', { method: 'POST', body: JSON.stringify({ limit }) }),
+  runAuthorRefresh: () => request<AuthorRefreshResult>('/automation/refresh-authors', { method: 'POST' }),
+
+  previewImportList: (csv: string) =>
+    request<ImportListPreview>('/import-lists/preview', { method: 'POST', body: JSON.stringify({ csv }) }),
+  applyImportList: (records: ImportListRecord[], monitor = true) =>
+    request<ImportListResult>('/import-lists/apply', { method: 'POST', body: JSON.stringify({ records, monitor }) }),
 
   settings: () => request<Settings>('/settings'),
   updateSettings: (body: Partial<Settings>) => request<Settings>('/settings', { method: 'PUT', body: JSON.stringify(body) }),

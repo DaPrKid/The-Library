@@ -1,13 +1,32 @@
 import { useEffect, useState } from 'react';
 import { api, relativeTime } from '../lib/api';
 import type {
-  DownloadClient, Indexer, NotificationTarget, NotificationType, PathMapping, QualityProfile, RootFolder, Settings,
+  DownloadClient, ImportListPreview, ImportListPreviewItem, ImportListResult, Indexer, NotificationTarget, NotificationType,
+  PathMapping, QualityProfile, RootFolder, Settings,
 } from '../lib/api';
 import { Loading, Modal, toast, useApi } from '../components/ui';
 import { MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
 
 export default function SettingsPage() {
   const [tab, setTab] = useState<'general' | 'maintenance' | 'notifications' | 'indexers' | 'clients' | 'users'>('general');
+  const me = useApi(() => api.me(), []);
+
+  if (me.data && me.data.user.role !== 'admin') {
+    return (
+      <div className="page">
+        <header className="page-header">
+          <div>
+            <h1>Settings</h1>
+            <p className="muted small">Library paths, indexers and download clients.</p>
+          </div>
+        </header>
+        <div className="alert">
+          Settings are read-only for viewer accounts. Sign in as an administrator to change them.
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="page">
       <header className="page-header">
@@ -32,6 +51,7 @@ export default function SettingsPage() {
           <QualityProfiles />
           <RootFolders />
           <ReleaseProfiles />
+          <ImportLists />
         </>
       )}
       {tab === 'maintenance' && <MaintenanceSettings />}
@@ -54,6 +74,7 @@ function GeneralSettings() {
   const [saving, setSaving] = useState(false);
   const automation = useApi(() => api.automation(), []);
   const [running, setRunning] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => { if (data) setForm(data); }, [data]);
 
@@ -72,6 +93,21 @@ function GeneralSettings() {
       automation.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setRunning(false); }
+  };
+
+  /** One batch of the scheduled bibliography refresh, on demand. */
+  const refreshAuthors = async () => {
+    setRefreshing(true);
+    try {
+      const res = await api.runAuthorRefresh();
+      if (res.skipped) toast(res.skipped, 'info');
+      else toast(res.added
+        ? `Checked ${res.checked} author(s) and found ${res.added} new book(s)`
+        : `Checked ${res.checked} author(s): nothing new`,
+        res.added ? 'success' : 'info');
+      automation.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setRefreshing(false); }
   };
 
   const save = async (event: React.FormEvent) => {
@@ -153,6 +189,31 @@ function GeneralSettings() {
             <small className="muted">Hours before a book with no release is searched again.</small>
           </label>
         </div>
+        <div className="field-row">
+          <label className="field">
+            <span>Refresh author catalogues</span>
+            <select className="input" value={form.refreshIntervalHours}
+              onChange={(e) => setForm({ ...form, refreshIntervalHours: e.target.value })}>
+              <option value="0">Off — only when I press Refresh</option>
+              <option value="12">Every 12 hours</option>
+              <option value="24">Every day</option>
+              <option value="72">Every 3 days</option>
+              <option value="168">Every week</option>
+            </select>
+            <small className="muted">Checks monitored authors for newly published books, so Wanted and the calendar stay current.</small>
+          </label>
+        </div>
+        <div className="automation-run">
+          <button className="btn" type="button" onClick={refreshAuthors} disabled={refreshing}>
+            {refreshing ? 'Refreshing…' : 'Refresh authors now'}
+          </button>
+          <span className="muted small">
+            {automation.data?.authorRefresh?.lastRunAt
+              ? `Last refresh ${relativeTime(automation.data.authorRefresh.lastRunAt)} · ${automation.data.authorRefresh.lastResult?.added ?? 0} new book(s)`
+              : 'No scheduled refresh has run yet.'}
+          </span>
+        </div>
+
         <div className="automation-run">
           <button className="btn" type="button" onClick={runNow} disabled={running}>
             {running ? 'Searching…' : 'Run search now'}
@@ -959,3 +1020,125 @@ function PathMappings() {
   );
 }
 
+
+/**
+ * Import lists: paste a Goodreads or StoryGraph export and add the shelf as
+ * wanted books. Preview writes nothing; Import looks each row up on Open
+ * Library and adds the ones that are new.
+ */
+function ImportLists() {
+  const [csv, setCsv] = useState('');
+  const [preview, setPreview] = useState<ImportListPreview | null>(null);
+  const [result, setResult] = useState<ImportListResult | null>(null);
+  const [monitor, setMonitor] = useState(true);
+  const [busy, setBusy] = useState('');
+
+  const loadFile = async (file?: File | null) => {
+    if (!file) return;
+    try {
+      setCsv(await file.text());
+      setPreview(null);
+      setResult(null);
+      toast(`Loaded ${file.name} — press Preview`, 'info');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const runPreview = async () => {
+    if (!csv.trim()) { toast('Choose or paste a CSV export first', 'error'); return; }
+    setBusy('preview');
+    try {
+      const data = await api.previewImportList(csv);
+      setPreview(data);
+      setResult(null);
+      toast(`${data.summary.newBooks} new book(s) of ${data.summary.rows} rows`, 'info');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const runImport = async () => {
+    if (!preview) return;
+    const fresh = preview.items.filter((item) => item.status === 'new');
+    if (!fresh.length) { toast('Every book in this list is already in the library', 'info'); return; }
+    setBusy('apply');
+    try {
+      const data = await api.applyImportList(fresh, monitor);
+      setResult(data);
+      setPreview(null);
+      toast(`Added ${data.added} book(s)${data.failed ? `, ${data.failed} could not be matched` : ''}`,
+        data.added ? 'success' : 'info');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const rows = (result?.items ?? preview?.items ?? []) as (ImportListPreviewItem & { error?: string })[];
+
+  return (
+    <section className="panel">
+      <h2>Import lists</h2>
+      <p className="muted small">
+        Paste a Goodreads or StoryGraph CSV export, or choose the file, to add a shelf as wanted books.
+        Preview changes nothing; Import looks each row up on Open Library and adds the ones that are new.
+      </p>
+      <label className="field">
+        <span>CSV file</span>
+        <input className="input" type="file" accept=".csv,text/csv"
+          onChange={(event) => loadFile(event.target.files?.[0])} />
+      </label>
+      <label className="field">
+        <span>…or paste it</span>
+        <textarea className="input" rows={5} value={csv}
+          onChange={(event) => { setCsv(event.target.value); setPreview(null); setResult(null); }}
+          placeholder={'Title,Author,ISBN,Exclusive Shelf\nPiranesi,Susanna Clarke,9781635575637,read'} />
+      </label>
+      <label className="field checkline">
+        <input type="checkbox" checked={monitor} onChange={(event) => setMonitor(event.target.checked)} />
+        <span>Monitor the imported books, so the automatic search looks for them</span>
+      </label>
+      <div className="form-actions">
+        <button className="btn" type="button" onClick={runPreview} disabled={!!busy || !csv.trim()}>
+          {busy === 'preview' ? 'Reading…' : 'Preview'}
+        </button>
+        <button className="btn btn-primary" type="button" onClick={runImport}
+          disabled={!!busy || !preview || preview.summary.newBooks === 0}>
+          {busy === 'apply' ? 'Importing…' : `Import ${preview ? preview.summary.newBooks : 0} book(s)`}
+        </button>
+        {preview && (
+          <span className="muted small">
+            {preview.summary.inLibrary} already in the library · source: {preview.source}
+          </span>
+        )}
+        {result && (
+          <span className="muted small">
+            {result.added} added · {result.skipped} skipped · {result.failed} unmatched
+          </span>
+        )}
+      </div>
+
+      {rows.length > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Title</th><th>Author</th><th>ISBN</th><th>Shelf</th><th>Status</th></tr></thead>
+            <tbody>
+              {rows.slice(0, 100).map((item) => (
+                <tr key={`${item.line}-${item.title}`}>
+                  <td className="cell-strong">{item.title}</td>
+                  <td className="muted">{item.author || '—'}</td>
+                  <td className="muted">{item.isbn || '—'}</td>
+                  <td className="muted">{item.shelf || '—'}</td>
+                  <td>
+                    <span className="chip">{item.status}</span>
+                    {item.matchedTitle && item.matchedTitle !== item.title && (
+                      <span className="muted small"> {item.matchedTitle}</span>
+                    )}
+                    {item.error && <span className="muted small"> {item.error}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {rows.length > 100 && <p className="muted small">Showing the first 100 of {rows.length} rows.</p>}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -51,7 +51,16 @@ export default function Wanted() {
                   </td>
                   <td className="muted">{book.author_name}</td>
                   <td className="muted">{book.release_date ? formatDate(book.release_date) : '—'}</td>
-                  <td><StatusBadge status={book.status} /></td>
+                  <td>
+                    <StatusBadge status={book.status} />
+                    {book.last_search_reason && (
+                      <div className="muted small want-reason" title={book.last_search_reason}>
+                        {book.last_search_reason.length > 70
+                          ? `${book.last_search_reason.slice(0, 70)}…`
+                          : book.last_search_reason}
+                      </div>
+                    )}
+                  </td>
                   <td className="cell-actions">
                     <button className="btn btn-sm btn-primary" onClick={() => setSearching(book)}>Search</button>
                   </td>

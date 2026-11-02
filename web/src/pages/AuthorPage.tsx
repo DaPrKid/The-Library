@@ -27,6 +27,7 @@ export default function AuthorPage() {
   const [seriesBusy, setSeriesBusy] = useState<string | null>(null);
   const profiles = useApi(() => api.qualityProfiles(), []);
   const roots = useApi(() => api.rootFolders(), []);
+  const releaseProfiles = useApi(() => api.releaseProfiles(), []);
 
   const saveSetting = async (patch: Record<string, unknown>) => {
     if (!data) return;
@@ -257,6 +258,13 @@ export default function AuthorPage() {
               onChange={(e) => saveSetting({ rootFolderId: e.target.value ? Number(e.target.value) : null })}>
               <option value="">Default for the media type</option>
               {(roots.data || []).map((root) => <option key={root.id} value={root.id}>{root.path} ({root.media_type})</option>)}
+            </select>
+          </label>
+          <label className="field"><span>Release profile</span>
+            <select className="input" value={data.release_profile_id ?? ''}
+              onChange={(e) => saveSetting({ releaseProfileId: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">All enabled profiles</option>
+              {(releaseProfiles.data || []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
             </select>
           </label>
         </div>

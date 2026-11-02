@@ -16,8 +16,13 @@ import { listRoots, createRoot, updateRoot, deleteRoot, applyMonitorPolicy } fro
 import { listMappings, createMapping, updateMapping, deleteMapping } from './remotepaths.js';
 import { listTargets, createTarget, updateTarget, deleteTarget, testTargets, notificationTypes } from './notifications.js';
 import {
-  listReleaseProfiles, createReleaseProfile, updateReleaseProfile, deleteReleaseProfile,
+  listReleaseProfiles, createReleaseProfile, updateReleaseProfile, deleteReleaseProfile, releaseProfilesFor,
 } from './releaseprofiles.js';
+import {
+  importAuthorWorks, enrichSeries, googleBooksFill, fillAuthorFromWikipedia,
+  refreshStaleAuthors, authorRefreshStatus,
+} from './authorrefresh.js';
+import { parseImportList, previewImportList, applyImportList, existingLibrary } from './importlists.js';
 import { listCandidates, applyManualImport, importTargets } from './manual.js';
 import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './editions.js';
 import { grabRelease } from './grab.js';
@@ -64,120 +69,6 @@ function bookRow(book) {
   return { ...book, monitored: !!book.monitored, file: files[0] || null, files, hasFile: files.length > 0 };
 }
 
-/**
- * Find the author's working Open Library key. Older single-book adds stored a
- * `local-…` id that never resolves, so fall back to looking the name up.
- */
-async function resolveAuthorKey(author) {
-  const stored = String(author.foreign_id || '').replace(/^\/authors\//, '');
-  const candidates = [];
-  if (stored && !/^local-/.test(stored)) candidates.push(stored);
-  const byName = await findAuthorKey(author.name).catch(() => '');
-  if (byName && !candidates.includes(byName)) candidates.push(byName);
-  for (const key of candidates) {
-    try {
-      const works = await getAuthorWorks(key);
-      if (works.length) return { key, works };
-    } catch { /* try the next candidate */ }
-  }
-  return { key: null, works: [] };
-}
-
-/** Insert any bibliography entries the author is missing; repairs a stale author id. */
-async function importAuthorWorks(author, monitored) {
-  const { key, works } = await resolveAuthorKey(author);
-  if (!key) return { added: 0, found: 0, key: null };
-  if (key !== author.foreign_id) run('UPDATE authors SET foreign_id = ? WHERE id = ?', key, author.id);
-  const insert = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
-  let added = 0;
-  for (const work of works) {
-    const info = run(insert, author.id, work.foreignId, work.title, work.sortTitle, work.releaseDate,
-      work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
-    if (Number(info.changes) > 0) added += 1;
-  }
-  return { added, found: works.length, key };
-}
-
-/**
- * Fill in series and sparse metadata. Wikidata answers for a whole author in a
- * single query, so it runs first and usually settles most of the catalogue;
- * Open Library's per-work records then cover whatever Wikidata does not know,
- * inside a time budget so a huge bibliography never turns one refresh into
- * hundreds of requests.
- */
-async function enrichSeries(authorId, budgetMs = Number(process.env.SERIES_BUDGET_MS || 45000)) {
-  const author = get('SELECT id, name FROM authors WHERE id = ?', authorId);
-  if (!author) return { checked: 0, series: 0, pending: 0, fromWikidata: 0 };
-  const started = Date.now();
-  let series = 0;
-  let fromWikidata = 0;
-
-  const catalogue = await wikidataCatalogue(author.name).catch(() => ({ entries: new Map() }));
-  if (catalogue.entries.size) {
-    for (const book of all('SELECT id, title, series, release_date FROM books WHERE author_id = ?', authorId)) {
-      const hit = catalogue.entries.get(normTitle(book.title));
-      if (!hit) continue;
-      if (hit.releaseDate && !book.release_date) {
-        run('UPDATE books SET release_date = ? WHERE id = ?', hit.releaseDate, book.id);
-      }
-      if (hit.series && !book.series) {
-        run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1 WHERE id = ?',
-          hit.series, hit.seriesIndex || '', hit.seriesRef || '', book.id);
-        series += 1;
-        fromWikidata += 1;
-      } else {
-        // Wikidata knows this book and gives it no series, so the per-book Open
-        // Library lookup would only repeat that answer.
-        run('UPDATE books SET series_checked = 1 WHERE id = ?', book.id);
-      }
-    }
-  }
-
-  const queue = all(
-    "SELECT id, title, foreign_id FROM books WHERE author_id = ? AND series_checked = 0 AND foreign_id NOT LIKE 'local-%'",
-    authorId
-  );
-  let checked = 0;
-  const worker = async () => {
-    while (queue.length && Date.now() - started < budgetMs) {
-      const book = queue.shift();
-      const details = await getWorkDetails(book.foreign_id);
-      if (!details) {
-        run('UPDATE books SET series_checked = 1 WHERE id = ?', book.id);
-        continue;
-      }
-      run("UPDATE books SET series_checked = 1, series = ?, series_index = ?, series_ref = ?, overview = COALESCE(NULLIF(overview, ''), ?), cover_url = COALESCE(NULLIF(cover_url, ''), ?) WHERE id = ?",
-        details.series || '', details.seriesIndex || '', details.seriesRef || '',
-        details.overview || '', details.coverUrl || '', book.id);
-      if (!details.overview) await googleBooksFill(book, author.name);
-      checked += 1;
-      if (details.series) series += 1;
-    }
-  };
-  if (queue.length) await Promise.all(Array.from({ length: 5 }, worker));
-  return { checked, series, pending: queue.length, fromWikidata };
-}
-
-/** Optional Google Books description/cover, only ever called when a key is set. */
-async function googleBooksFill(book, authorName) {
-  const extra = await googleBookInfo(book.title, authorName).catch(() => null);
-  if (!extra) return false;
-  run("UPDATE books SET overview = COALESCE(NULLIF(overview, ''), ?), cover_url = COALESCE(NULLIF(cover_url, ''), ?), release_date = COALESCE(release_date, ?) WHERE id = ?",
-    extra.overview || '', extra.coverUrl || '', normalizeDate(extra.releaseDate), book.id);
-  return true;
-}
-
-/** Wikipedia carries biographies Open Library lacks, so it fills author gaps. */
-async function fillAuthorFromWikipedia(authorId, name) {
-  const author = get('SELECT id, name, description, image_url FROM authors WHERE id = ?', authorId);
-  if (!author || (author.description && author.image_url)) return null;
-  const wiki = await wikipediaAuthor(name || author.name).catch(() => null);
-  if (!wiki) return null;
-  run("UPDATE authors SET description = COALESCE(NULLIF(description, ''), ?), image_url = COALESCE(NULLIF(image_url, ''), ?) WHERE id = ?",
-    wiki.overview || '', wiki.imageUrl || '', author.id);
-  return wiki;
-}
-
 const bookWithFile = `
   SELECT b.*, a.name AS author_name,
     f.path AS file_path, f.size AS file_size, f.format AS file_format, f.added_at AS file_added_at
@@ -220,7 +111,7 @@ api.get('/authors/:id', (req, res) => {
   res.json({ ...author, monitored: !!author.monitored, books: books.map(bookRow) });
 });
 
-api.post('/authors', wrap(async (req, res) => {
+api.post('/authors', adminOnly, wrap(async (req, res) => {
   const {
     foreignId, name, monitored = true,
     qualityProfileId = null, rootFolderId = null, monitorPolicy = 'all',
@@ -259,7 +150,7 @@ api.post('/authors', wrap(async (req, res) => {
   res.status(201).json({ id: authorId, booksAdded: works.length, warning });
 }));
 
-api.put('/authors/:id', (req, res) => {
+api.put('/authors/:id', adminOnly, (req, res) => {
   const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
   if (!author) return res.status(404).json({ error: 'Author not found' });
   const monitored = req.body.monitored === undefined ? !!author.monitored : !!req.body.monitored;
@@ -273,6 +164,10 @@ api.put('/authors/:id', (req, res) => {
     run('UPDATE authors SET root_folder_id = ? WHERE id = ?',
       req.body.rootFolderId ? Number(req.body.rootFolderId) : null, author.id);
   }
+  if (req.body.releaseProfileId !== undefined) {
+    run('UPDATE authors SET release_profile_id = ? WHERE id = ?',
+      req.body.releaseProfileId ? Number(req.body.releaseProfileId) : null, author.id);
+  }
   if (req.body.monitorPolicy !== undefined) {
     const policy = ['all', 'future', 'missing', 'none'].includes(req.body.monitorPolicy) ? req.body.monitorPolicy : 'all';
     run('UPDATE authors SET monitor_policy = ? WHERE id = ?', policy, author.id);
@@ -282,7 +177,7 @@ api.put('/authors/:id', (req, res) => {
   res.json({ ...row, monitored: !!row.monitored });
 });
 
-api.delete('/authors/:id', (req, res) => {
+api.delete('/authors/:id', adminOnly, (req, res) => {
   const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
   if (!author) return res.status(404).json({ error: 'Author not found' });
   if (req.query.deleteFiles === 'true') {
@@ -300,7 +195,7 @@ api.delete('/authors/:id', (req, res) => {
 });
 
 /** Pull the author's current bibliography and biography from Open Library. */
-api.post('/authors/:id/refresh', wrap(async (req, res) => {
+api.post('/authors/:id/refresh', adminOnly, wrap(async (req, res) => {
   const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
   if (!author) return res.status(404).json({ error: 'Author not found' });
   const imported = await importAuthorWorks(author, !!author.monitored);
@@ -351,7 +246,7 @@ api.get('/books/lookup', wrap(async (req, res) => {
 }));
 
 /** Add a single book; its author is created on the way if needed. */
-api.post('/books', wrap(async (req, res) => {
+api.post('/books', adminOnly, wrap(async (req, res) => {
   const {
     foreignId, title, authorKey, authorName, releaseDate = null,
     coverUrl = '', overview = '', monitored = true, searchNow = false,
@@ -422,6 +317,7 @@ api.post('/books', wrap(async (req, res) => {
         profile: profileFor({ book: created }),
         settings,
         mediaType: created?.media_type || 'ebook',
+        releaseProfiles: releaseProfilesFor({ book: created, author }),
       });
       const allowed = releases;
       if (allowed.length) queued = await grabRelease(bookId, allowed[0], null);
@@ -442,7 +338,7 @@ api.get('/books/:id', (req, res) => {
 });
 
 /** Fill in a book's description and cover from its Open Library work record. */
-api.post('/books/:id/refresh', wrap(async (req, res) => {
+api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
   const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
   let info = await getWorkDetails(book.foreign_id);
@@ -507,7 +403,7 @@ function applyEdition(bookId, edition, locked) {
 }
 
 /** Any field a person can fix by hand, plus the lock that protects those fixes. */
-api.put('/books/:id', wrap(async (req, res) => {
+api.put('/books/:id', adminOnly, wrap(async (req, res) => {
   const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
   const body = req.body || {};
@@ -524,6 +420,10 @@ api.put('/books/:id', wrap(async (req, res) => {
   if (body.root_folder_id !== undefined) {
     run('UPDATE books SET root_folder_id = ? WHERE id = ?',
       body.root_folder_id ? Number(body.root_folder_id) : null, book.id);
+  }
+  if (body.release_profile_id !== undefined) {
+    run('UPDATE books SET release_profile_id = ? WHERE id = ?',
+      body.release_profile_id ? Number(body.release_profile_id) : null, book.id);
   }
   if (body.media_type !== undefined) {
     run('UPDATE books SET media_type = ? WHERE id = ?',
@@ -566,7 +466,7 @@ api.put('/books/:id', wrap(async (req, res) => {
 }));
 
 /** Monitor or unmonitor a whole series without one request per book. */
-api.post('/books/monitor', (req, res) => {
+api.post('/books/monitor', adminOnly, (req, res) => {
   const ids = Array.isArray(req.body.ids)
     ? req.body.ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)
     : [];
@@ -577,7 +477,7 @@ api.post('/books/monitor', (req, res) => {
   res.json({ ids, monitored, updated: ids.length });
 });
 
-api.delete('/books/:id', wrap(async (req, res) => {
+api.delete('/books/:id', adminOnly, wrap(async (req, res) => {
   const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
   const file = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
@@ -589,7 +489,7 @@ api.delete('/books/:id', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-api.delete('/books/:id/file', (req, res) => {
+api.delete('/books/:id/file', adminOnly, (req, res) => {
   const file = get('SELECT * FROM book_files WHERE book_id = ?', req.params.id);
   if (!file) return res.status(404).json({ error: 'Book has no file' });
   try { fs.rmSync(file.path, { force: true }); } catch { /* ignore */ }
@@ -620,11 +520,13 @@ api.get('/books/:id/releases', wrap(async (req, res) => {
   const author = get('SELECT * FROM authors WHERE id = ?', book.author_id);
   const profile = profileFor({ book, author });
   const query = String(req.query.q || '').trim() || cleanQuery(book.title);
+  const releaseProfiles = releaseProfilesFor({ book, author });
   const { releases, errors, rejections } = await searchAll(indexerRows(), query, {
     profile,
     settings,
     mediaType: book.media_type || 'ebook',
     language: preferredLanguage(book),
+    releaseProfiles,
   });
   res.json({
     book: { id: book.id, title: book.title, author: book.author_name },
@@ -633,12 +535,13 @@ api.get('/books/:id/releases', wrap(async (req, res) => {
     // Rejections say why a release was skipped instead of only how many were.
     rejected: rejections.length,
     rejections,
+    releaseProfiles: releaseProfiles.map((row) => ({ id: row.id, name: row.name })),
     profile: profile ? { id: profile.id, name: profile.name } : null,
     errors,
   });
 }));
 
-api.post('/releases/grab', wrap(async (req, res) => {
+api.post('/releases/grab', adminOnly, wrap(async (req, res) => {
   try {
     const row = await grabRelease(req.body?.bookId, req.body?.release, req.body?.clientId);
     res.status(201).json(row);
@@ -660,7 +563,7 @@ api.get('/queue', (_req, res) => {
   res.json(rows);
 });
 
-api.delete('/queue/:id', wrap(async (req, res) => {
+api.delete('/queue/:id', adminOnly, wrap(async (req, res) => {
   const row = get('SELECT * FROM queue WHERE id = ?', req.params.id);
   if (!row) return res.status(404).json({ error: 'Queue item not found' });
   const client = row.client_id ? get('SELECT * FROM clients WHERE id = ?', row.client_id) : null;
@@ -684,7 +587,7 @@ api.delete('/queue/:id', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-api.post('/queue/:id/import', wrap(async (req, res) => {
+api.post('/queue/:id/import', adminOnly, wrap(async (req, res) => {
   const row = get('SELECT * FROM queue WHERE id = ?', req.params.id);
   if (!row) return res.status(404).json({ error: 'Queue item not found' });
   if (!row.download_path) return res.status(400).json({ error: 'Download has no local path yet' });
@@ -805,7 +708,7 @@ api.post('/clients', adminOnly, (req, res) => {
   res.status(201).json(get('SELECT id, name, type, host, port, username, category, url_base, enabled, added_at FROM clients WHERE id = ?', Number(info.lastInsertRowid)));
 });
 
-api.put('/clients/:id', (req, res) => {
+api.put('/clients/:id', adminOnly, (req, res) => {
   const client = get('SELECT * FROM clients WHERE id = ?', req.params.id);
   if (!client) return res.status(404).json({ error: 'Client not found' });
   const password = req.body.password && req.body.password !== '********' ? req.body.password : client.password;
@@ -817,7 +720,7 @@ api.put('/clients/:id', (req, res) => {
   res.json(get('SELECT * FROM clients WHERE id = ?', client.id));
 });
 
-api.delete('/clients/:id', (req, res) => {
+api.delete('/clients/:id', adminOnly, (req, res) => {
   run('DELETE FROM clients WHERE id = ?', req.params.id);
   res.json({ ok: true });
 });
@@ -938,8 +841,28 @@ api.get('/manual-import', wrap(async (_req, res) => {
   res.json({ root, files, books: importTargets() });
 }));
 
-api.post('/manual-import', wrap(async (req, res) => {
+api.post('/manual-import', adminOnly, wrap(async (req, res) => {
   res.json(await applyManualImport({ path: req.body?.path, bookId: req.body?.bookId }));
+}));
+
+// ---------------- import lists ----------------
+/** Reads a Goodreads/StoryGraph CSV and says what is new without writing anything. */
+api.post('/import-lists/preview', adminOnly, (req, res) => {
+  const parsed = parseImportList(req.body?.csv);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  res.json({ source: parsed.source, ...previewImportList(parsed.records, existingLibrary()) });
+});
+
+/** Adds the rows a preview listed; each one is resolved through Open Library. */
+api.post('/import-lists/apply', adminOnly, wrap(async (req, res) => {
+  const records = Array.isArray(req.body?.records) && req.body.records.length
+    ? req.body.records
+    : parseImportList(req.body?.csv).records;
+  if (!records.length) return res.status(400).json({ error: 'Nothing to import' });
+  res.json(await applyImportList(records, {
+    monitor: req.body?.monitor !== false,
+    limit: Math.min(Math.max(asInt(req.body?.limit) || 100, 1), 250),
+  }));
 }));
 
 // ---------------- editions ----------------
@@ -947,7 +870,7 @@ api.get('/books/:id/editions', wrap(async (req, res) => {
   res.json(await fetchEditions(req.params.id, { refresh: req.query.refresh === '1' }));
 }));
 
-api.post('/books/:id/edition', wrap(async (req, res) => {
+api.post('/books/:id/edition', adminOnly, wrap(async (req, res) => {
   res.json(await pinEdition(req.params.id, req.body?.sourceKey));
 }));
 
@@ -969,7 +892,7 @@ api.get('/settings', (_req, res) => {
 
 api.put('/settings', adminOnly, (req, res) => {
   const allowed = ['rootFolder', 'downloadsFolder', 'namingTemplate', 'importMode', 'preferredFormat', 'autoSearch',
-    'autoSearchInterval', 'autoSearchRetryHours', 'cutoffFormat', 'notifyWebhook', 'notifyEmail',
+    'autoSearchInterval', 'autoSearchRetryHours', 'refreshIntervalHours', 'cutoffFormat', 'notifyWebhook', 'notifyEmail',
     'smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'kindleEmail',
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',
     'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey'];
@@ -984,10 +907,15 @@ api.put('/settings', adminOnly, (req, res) => {
 
 // ---------------- automation ----------------
 api.get('/automation', (_req, res) => {
-  res.json(automationState());
+  res.json({ ...automationState(), authorRefresh: authorRefreshStatus() });
 });
 
-api.post('/automation/search', wrap(async (req, res) => {
+/** Runs one batch of the scheduled author refresh now, ignoring the interval. */
+api.post('/automation/refresh-authors', adminOnly, wrap(async (_req, res) => {
+  res.json(await refreshStaleAuthors({ force: true }));
+}));
+
+api.post('/automation/search', adminOnly, wrap(async (req, res) => {
   const limit = Math.min(Math.max(asInt(req.body?.limit) || 5, 1), 50);
   res.json(await runAutoSearch({ limit, force: true }));
 }));
@@ -1103,7 +1031,7 @@ api.get('/blocklist', (_req, res) => {
   res.json(listBlocked());
 });
 
-api.delete('/blocklist/:id', (req, res) => {
+api.delete('/blocklist/:id', adminOnly, (req, res) => {
   if (!unblock(req.params.id)) return res.status(404).json({ error: 'That release is not blocked' });
   res.json({ ok: true });
 });
@@ -1117,7 +1045,7 @@ api.post('/library/organize', adminOnly, wrap(async (_req, res) => {
   res.json(await organizeAll());
 }));
 
-api.post('/books/:id/organize', wrap(async (req, res) => {
+api.post('/books/:id/organize', adminOnly, wrap(async (req, res) => {
   res.json(await organizeBook(Number(req.params.id)));
 }));
 
@@ -1169,6 +1097,7 @@ api.post('/library/series/search', adminOnly, wrap(async (req, res) => {
         settings,
         mediaType: book.media_type || 'ebook',
         language: preferredLanguage(book),
+        releaseProfiles: releaseProfilesFor({ book, author }),
       });
       for (const err of errors) summary.errors.push(`${err.indexer}: ${err.error}`);
       const allowed = releases;
@@ -1196,7 +1125,7 @@ api.get('/books/:id/matches', wrap(async (req, res) => {
 }));
 
 /** Re-points a book at the edition a person picked, then rewrites its file. */
-api.post('/books/:id/match', wrap(async (req, res) => {
+api.post('/books/:id/match', adminOnly, wrap(async (req, res) => {
   const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
   const foreignId = String(req.body?.foreignId || '').trim();
@@ -1230,7 +1159,7 @@ api.post('/books/:id/match', wrap(async (req, res) => {
 }));
 
 // ---------------- send to Kindle ----------------
-api.post('/books/:id/send-to-kindle', wrap(async (req, res) => {
+api.post('/books/:id/send-to-kindle', adminOnly, wrap(async (req, res) => {
   res.json(await sendBookToKindle(req.params.id));
 }));
 

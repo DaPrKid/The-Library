@@ -179,8 +179,10 @@ function ensureColumn(table, column, definition) {
 
 // Migrations are re-applied after a restore, so they must stay idempotent.
 function migrate() {
-// Tracks the last automatic search attempt per book so misses cool down.
+// Tracks the last automatic search attempt per book so misses cool down, and
+// why the last attempt grabbed nothing so Wanted can explain itself.
 ensureColumn('books', 'last_search_at', 'last_search_at TEXT');
+ensureColumn('books', 'last_search_reason', 'last_search_reason TEXT');
 
 // Series grouping. Open Library keeps series on the work record only, so it is
 // filled in separately and `series_checked` stops those lookups repeating.
@@ -223,11 +225,20 @@ ensureColumn('authors', 'quality_profile_id', 'quality_profile_id INTEGER');
 ensureColumn('authors', 'root_folder_id', 'root_folder_id INTEGER');
 ensureColumn('authors', 'monitor_policy', "monitor_policy TEXT NOT NULL DEFAULT 'all'");
 
+// Release profiles can be scoped to an author or a book instead of applying to
+// every search. NULL keeps the old behaviour: all enabled profiles apply.
+ensureColumn('authors', 'release_profile_id', 'release_profile_id INTEGER');
+
+// Scheduled refresh: when the bibliography was last pulled, so a daily worker
+// notices an author published something new.
+ensureColumn('authors', 'last_refresh_at', 'last_refresh_at TEXT');
+
 // Per-book overrides of the same choices, plus the media type: audiobooks are a
 // separate shelf with their own folder and formats, and one edition may be
 // pinned so refreshes stop moving the book between printings.
 ensureColumn('books', 'quality_profile_id', 'quality_profile_id INTEGER');
 ensureColumn('books', 'root_folder_id', 'root_folder_id INTEGER');
+ensureColumn('books', 'release_profile_id', 'release_profile_id INTEGER');
 ensureColumn('books', 'media_type', "media_type TEXT NOT NULL DEFAULT 'ebook'");
 ensureColumn('books', 'edition_key', 'edition_key TEXT');
 
@@ -385,6 +396,8 @@ const DEFAULTS = {
   autoSearch: 'true',
   autoSearchInterval: '60',
   autoSearchRetryHours: '24',
+  // Hours between checks of an author's bibliography; 0 switches it off.
+  refreshIntervalHours: '24',
   cutoffFormat: 'epub',
   notifyWebhook: '',
   notifyEmail: '',

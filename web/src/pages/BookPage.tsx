@@ -305,6 +305,7 @@ function EditBookModal({ book, onClose, onSaved }: { book: Book; onClose: () => 
 /** Every file on the shelf, the book's own settings, and its printable editions. */
 function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) {
   const profiles = useApi(() => api.qualityProfiles(), []);
+  const releaseProfiles = useApi(() => api.releaseProfiles(), []);
   const editions = useApi(() => api.editions(book.id), [book.id]);
   const [pinning, setPinning] = useState('');
   const files = book.files && book.files.length ? book.files : (book.file ? [book.file] : []);
@@ -356,6 +357,13 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
             onChange={(e) => save({ quality_profile_id: e.target.value ? Number(e.target.value) : null })}>
             <option value="">Author / default</option>
             {(profiles.data || []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+          </select>
+        </label>
+        <label className="field"><span>Release profile</span>
+          <select className="input" value={book.release_profile_id ?? ''}
+            onChange={(e) => save({ release_profile_id: e.target.value ? Number(e.target.value) : null })}>
+            <option value="">All enabled profiles</option>
+            {(releaseProfiles.data || []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
           </select>
         </label>
       </div>
