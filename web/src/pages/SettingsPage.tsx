@@ -75,6 +75,9 @@ function GeneralSettings() {
   const automation = useApi(() => api.automation(), []);
   const [running, setRunning] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const apiKey = useApi(() => api.apiKey(), []);
+  const [copying, setCopying] = useState(false);
+  const [rotating, setRotating] = useState(false);
 
   useEffect(() => { if (data) setForm(data); }, [data]);
 
@@ -108,6 +111,39 @@ function GeneralSettings() {
       automation.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setRefreshing(false); }
+  };
+
+  const copyApiKey = async () => {
+    const key = apiKey.data?.key;
+    if (!key) return;
+    setCopying(true);
+    try {
+      // The clipboard API needs a secure context; plain-HTTP LAN installs fall back.
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(key);
+      } else {
+        const field = document.createElement('textarea');
+        field.value = key;
+        document.body.appendChild(field);
+        field.select();
+        document.execCommand('copy');
+        field.remove();
+      }
+      toast('API key copied', 'success');
+    } catch {
+      toast('Could not copy — select the key and copy it by hand', 'error');
+    } finally { setCopying(false); }
+  };
+
+  const requestNewApiKey = async () => {
+    if (!confirm('Request a new API key? The current key stops working immediately, so every app using it must be updated.')) return;
+    setRotating(true);
+    try {
+      await api.rotateApiKey();
+      apiKey.reload();
+      toast('New API key generated', 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setRotating(false); }
   };
 
   const save = async (event: React.FormEvent) => {
@@ -224,6 +260,39 @@ function GeneralSettings() {
               : 'No automatic search has run yet.'}
           </span>
         </div>
+      </section>
+
+      <section className="panel">
+        <h2>API key</h2>
+        <p className="muted small">
+          Other apps — Prowlarr, dashboards, scripts — can use this key instead of a login. Send it as
+          {' '}<code>X-Api-Key: …</code> or <code>Authorization: Bearer …</code>, to either <code>/api</code>
+          {' '}or the Readarr-compatible <code>/api/v1</code>. It can read and write everything, so treat
+          it like your password.
+        </p>
+        {apiKey.loading && !apiKey.data && <Loading label="Reading API key…" />}
+        {apiKey.error && <div className="alert alert-error">{apiKey.error}</div>}
+        {apiKey.data && (
+          <>
+            <label className="field">
+              <span>Current key</span>
+              <input className="input" readOnly value={apiKey.data.key} onFocus={(e) => e.target.select()} />
+            </label>
+            <div className="form-actions">
+              <button className="btn" type="button" onClick={copyApiKey} disabled={copying}>
+                {copying ? 'Copying…' : 'Copy key'}
+              </button>
+              <button className="btn btn-danger-ghost" type="button" onClick={requestNewApiKey} disabled={rotating}>
+                {rotating ? 'Generating…' : 'Request a new key'}
+              </button>
+              {apiKey.data.envKey && <span className="muted small">The container&apos;s API_KEY is also accepted.</span>}
+            </div>
+            <p className="muted small">
+              A new key stops the current one working immediately; sign-ins are not affected. Keys made
+              under Maintenance are separate and stay valid.
+            </p>
+          </>
+        )}
       </section>
 
       <div className="form-actions">

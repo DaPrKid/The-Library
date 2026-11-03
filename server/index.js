@@ -6,6 +6,7 @@ import { api } from './api.js';
 import { apiGuard, currentUser } from './auth.js';
 import { authPages } from './login.js';
 import { opds } from './opds.js';
+import { readarr } from './readarr.js';
 import { countUsers, deleteExpiredSessions, paths } from './db.js';
 import { startQueueWorker } from './queue.js';
 import { startAutoSearchWorker } from './autosearch.js';
@@ -27,6 +28,10 @@ app.use(authPages);
 // The OPDS catalogue lives outside /api because e-readers authenticate with a
 // token rather than a browser cookie.
 app.use('/opds', opds);
+
+// Readarr-compatible reads live at /api/v1 and authenticate themselves with an
+// API key, so they are mounted before the session guard below.
+app.use('/api/v1', readarr);
 
 // Every API route needs a session except /api/health, which the container
 // HEALTHCHECK calls without a cookie.

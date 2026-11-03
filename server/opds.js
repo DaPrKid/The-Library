@@ -8,7 +8,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { all, get, getSettings } from './db.js';
-import { currentUser } from './auth.js';
+import { currentUser, appApiKeyMatches, presentedApiKey } from './auth.js';
 import { mimeForFormat } from './library.js';
 import { normTitle } from './sources.js';
 
@@ -51,6 +51,10 @@ function tokenMatches(req, expected) {
 opds.use((req, res, next) => {
   const settings = getSettings();
   if (currentUser(req)) return next();
+  // The container API_KEY opens the catalogue too, so an e-reader can be pointed
+  // at Shelfarr before anyone has generated an OPDS token.
+  if (appApiKeyMatches(req.query.token) || appApiKeyMatches(req.headers['x-opds-token'])) return next();
+  if (appApiKeyMatches(presentedApiKey(req))) return next();
   if (tokenMatches(req, settings.opdsToken)) return next();
   res.set('WWW-Authenticate', 'Basic realm="Shelfarr OPDS", charset="UTF-8"');
   res.status(401).type('text/plain').send(

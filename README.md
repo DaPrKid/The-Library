@@ -110,12 +110,12 @@ Library → Search release → Download → Import → Available
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — 112 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
+- **Tested** — 126 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
   and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
   library scanning, quality and release profiles (including scoping), the scheduled author
   refresh, root folders, remote path mapping, indexer limits, editions, notifications, the extra
-  download clients against protocol fakes, SMTP, the viewer/administrator split and the HTTP API.
-  CI runs the suite on every push.
+  download clients against protocol fakes, SMTP, the viewer/administrator split, the
+  Readarr-compatible reads and the HTTP API. CI runs the suite on every push.
 
 ## Quick start
 
@@ -317,6 +317,7 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `PORT`              | `8787`         | HTTP port                                     |
 | `HOST`              | `0.0.0.0`      | Address the server binds to                   |
 | `ADMIN_EMAIL` / `ADMIN_USERNAME` / `ADMIN_PASSWORD` | empty | Optional first-admin bootstrap; without it `/setup` creates the account |
+| `API_KEY`           | –              | Fixed read/write key for integrations, accepted by `/api` and `/api/v1` |
 | `SESSION_TTL_HOURS` | `168`          | How long a sign-in lasts                      |
 | `COOKIE_SECURE`     | `false`        | Force the Secure cookie flag (automatic behind HTTPS) |
 | `COOKIE_SAMESITE`   | `lax`          | Cookie SameSite policy                        |
@@ -444,9 +445,37 @@ Create one under **Settings → Maintenance → API tokens** and send it as a be
 curl -H "Authorization: Bearer shr_…" http://localhost:8787/api/system/status
 ```
 
+**General settings** shows one key for the whole app, with **Copy key** and **Request a new key**
+buttons. It is stored in the database so it can be shown again — unlike the per-app tokens below,
+which are hashed and can be revoked one at a time. Rotating it stops the old key immediately.
+
 A read-only token may only `GET`; a read/write token acts as an administrator, so treat it like
 the admin password. Only a hash is stored — the secret is shown once and cannot be recovered,
 only revoked. Revoking invalidates it immediately.
+
+For integrations that should not depend on someone clicking through Settings first, set
+`API_KEY` in the container environment. It is accepted as a bearer token, as `X-Api-Key` or as
+`?apikey=`, on `/api`, `/api/v1` and `/opds`, and it always acts as read/write — so it belongs in
+a secret, not in a shared compose file. Changing it means recreating the container.
+
+### Readarr-compatible reads (`/api/v1`)
+
+Tools that only know Readarr's API — Prowlarr's Readarr app type, dashboards, import scripts —
+can read the library from `/api/v1`. It is a read-only shim over `system/status`, `rootfolder`,
+`qualityprofile`, `metadataprofile`, `author`, `book` and `book/lookup?term=`, using Readarr's
+resource shapes (`foreignBookId`, `statistics`, `bookFiles`, …). `system/status` reports itself
+as `Readarr` with Shelfarr's version, which is what makes an \*arr client accept it.
+
+Authenticate with the container's `API_KEY`, or an API token (read-only is enough), as
+`X-Api-Key` or `?apikey=`:
+
+```bash
+curl -H "X-Api-Key: shr_…" http://localhost:8787/api/v1/system/status
+curl -H "X-Api-Key: shr_…" "http://localhost:8787/api/v1/book/lookup?term=the+long+earth"
+```
+
+Writes are not supported and answer `501`; resources the shim does not model answer `404`. A
+signed-in browser session is also accepted, so the paths can be opened from the UI's origin.
 
 ## Notes and limitations
 
@@ -499,6 +528,7 @@ server/
   library.js    Scan, rename, metadata backfill, duplicates, series gaps
   backup.js     Scheduled database copies and retention
   opds.js       OPDS 1.2 catalogue for e-readers
+  readarr.js    Readarr-compatible /api/v1 reads, authenticated with an API token
   notify.js     Webhooks, email notifications, Send to Kindle
   smtp.js       Small SMTP client (no mail dependency)
   auth.js       Sessions, cookie handling, API guard

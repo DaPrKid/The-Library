@@ -1,5 +1,7 @@
-import { randomBytes } from 'node:crypto';
-import { deleteSession, findApiToken, insertSession, sessionUser, touchApiToken } from './db.js';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  deleteSession, findApiToken, getSettings, insertSession, sessionUser, touchApiToken,
+} from './db.js';
 
 export const SESSION_COOKIE = 'shelfarr_session';
 
@@ -124,9 +126,49 @@ export function isSameOrigin(req) {
 
 const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 
-function bearerToken(req) {
+/**
+ * The key a caller presents. *arr clients send X-Api-Key, scripts often send a
+ * bearer token, and pasted links use ?apikey=; all three carry the same secret.
+ */
+export function presentedApiKey(req) {
+  const header = req.headers['x-api-key'];
+  if (typeof header === 'string' && header.trim()) return header.trim();
+
   const match = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || ''));
-  return match ? match[1].trim() : '';
+  if (match) return match[1].trim();
+
+  const query = req.query?.apikey ?? req.query?.apiKey;
+  return typeof query === 'string' ? query.trim() : '';
+}
+
+/** The fixed key an operator can set in the container environment. */
+export function envApiKey() {
+  return String(process.env.API_KEY ?? '').trim();
+}
+
+/**
+ * True when the caller presented the environment key. Both sides are hashed
+ * first so the comparison takes the same time whatever the shared prefix.
+ */
+function sameSecret(candidate, expected) {
+  if (!expected || !candidate) return false;
+  const given = createHash('sha256').update(String(candidate)).digest();
+  const wanted = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(given, wanted);
+}
+
+export function envApiKeyMatches(candidate) {
+  return sameSecret(candidate, envApiKey());
+}
+
+/** The key General settings shows, stored in the database so it can be re-read. */
+export function storedApiKeyMatches(candidate) {
+  return sameSecret(candidate, String(getSettings().apiKey ?? ''));
+}
+
+/** Either app-level key: the one in General settings, or API_KEY from the environment. */
+export function appApiKeyMatches(candidate) {
+  return envApiKeyMatches(candidate) || storedApiKeyMatches(candidate);
 }
 
 /**
@@ -140,8 +182,17 @@ function bearerToken(req) {
 export function apiGuard(req, res, next) {
   if (req.path === '/health') return next();
 
-  const token = bearerToken(req);
+  const token = presentedApiKey(req);
   if (token) {
+    // The app key — from General settings, or API_KEY in the environment —
+    // always works, so an integration needs no per-app token. It is an
+    // administrator credential.
+    if (appApiKeyMatches(token)) {
+      req.user = { id: null, email: '', username: 'token:API_KEY', role: 'admin' };
+      req.apiToken = { id: null, name: 'API_KEY', scope: 'full' };
+      return next();
+    }
+
     const row = findApiToken(token);
     if (!row) return res.status(401).json({ error: 'That API token is not valid' });
     if (row.scope !== 'full' && !SAFE_METHODS.includes(req.method)) {

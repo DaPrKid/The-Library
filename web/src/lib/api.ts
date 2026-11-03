@@ -608,6 +608,8 @@ export const api = {
   systemStatus: () => request<SystemStatus>('/system/status'),
   pathCheck: (target: string) =>
     request<{ path: string; exists: boolean; writable: boolean }>(`/system/path-check${qs({ path: target })}`),
+  apiKey: () => request<{ key: string; envKey: boolean }>('/system/api-key'),
+  rotateApiKey: () => request<{ key: string; envKey: boolean }>('/system/api-key', { method: 'POST' }),
   opdsToken: (clear = false) =>
     request<{ token: string }>('/system/opds-token', { method: 'POST', body: JSON.stringify({ clear }) }),
   sendToKindle: (id: number) =>

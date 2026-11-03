@@ -308,3 +308,70 @@ test('users can be listed, added and removed, with the last admin protected', as
   const selfDelete = await call(`/api/users/${adminId}`, { method: 'DELETE' });
   assert.equal(selfDelete.status, 400);
 });
+
+test('API_KEY from the environment is an administrator credential', async () => {
+  process.env.API_KEY = 'env-admin-key';
+  const app = express();
+  app.use('/api', apiGuard, api);
+  const srv = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => srv.once('listening', resolve));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+
+  try {
+    const read = await fetch(`${url}/api/system/status`, { headers: { 'x-api-key': 'env-admin-key' } });
+    assert.equal(read.status, 200);
+
+    // Read/write, so an administrator-only route lets it through instead of 403.
+    const write = await fetch(`${url}/api/system/tokens`, {
+      method: 'POST',
+      headers: { 'x-api-key': 'env-admin-key', 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Integration', scope: 'read' }),
+    });
+    assert.ok(write.status < 300, `expected the key to write, got ${write.status}`);
+
+    const wrong = await fetch(`${url}/api/system/status`, { headers: { 'x-api-key': 'not-the-key' } });
+    assert.equal(wrong.status, 401);
+  } finally {
+    delete process.env.API_KEY;
+    srv.closeAllConnections?.();
+    srv.close();
+  }
+});
+
+test('the container API_KEY also opens the OPDS catalogue', async () => {
+  process.env.API_KEY = 'env-opds-key';
+  try {
+    assert.equal((await fetch(`${base}/opds?token=env-opds-key`)).status, 200);
+    assert.equal((await fetch(`${base}/opds?token=not-the-key`)).status, 401);
+  } finally {
+    delete process.env.API_KEY;
+  }
+});
+
+test('the General settings key is readable, usable and rotatable', async () => {
+  const first = (await call('/api/system/api-key')).body.key;
+  assert.match(first, /^shr_app_/);
+  assert.equal((await call('/api/system/api-key')).body.key, first, 'the key is stable between reads');
+
+  const app = express();
+  app.use('/api', apiGuard, api);
+  const srv = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => srv.once('listening', resolve));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const using = (key) => fetch(`${url}/api/system/status`, { headers: { 'x-api-key': key } });
+
+  try {
+    assert.equal((await using(first)).status, 200);
+
+    const rotated = await fetch(`${url}/api/system/api-key`, { method: 'POST', headers: { 'x-api-key': first } });
+    const next = (await rotated.json()).key;
+    assert.match(next, /^shr_app_/);
+    assert.notEqual(next, first);
+
+    assert.equal((await using(first)).status, 401, 'the old key stops working');
+    assert.equal((await using(next)).status, 200, 'the new key works');
+  } finally {
+    srv.closeAllConnections?.();
+    srv.close();
+  }
+});

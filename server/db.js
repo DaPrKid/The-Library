@@ -408,6 +408,9 @@ const DEFAULTS = {
   smtpFrom: '',
   kindleEmail: '',
   opdsToken: '',
+  // Shown in General settings so other apps can be pointed at Shelfarr without
+  // minting a token first. Stored as written because it has to be shown again.
+  apiKey: '',
   notifyOnGrab: 'true',
   notifyOnImport: 'true',
   notifyOnFailure: 'true',
@@ -646,6 +649,19 @@ export function touchApiToken(id) {
 
 export function deleteApiToken(id) {
   return Number(run('DELETE FROM api_tokens WHERE id = ?', Number(id)).changes);
+}
+
+/** The key General settings shows; created on first read so it always exists. */
+export function appApiKey() {
+  const existing = String(getSettings().apiKey ?? '').trim();
+  return existing || rotateAppApiKey();
+}
+
+/** Replaces the stored key; the previous one stops working immediately. */
+export function rotateAppApiKey() {
+  const key = `shr_app_${randomBytes(24).toString('base64url')}`;
+  setSettings({ apiKey: key });
+  return key;
 }
 
 export function defaultSettings() {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import {
   all, get, run, now, bool, db, getSettings, setSettings, logEvent, paths, createUser, findUserById,
-  updateUserPassword, createApiToken, listApiTokens, deleteApiToken,
+  updateUserPassword, createApiToken, listApiTokens, deleteApiToken, appApiKey, rotateAppApiKey,
 } from './db.js';
 import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, getWorkEdition, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
@@ -1024,6 +1024,18 @@ api.post('/system/opds-token', adminOnly, (req, res) => {
   setSettings({ opdsToken: token });
   logEvent('opds', 'OPDS', token ? 'Enabled OPDS with a new access token' : 'Disabled OPDS access');
   res.json({ token });
+});
+
+/** The key General settings shows; generated on first read. */
+api.get('/system/api-key', adminOnly, (_req, res) => {
+  res.json({ key: appApiKey(), envKey: Boolean(process.env.API_KEY) });
+});
+
+/** Replaces the key; the previous one stops working immediately. */
+api.post('/system/api-key', adminOnly, (_req, res) => {
+  const key = rotateAppApiKey();
+  logEvent('apiKey', 'API key', 'Generated a new API key');
+  res.json({ key, envKey: Boolean(process.env.API_KEY) });
 });
 
 // ---------------- blocklist ----------------
