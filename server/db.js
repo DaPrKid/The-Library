@@ -411,6 +411,10 @@ const DEFAULTS = {
   // Shown in General settings so other apps can be pointed at Shelfarr without
   // minting a token first. Stored as written because it has to be shown again.
   apiKey: '',
+  // The indexers Prowlarr pushes when Shelfarr is added to it as a Readarr app.
+  // Kept as JSON so its sync recognises what it already sent; Shelfarr searches
+  // Prowlarr directly, never these rows.
+  readarrIndexers: '',
   notifyOnGrab: 'true',
   notifyOnImport: 'true',
   notifyOnFailure: 'true',

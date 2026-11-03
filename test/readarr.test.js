@@ -18,11 +18,13 @@ const { run, get, now } = db;
 let server;
 let base;
 let token;
+let fullToken;
 let authorId;
 let bookId;
 
 before(async () => {
   token = db.createApiToken({ name: 'Prowlarr', scope: 'read' });
+  fullToken = db.createApiToken({ name: 'Prowlarr sync', scope: 'full' });
 
   authorId = Number(run(
     'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
@@ -57,14 +59,17 @@ after(() => {
   server?.close();
 });
 
-const call = async (pathname, { key = token, method = 'GET' } = {}) => {
+const call = async (pathname, { key = token, method = 'GET', body } = {}) => {
+  const headers = key ? { 'x-api-key': key } : {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
   const res = await fetch(`${base}${pathname}`, {
     method,
-    headers: key ? { 'x-api-key': key } : {},
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   const type = res.headers.get('content-type') || '';
-  const body = type.includes('application/json') ? await res.json() : await res.text();
-  return { status: res.status, body, headers: res.headers };
+  const payload = type.includes('application/json') ? await res.json() : await res.text();
+  return { status: res.status, body: payload, headers: res.headers };
 };
 
 test('system/status answers as Readarr so *arr clients accept it', async () => {
@@ -160,9 +165,12 @@ test('a lookup without a term is an empty list, and writes are refused', async (
   assert.equal(lookup.status, 200);
   assert.deepEqual(lookup.body, []);
 
-  const write = await call('/api/v1/book', { method: 'POST' });
+  const write = await call('/api/v1/book', { key: fullToken, method: 'POST' });
   assert.equal(write.status, 501);
-  assert.match(write.body.message, /read-only/i);
+  assert.match(write.body.message, /read-only|not implemented/i);
+
+  // A read-only token must not reach any write, whatever the route.
+  assert.equal((await call('/api/v1/book', { method: 'POST' })).status, 403);
 
   const unknown = await call('/api/v1/queue');
   assert.equal(unknown.status, 404);
@@ -195,6 +203,78 @@ test('the container API_KEY answers without any stored token', async () => {
   } finally {
     delete process.env.API_KEY;
   }
+});
+
+test('the indexer schema offers Newznab and Torznab, which Prowlarr requires', async () => {
+  const { status, body } = await call('/api/v1/indexer/schema');
+  assert.equal(status, 200);
+  assert.deepEqual(body.map((row) => row.implementation).sort(), ['Newznab', 'Torznab']);
+
+  for (const schema of body) {
+    assert.equal(schema.configContract, `${schema.implementation}Settings`);
+    assert.equal(schema.name, schema.implementation);
+
+    const names = schema.fields.map((field) => field.name);
+    for (const name of [
+      'baseUrl', 'apiPath', 'apiKey', 'categories', 'minimumSeeders',
+      'seedCriteria.seedRatio', 'seedCriteria.seedTime',
+      'rejectBlocklistedTorrentHashesWhileGrabbing',
+    ]) {
+      assert.ok(names.includes(name), `${schema.implementation} is missing ${name}`);
+    }
+
+    // Prowlarr splices its values into these, so they have to be typed.
+    assert.equal(schema.fields.find((field) => field.name === 'categories').type, 'indexerCategories');
+    assert.ok(Array.isArray(schema.fields.find((field) => field.name === 'categories').value));
+  }
+});
+
+test('Prowlarr can test, add, update and remove a synced indexer', async () => {
+  const probe = await call('/api/v1/indexer/test', {
+    key: fullToken, method: 'POST', body: { name: 'Test (Prowlarr)', implementation: 'Newznab' },
+  });
+  assert.equal(probe.status, 200);
+  assert.deepEqual((await call('/api/v1/indexer')).body, []);
+
+  const indexer = {
+    id: 0,
+    name: 'MyTracker (Prowlarr)',
+    implementation: 'Torznab',
+    configContract: 'TorznabSettings',
+    fields: [
+      { name: 'baseUrl', value: 'http://192.168.5.2:9696/5/' },
+      { name: 'apiPath', value: '/api' },
+      { name: 'apiKey', value: 'prowlarr-key' },
+      { name: 'categories', value: [7000, 7020] },
+    ],
+  };
+
+  assert.equal((await call('/api/v1/indexer', { method: 'POST', body: indexer })).status, 403);
+
+  const created = await call('/api/v1/indexer', { key: fullToken, method: 'POST', body: indexer });
+  assert.equal(created.status, 201);
+  assert.equal(typeof created.body.id, 'number');
+  assert.equal(created.body.name, 'MyTracker (Prowlarr)');
+
+  const list = (await call('/api/v1/indexer')).body;
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, created.body.id);
+  assert.equal(list[0].fields[3].value[1], 7020);
+
+  const updated = await call(`/api/v1/indexer/${created.body.id}`, {
+    key: fullToken, method: 'PUT', body: { ...indexer, name: 'Renamed (Prowlarr)' },
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.name, 'Renamed (Prowlarr)');
+  assert.equal(updated.body.id, created.body.id);
+
+  assert.equal((await call(`/api/v1/indexer/${created.body.id}`)).status, 200);
+  // Deleting the collection is not a thing; only a single indexer can go.
+  assert.equal((await call('/api/v1/indexer', { key: fullToken, method: 'DELETE' })).status, 501);
+
+  assert.equal((await call(`/api/v1/indexer/${created.body.id}`, { key: fullToken, method: 'DELETE' })).status, 200);
+  assert.deepEqual((await call('/api/v1/indexer')).body, []);
+  assert.equal((await call(`/api/v1/indexer/${created.body.id}`)).status, 404);
 });
 
 test('the General settings key authenticates the Readarr shim', async () => {

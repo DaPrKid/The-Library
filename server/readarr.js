@@ -2,19 +2,25 @@
 //
 // Tools that speak *arr (Prowlarr's Readarr app type, dashboards, import
 // scripts) cannot talk to our own API. This router answers the handful of
-// resources those tools read — system status, root folders, quality and
-// metadata profiles, author and book — with Readarr's field names.
+// resources those tools use — system status, root folders, quality and
+// metadata profiles, author, book, and the indexer list Prowlarr syncs — with
+// Readarr's field names.
 //
-// It is deliberately read-only and deliberately not mounted under the session
-// guard: Readarr itself has no sessions, so callers authenticate with an API
-// token from Settings → Maintenance via `X-Api-Key` or `?apikey=`. A browser
-// session is also accepted, which makes the shim inspectable from the UI.
+// Reads are real. The only write is the indexer sync: Shelfarr queries Prowlarr
+// directly, so the synced indexers are recorded for Prowlarr's bookkeeping and
+// are never searched here. Everything else that writes is refused.
+//
+// The router is deliberately not mounted under the session guard: Readarr
+// itself has no sessions, so callers authenticate with the app API key from
+// Settings → General, `API_KEY` from the environment, or an API token via
+// `X-Api-Key` or `?apikey=`. A browser session is also accepted, which makes
+// the shim inspectable from the UI.
 import express from 'express';
 import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
-  all, get, findApiToken, touchApiToken, paths,
+  all, get, findApiToken, touchApiToken, paths, getSettings, setSettings,
 } from './db.js';
 import { currentUser, appApiKeyMatches, presentedApiKey } from './auth.js';
 import { listRoots, rootFor } from './roots.js';
@@ -33,6 +39,10 @@ const BUILD_TIME = (() => {
 })();
 
 export const readarr = express.Router();
+
+// Clients POST indexers as JSON. The app API parses for itself, so this router
+// does too rather than depending on where it happens to be mounted.
+readarr.use(express.json({ limit: '1mb' }));
 
 // ---------------- shared shapes ----------------
 
@@ -309,6 +319,13 @@ readarr.use((req, res, next) => {
     return res.status(401).json({ message, description: message, error: message });
   }
 
+  // The indexer sync is the only write here, and it needs a full-scope token so
+  // a read-only token stays read-only.
+  if (row.scope !== 'full' && !['GET', 'HEAD'].includes(req.method)) {
+    const message = `This API token is read-only, so ${req.method} ${req.baseUrl}${req.path} is not allowed.`;
+    return res.status(403).json({ message, description: message, error: message });
+  }
+
   const seen = row.last_used_at ? new Date(row.last_used_at).getTime() : 0;
   if (Date.now() - seen > 60_000) touchApiToken(row.id);
   next();
@@ -463,6 +480,124 @@ readarr.get('/book/:id', (req, res) => {
   res.json(bookResource(row));
 });
 
+// ---------------- indexers ----------------
+
+// Prowlarr's Readarr app type pushes its indexer list into whatever it is
+// pointed at. Shelfarr reads Prowlarr directly (Settings → Prowlarr), so these
+// resources are bookkeeping: recording them lets Prowlarr's sync recognise what
+// it sent last time instead of re-adding it every pass. They are never searched.
+const INDEXER_SCHEMA_FIELDS = [
+  ['baseUrl', 'textbox', ''],
+  ['apiPath', 'textbox', '/api'],
+  ['apiKey', 'textbox', ''],
+  ['categories', 'indexerCategories', []],
+  ['additionalParameters', 'textbox', ''],
+  ['minimumSeeders', 'number', 1],
+  ['seedCriteria.seedRatio', 'number', null],
+  ['seedCriteria.seedTime', 'number', null],
+  ['seedCriteria.discographySeedTime', 'number', null],
+  ['rejectBlocklistedTorrentHashesWhileGrabbing', 'checkbox', false],
+];
+
+// Prowlarr copies these names out of the schema and fills them in itself, so
+// every one has to be present or the fields it sets are dropped.
+function indexerSchema(implementation, protocol) {
+  return {
+    id: 0,
+    name: implementation,
+    implementationName: implementation,
+    implementation,
+    configContract: `${implementation}Settings`,
+    infoLink: `https://wiki.servarr.com/readarr/supported#${implementation.toLowerCase()}`,
+    message: { message: '', type: 'info' },
+    tags: [],
+    presets: [],
+    enableRss: true,
+    enableAutomaticSearch: true,
+    enableInteractiveSearch: true,
+    supportsRss: true,
+    supportsSearch: true,
+    protocol,
+    priority: 25,
+    downloadClientId: 0,
+    fields: INDEXER_SCHEMA_FIELDS.map(([name, type, value], order) => ({
+      order,
+      name,
+      label: name,
+      value: Array.isArray(value) ? [...value] : value,
+      type,
+      advanced: order > 3,
+      section: 'General',
+      hidden: 'hidden',
+    })),
+  };
+}
+
+function storedIndexers() {
+  try {
+    const parsed = JSON.parse(getSettings().readarrIndexers || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveIndexers(list) {
+  setSettings({ readarrIndexers: JSON.stringify(list) });
+}
+
+readarr.get('/indexer/schema', (_req, res) => {
+  // Prowlarr picks Newznab for usenet and Torznab for torrents and throws if
+  // either is missing, so both are always offered.
+  res.json([indexerSchema('Newznab', 'usenet'), indexerSchema('Torznab', 'torrent')]);
+});
+
+readarr.get('/indexer', (_req, res) => {
+  res.json(storedIndexers());
+});
+
+// The Test button posts a throwaway indexer here. Prowlarr only looks at the
+// status code, and Shelfarr has no indexer of its own to validate, so accept it
+// rather than reporting a failure that has nothing behind it.
+readarr.post('/indexer/test', (_req, res) => {
+  res.json({});
+});
+
+readarr.get('/indexer/:id', (req, res) => {
+  const indexer = storedIndexers().find((row) => Number(row.id) === Number(req.params.id));
+  if (!indexer) {
+    const message = `Indexer ${req.params.id} was not found`;
+    return res.status(404).json({ message, description: message });
+  }
+  res.json(indexer);
+});
+
+readarr.post('/indexer', (req, res) => {
+  const list = storedIndexers();
+  const nextId = list.reduce((max, row) => Math.max(max, Number(row.id) || 0), 0) + 1;
+  const indexer = { ...(req.body || {}), id: nextId };
+  list.push(indexer);
+  saveIndexers(list);
+  res.status(201).json(indexer);
+});
+
+readarr.put('/indexer/:id', (req, res) => {
+  const list = storedIndexers();
+  const index = list.findIndex((row) => Number(row.id) === Number(req.params.id));
+  if (index < 0) {
+    const message = `Indexer ${req.params.id} was not found`;
+    return res.status(404).json({ message, description: message });
+  }
+  list[index] = { ...list[index], ...(req.body || {}), id: list[index].id };
+  saveIndexers(list);
+  res.json(list[index]);
+});
+
+readarr.delete('/indexer/:id', (req, res) => {
+  saveIndexers(storedIndexers().filter((row) => Number(row.id) !== Number(req.params.id)));
+  res.json({});
+});
+
 // ---------------- unsupported ----------------
 
 // Anything else is a write, or a resource this shim does not model. Say so
@@ -470,8 +605,9 @@ readarr.get('/book/:id', (req, res) => {
 // come back as a confusing 401.
 readarr.use((req, res) => {
   const message = `${req.method} ${req.baseUrl}${req.path} is not implemented. `
-    + 'The Shelfarr Readarr shim is read-only: system/status, rootfolder, '
-    + 'qualityprofile, metadataprofile, author and book are available over GET.';
+    + 'The Shelfarr Readarr shim answers system/status, rootfolder, qualityprofile, '
+    + 'metadataprofile, author, book and indexer over GET, and accepts the indexer '
+    + 'sync that Prowlarr pushes.';
   res.status(req.method === 'GET' ? 404 : 501).json({ message, description: message });
 });
 

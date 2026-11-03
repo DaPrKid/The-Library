@@ -110,7 +110,7 @@ Library → Search release → Download → Import → Available
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — 126 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
+- **Tested** — 128 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
   and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
   library scanning, quality and release profiles (including scoping), the scheduled author
   refresh, root folders, remote path mapping, indexer limits, editions, notifications, the extra
@@ -458,16 +458,23 @@ For integrations that should not depend on someone clicking through Settings fir
 `?apikey=`, on `/api`, `/api/v1` and `/opds`, and it always acts as read/write — so it belongs in
 a secret, not in a shared compose file. Changing it means recreating the container.
 
-### Readarr-compatible reads (`/api/v1`)
+### Readarr-compatible API (`/api/v1`)
 
 Tools that only know Readarr's API — Prowlarr's Readarr app type, dashboards, import scripts —
-can read the library from `/api/v1`. It is a read-only shim over `system/status`, `rootfolder`,
-`qualityprofile`, `metadataprofile`, `author`, `book` and `book/lookup?term=`, using Readarr's
-resource shapes (`foreignBookId`, `statistics`, `bookFiles`, …). `system/status` reports itself
-as `Readarr` with Shelfarr's version, which is what makes an \*arr client accept it.
+can read the library from `/api/v1`. It answers `system/status`, `rootfolder`, `qualityprofile`,
+`metadataprofile`, `author`, `book` and `book/lookup?term=` using Readarr's resource shapes
+(`foreignBookId`, `statistics`, `bookFiles`, …). `system/status` reports itself as `Readarr`
+with Shelfarr's version, which is what makes an \*arr client accept it.
 
-Authenticate with the container's `API_KEY`, or an API token (read-only is enough), as
-`X-Api-Key` or `?apikey=`:
+Adding Shelfarr to Prowlarr as a Readarr app works too: the shim answers `indexer/schema` with
+the Newznab and Torznab definitions Prowlarr asks for, accepts its `indexer/test` probe, and
+records the indexers a sync pushes. Those records are bookkeeping only — Shelfarr searches
+Prowlarr directly (Settings → Prowlarr), so they never change which indexers a search uses.
+Every other write is refused with a 501.
+
+Authenticate with the container's `API_KEY`, the key from Settings → General, or an API token,
+as `X-Api-Key`, `?apikey=` or a bearer token. Reads accept a read-only token; the indexer sync
+needs a full-scope one:
 
 ```bash
 curl -H "X-Api-Key: shr_…" http://localhost:8787/api/v1/system/status
