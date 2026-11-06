@@ -11,6 +11,7 @@ import { countUsers, deleteExpiredSessions, paths } from './db.js';
 import { startQueueWorker } from './queue.js';
 import { startAutoSearchWorker } from './autosearch.js';
 import { startAuthorRefreshWorker } from './authorrefresh.js';
+import { startCoverWorker } from './covers.js';
 import { startBackupWorker } from './backup.js';
 import { resumeInterruptedJobs } from './library.js';
 
@@ -80,6 +81,7 @@ const server = app.listen(PORT, HOST, () => {
   startQueueWorker();
   startAutoSearchWorker();
   startAuthorRefreshWorker();
+  startCoverWorker();
   startBackupWorker();
 
   // A metadata rewrite that was running when the container stopped continues

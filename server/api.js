@@ -7,6 +7,7 @@ import {
   updateUserPassword, createApiToken, listApiTokens, deleteApiToken, appApiKey, rotateAppApiKey,
 } from './db.js';
 import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, getWorkEdition, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
+import { resolveCover } from './covers.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
 import { searchAll, testIndexer, isFormatAllowed, cleanQuery, clearQuarantine } from './indexers.js';
 import { testClient, clientTypes } from './clients.js';
@@ -295,6 +296,10 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
     run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1 WHERE id = ?',
       work.series, work.seriesIndex, work.seriesRef, bookId);
   }
+
+  // A search result carries the work-level cover; ask the printings for a real
+  // jacket before the book reaches the shelf.
+  await resolveCover(bookId).catch(() => {});
   if (authorCreated) {
     const imported = await importAuthorWorks(author, monitored);
     booksAdded = imported.added;
@@ -353,7 +358,9 @@ api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
   }
   if (!info) return res.status(502).json({ error: 'Could not read this book from Open Library' });
 
-  const edition = await getWorkEdition(book.foreign_id).catch(() => null);
+  const edition = await getWorkEdition(book.foreign_id, { language: book.language || '' }).catch(() => null);
+  // A printing's own scan beats whatever the work record listed first.
+  const picked = edition?.coverUrl || info.coverUrl || '';
   if (book.metadata_locked) {
     // Edited by hand: a refresh may fill blanks, never overwrite a decision.
     run(`UPDATE books SET overview = COALESCE(NULLIF(overview, ''), ?),
@@ -363,9 +370,13 @@ api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
       info.overview || '', info.coverUrl || '', info.releaseDate,
       info.series || '', info.seriesIndex || '', book.id);
   } else {
-    run('UPDATE books SET overview = ?, cover_url = ?, release_date = ?, series_checked = 1 WHERE id = ?',
-      info.overview || book.overview || '', book.cover_url || info.coverUrl || '',
-      book.release_date || info.releaseDate, book.id);
+    // A cover chosen by hand is kept; one Shelfarr picked follows the printing it
+    // describes, so a language correction also corrects the cover.
+    const byHand = book.cover_checked === 2;
+    const cover = byHand ? (book.cover_url || picked) : (picked || book.cover_url || '');
+    run('UPDATE books SET overview = ?, cover_url = ?, release_date = ?, series_checked = 1, cover_checked = ? WHERE id = ?',
+      info.overview || book.overview || '', cover, book.release_date || info.releaseDate,
+      byHand ? 2 : 1, book.id);
     if (info.series) {
       run('UPDATE books SET series = ?, series_index = ?, series_ref = ? WHERE id = ?',
         info.series, info.seriesIndex, info.seriesRef, book.id);
@@ -441,7 +452,11 @@ api.put('/books/:id', adminOnly, wrap(async (req, res) => {
   if (body.series_index !== undefined) changes.series_index = text(body.series_index);
   if (body.release_date !== undefined) changes.release_date = normalizeDate(text(body.release_date));
   if (body.overview !== undefined) changes.overview = text(body.overview) || '';
-  if (body.cover_url !== undefined) changes.cover_url = text(body.cover_url) || '';
+  if (body.cover_url !== undefined) {
+    changes.cover_url = text(body.cover_url) || '';
+    // Chosen by hand, so the cover resolver must leave it alone.
+    changes.cover_checked = 2;
+  }
   if (body.publisher !== undefined) changes.publisher = text(body.publisher);
   if (body.language !== undefined) changes.language = text(body.language);
   if (body.isbn !== undefined) changes.isbn = text(body.isbn);
@@ -1152,12 +1167,12 @@ api.post('/books/:id/match', adminOnly, wrap(async (req, res) => {
 
   const info = await getWorkDetails(foreignId);
   if (!info) return res.status(502).json({ error: 'Open Library did not return that work' });
-  const edition = await getWorkEdition(foreignId).catch(() => null);
+  const edition = await getWorkEdition(foreignId, { language: book.language || '' }).catch(() => null);
 
   run(`UPDATE books SET foreign_id = ?, title = ?, sort_title = ?, overview = ?, cover_url = ?,
-         release_date = ?, series = ?, series_index = ?, series_ref = ?, series_checked = 1 WHERE id = ?`,
+         release_date = ?, series = ?, series_index = ?, series_ref = ?, series_checked = 1, cover_checked = 1 WHERE id = ?`,
     foreignId, info.title || book.title, sortTitleOf(info.title || book.title),
-    info.overview || book.overview || '', info.coverUrl || book.cover_url || '',
+    info.overview || book.overview || '', edition?.coverUrl || info.coverUrl || book.cover_url || '',
     info.releaseDate || book.release_date, info.series || '', info.seriesIndex || '', info.seriesRef || '', book.id);
   applyEdition(book.id, edition, false);
   logEvent('bookMatched', info.title || book.title, `Matched to Open Library work ${foreignId}`, book.id);

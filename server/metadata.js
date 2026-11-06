@@ -193,25 +193,79 @@ const LANGUAGE_CODES = {
   swe: 'sv', nor: 'no', dan: 'da', pol: 'pl', cze: 'cs', ces: 'cs', gre: 'el', ell: 'el',
 };
 
+/** The cover ids an edition carries; Open Library writes 0 and -1 for "no scan". */
+const editionCoverId = (edition) => (Array.isArray(edition?.covers)
+  ? edition.covers.find((c) => Number(c) > 0)
+  : null);
+
+/** Edition languages are three-letter keys; the library stores two-letter codes. */
+const editionLanguage = (edition) => {
+  const key = String(edition?.languages?.[0]?.key || '').replace(/^\/languages\//, '').toLowerCase();
+  return LANGUAGE_CODES[key] || key;
+};
+
+/**
+ * The printing a book should show. A work's `covers` list is in upload order, so
+ * a classic often comes back as a jacketless photograph of the cloth boards;
+ * ranking the printings instead — the book's own language first, then the
+ * fullest record, then the newest — lands on a scan of an actual printed cover.
+ * `language` defaults to English because most libraries here are, and a book
+ * with no language yet is one Shelfarr has not placed. Returns null when no
+ * printing has a scan.
+ */
+export function bestCoveredEdition(editions = [], language = '') {
+  const want = String(language || '').trim().slice(0, 2).toLowerCase() || 'en';
+  const ranked = [];
+  for (const edition of editions) {
+    const coverId = editionCoverId(edition);
+    if (!coverId) continue;
+    const lang = editionLanguage(edition);
+    ranked.push({
+      edition,
+      // A printing with no language recorded is a guess, and one known to be in
+      // another language is worse than no guess at all.
+      language: !lang ? 1 : (lang === want ? 2 : 0),
+      complete: (edition.isbn_13?.length || edition.isbn_10?.length ? 1 : 0)
+        + (edition.publishers?.length ? 1 : 0)
+        + (edition.number_of_pages ? 1 : 0),
+      year: Number(String(edition.publish_date || '').match(/\d{4}/)?.[0]) || 0,
+    });
+  }
+  ranked.sort((a, b) => b.language - a.language || b.complete - a.complete
+    || b.year - a.year || editionCoverId(a.edition) - editionCoverId(b.edition));
+  return ranked[0]?.edition || null;
+}
+
+/** That printing's cover, at Open Library's large size; '' when it has none. */
+export function pickEditionCover(editions = [], language = '') {
+  const edition = bestCoveredEdition(editions, language);
+  const coverId = edition ? editionCoverId(edition) : null;
+  return coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '';
+}
+
 /**
  * Edition-level facts a work record does not carry: who printed it, how long it
  * is, its ISBN and language. Open Library keeps these on `/editions`, so the
- * best-covered printing is picked and merged.
+ * best-covered printing is picked and merged, and its scan becomes the cover.
  */
-export async function getWorkEdition(workKey) {
+export async function getWorkEdition(workKey, { language = '' } = {}) {
   const key = String(workKey || '').replace(/^\/works\//, '');
   if (!key || /^local-/.test(key)) return null;
-  const data = await fetchJson(`${OPEN_LIBRARY}/works/${key}/editions.json?limit=25`).catch(() => null);
+  const data = await fetchJson(`${OPEN_LIBRARY}/works/${key}/editions.json?limit=100`).catch(() => null);
   const editions = data?.entries || [];
   if (!editions.length) return null;
 
+  // The printing whose scan the book shows describes it too, so the cover and
+  // the ISBN on the page belong to the same edition. Printings with no scan fall
+  // back to the fullest record, which is the older rule.
   const score = (edition) =>
     (edition.publishers?.length ? 2 : 0)
     + (edition.number_of_pages ? 2 : 0)
     + ((edition.isbn_13?.length || edition.isbn_10?.length) ? 2 : 0)
     + (edition.languages?.length ? 1 : 0)
     + (edition.publish_date ? 1 : 0);
-  const best = [...editions].sort((a, b) => score(b) - score(a))[0];
+  const best = bestCoveredEdition(editions, language)
+    || [...editions].sort((a, b) => score(b) - score(a))[0];
 
   const isbn = best.isbn_13?.[0] || best.isbn_10?.[0] || '';
   const languageKey = String(best.languages?.[0]?.key || '').replace(/^\/languages\//, '');
@@ -221,6 +275,7 @@ export async function getWorkEdition(workKey) {
     isbn: clean(String(isbn)),
     language: LANGUAGE_CODES[languageKey] || clean(languageKey).slice(0, 2),
     publishDate: normalizeDate(clean(best.publish_date || '')),
+    coverUrl: pickEditionCover(editions, language),
   };
 }
 

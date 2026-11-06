@@ -1,32 +1,93 @@
+# Shelfarr — the whole app in one container: Express API, built React UI and a
+# SQLite database. Nothing else is needed; there is no separate web server.
+#
+#   docker compose up -d --build      build from this checkout
+#   docker compose pull && docker compose up -d
+#                                     use the published image (private: run
+#                                     `docker login ghcr.io` first)
+#
+# The database, settings and library all live in the three volumes below, so
+# recreating the container keeps everything: `docker compose up -d --force-recreate`
+# is safe, and so is `docker rm` followed by a fresh `docker run` with the same
+# mounts.
+#
+# Host paths and ports can be overridden from a `.env` file next to this one
+# (git-ignored), for example on Unraid:
+#
+#   DATA_PATH=/mnt/user/appdata/shelfarr
+#   BOOKS_PATH=/mnt/user/books
+#   DOWNLOADS_PATH=/mnt/user/downloads
+#   TZ=Europe/London
+#   SHELFARR_PORT=8787
+
+name: shelfarr
+
 services:
   shelfarr:
+    image: ghcr.io/daprkid/the-library:${SHELFARR_TAG:-latest}
     build:
       context: .
-    image: ghcr.io/daprkid/the-library:latest
+      dockerfile: Dockerfile
     container_name: shelfarr
+    restart: unless-stopped
+
     ports:
-      - "8787:8787"
+      # The UI and the API share one port.
+      - "${SHELFARR_PORT:-8787}:8787"
+
     environment:
-      PORT: "8787"
+      # Where the app keeps its data. These must match the volumes below; they
+      # are spelled out so the contract is visible rather than inherited from
+      # the image.
       DATA_DIR: /data
       LIBRARY_PATH: /books
       DOWNLOADS_PATH: /downloads
-      # Unraid defaults: nobody (99) / users (100). Override with PUID/PGID.
+
+      TZ: ${TZ:-UTC}
+
+      # Files written into the volumes belong to this user and group. The
+      # defaults are Unraid's nobody:users; on a desktop export your own ids
+      # (`PUID=$(id -u) PGID=$(id -g)`) or the container cannot write to ./books.
       PUID: ${PUID:-99}
       PGID: ${PGID:-100}
-      # Optional hands-off bootstrap. Leave ADMIN_PASSWORD empty and the first
+      UMASK: ${UMASK:-022}
+
+      # Optional hands-off bootstrap. With no password set, the first
       # administrator is created in the browser at /setup on first start.
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      UMASK: ${UMASK:-022}
-      TZ: ${TZ:-UTC}
+
+      # A fixed read/write key for integrations (Prowlarr, the Readarr shim,
+      # OPDS) that always acts as an administrator. Leave empty and use the key
+      # from Settings -> General instead. It is a secret: keep it in .env, never
+      # in this file.
+      API_KEY: ${API_KEY:-}
+
+      # Set to 1 only when the UI is reached over HTTPS, so the session cookie
+      # carries the Secure flag.
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+
     volumes:
-      - ./data:/data           # database and settings
-      - ./books:/books         # library root
-      - ./downloads:/downloads # download scratch space
+      # Database, settings, sessions and backups.
+      - ${DATA_PATH:-./data}:/data
+      # Library root: imported books land in {Author}/{Title} ({Year}).
+      - ${BOOKS_PATH:-./books}:/books
+      # Scratch space for in-flight downloads; kept clean by the importer.
+      - ${DOWNLOADS_PATH:-./downloads}:/downloads
+
     healthcheck:
+      # Same probe the image ships, with room for the first migration to run.
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/api/health"]
       interval: 30s
       timeout: 5s
+      start_period: 20s
       retries: 3
-    restart: unless-stopped
+
+    logging:
+      # Workers log every grab and import; cap the file so a long run cannot
+      # fill the disk it is storing books on.
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

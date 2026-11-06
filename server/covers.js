@@ -1,0 +1,107 @@
+// Covers: Open Library lists scans on a work in upload order, so a classic often
+// arrives as a jacketless photograph of the cloth boards. A printing's own scan
+// is the better answer, so every book resolves its cover from its editions once,
+// in the language the library holds it in, and stays put afterwards.
+import { all, get, run } from './db.js';
+import { getWorkDetails, getWorkEdition } from './metadata.js';
+
+const BATCH = Math.max(1, Number(process.env.COVER_BATCH || 5));
+const BUDGET_MS = Number(process.env.COVER_BUDGET_MS || 60000);
+const CHECK_MS = Number(process.env.COVER_CHECK_MS || 1_800_000);
+const START_DELAY_MS = Number(process.env.COVER_START_DELAY_MS || 60000);
+
+const workKeyOf = (foreignId = '') => {
+  const match = /(OL\d+W)/.exec(String(foreignId || ''));
+  return match ? `/works/${match[1]}` : '';
+};
+
+/**
+ * Picks and stores the cover this book should show. A book edited by hand is
+ * never touched. `cover_checked` records that the question was answered, so a
+ * work with no scan available is not asked about on every pass.
+ */
+export async function resolveCover(bookId, {
+  workEdition = getWorkEdition,
+  workDetails = getWorkDetails,
+} = {}) {
+  const book = get('SELECT * FROM books WHERE id = ?', Number(bookId));
+  if (!book) return { changed: false, reason: 'missing' };
+  if (book.metadata_locked) return { changed: false, reason: 'locked' };
+  if (book.cover_checked === 2) return { changed: false, reason: 'by hand' };
+
+  // Books scanned from disk, or added without an Open Library id, have no work
+  // record to ask, and nothing changes that later.
+  if (!workKeyOf(book.foreign_id)) {
+    run('UPDATE books SET cover_checked = 1 WHERE id = ?', book.id);
+    return { changed: false, reason: 'no work' };
+  }
+
+  const edition = await workEdition(book.foreign_id, { language: book.language || '' }).catch(() => null);
+  let coverUrl = edition?.coverUrl || '';
+  let answered = !!edition;
+  if (!coverUrl) {
+    const details = await workDetails(book.foreign_id).catch(() => null);
+    if (details) {
+      answered = true;
+      coverUrl = details.coverUrl || '';
+    }
+  }
+  // A failed lookup is not an answer: leave the book queued for a later pass.
+  if (!answered) return { changed: false, reason: 'lookup failed' };
+
+  const previous = book.cover_url || '';
+  const changed = !!coverUrl && coverUrl !== previous;
+  run("UPDATE books SET cover_url = COALESCE(NULLIF(?, ''), cover_url), cover_checked = 1 WHERE id = ?",
+    coverUrl, book.id);
+  return { changed, coverUrl: coverUrl || previous, previous, reason: changed ? 'updated' : 'kept' };
+}
+
+/** Books whose cover was never resolved from a printing, oldest first. */
+export function booksNeedingCover(limit = BATCH) {
+  return all('SELECT id FROM books WHERE cover_checked = 0 AND metadata_locked = 0 ORDER BY id LIMIT ?', limit);
+}
+
+/**
+ * Works through the unresolved covers. A lookup that fails stops the pass, so a
+ * flaky network cannot burn the whole budget on the same book.
+ */
+export async function repairCovers({ limit = BATCH, budgetMs = BUDGET_MS, resolve = resolveCover } = {}) {
+  const started = Date.now();
+  const summary = { checked: 0, updated: 0, failed: 0, remaining: 0 };
+  const seen = new Set();
+  while (Date.now() - started < budgetMs) {
+    const rows = booksNeedingCover(limit).filter((row) => !seen.has(row.id));
+    if (!rows.length) break;
+    for (const row of rows) {
+      seen.add(row.id);
+      const result = await resolve(row.id).catch(() => null);
+      if (!result || result.reason === 'lookup failed') {
+        summary.failed += 1;
+        summary.remaining = Number(get('SELECT COUNT(*) AS n FROM books WHERE cover_checked = 0 AND metadata_locked = 0')?.n || 0);
+        return summary;
+      }
+      summary.checked += 1;
+      if (result.changed) summary.updated += 1;
+      if (Date.now() - started >= budgetMs) break;
+    }
+  }
+  summary.remaining = Number(get('SELECT COUNT(*) AS n FROM books WHERE cover_checked = 0 AND metadata_locked = 0')?.n || 0);
+  return summary;
+}
+
+/**
+ * Runs shortly after startup and then on a slow tick, so a library that predates
+ * the printing-aware rule fixes its own covers, and a book added while the
+ * server runs still ends up with a jacket nobody asked for by hand.
+ */
+export function startCoverWorker() {
+  const tick = () => repairCovers()
+    .then((summary) => { if (summary.updated) console.log(`[covers] updated ${summary.updated}`); })
+    .catch((err) => console.error('[covers]', err.message));
+
+  const timer = setInterval(tick, CHECK_MS);
+  timer.unref?.();
+  const kickoff = setTimeout(tick, START_DELAY_MS);
+  kickoff.unref?.();
+  return timer;
+}

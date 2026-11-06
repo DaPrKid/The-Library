@@ -191,6 +191,12 @@ ensureColumn('books', 'series_index', 'series_index TEXT');
 ensureColumn('books', 'series_ref', 'series_ref TEXT');
 ensureColumn('books', 'series_checked', 'series_checked INTEGER NOT NULL DEFAULT 0');
 
+// Covers. A work record lists scans in upload order, which for a lot of classics
+// starts with the bare cloth boards rather than the jacket, so covers are
+// resolved from the book's printings: 0 never resolved, 1 chosen by Shelfarr,
+// 2 chosen by hand (and never overwritten).
+ensureColumn('books', 'cover_checked', 'cover_checked INTEGER NOT NULL DEFAULT 0');
+
 // Edition detail. A work record describes "the book"; a file is one printing of
 // it, and publisher/pages/ISBN/language only exist at that level.
 ensureColumn('books', 'publisher', 'publisher TEXT');

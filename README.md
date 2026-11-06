@@ -21,6 +21,12 @@ Library → Search release → Download → Import → Available
 - **Several metadata sources** — Open Library for bibliographies and covers, Wikidata for series
   membership and publication dates, Wikipedia for author biographies. Google Books can add
   descriptions and covers when you supply an API key.
+- **Covers from a real printing** — Open Library lists scans on a work in upload order, which for
+  many classics starts with a jacketless photograph of the cloth boards. Shelfarr ranks the
+  work's printings instead — the book's own language first, then the fullest record, then the
+  newest — and shows that scan, so a jacket appears instead of bare boards. It runs on add, on
+  refresh, and in the background for books that were already on the shelf. A cover you set by
+  hand is never replaced.
 - **Indexers** — Project Gutenberg is built in (no API key), plus Newznab and Torznab for
   your own indexers, plus **Prowlarr**: give Shelfarr the Prowlarr URL and API key and its
   indexers are mirrored here and searched through Prowlarr itself, so indexers that need a
@@ -110,7 +116,7 @@ Library → Search release → Download → Import → Available
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — 128 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
+- **Tested** — 139 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
   and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
   library scanning, quality and release profiles (including scoping), the scheduled author
   refresh, root folders, remote path mapping, indexer limits, editions, notifications, the extra
@@ -131,6 +137,10 @@ Open <http://localhost:8787>. On first launch Shelfarr creates:
 | `./data`      | SQLite database and settings              |
 | `./books`     | Library root (`{Author}/{Title} ({Year})`) |
 | `./downloads` | Scratch space for in-flight downloads      |
+
+The compose file takes its paths from the environment, so an Unraid array (or any absolute path)
+needs no editing — put `DATA_PATH`, `BOOKS_PATH` and `DOWNLOADS_PATH` in a `.env` file beside
+`docker-compose.yml`, along with `TZ` and `SHELFARR_PORT` if you want them.
 
 `PUID`/`PGID` default to Unraid's `nobody:users` (`99:100`). On a normal desktop export your own
 ids first, or the container will not be able to write into `./books`:
