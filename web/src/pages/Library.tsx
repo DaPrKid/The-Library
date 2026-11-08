@@ -186,11 +186,13 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
           ) : (
             <span className="chip chip-quiet">Download — matching may move it</span>
           )}
-          <select className="input" value={choice[file.path] ?? ''}
-            onChange={(e) => setChoice({ ...choice, [file.path]: e.target.value })}>
-            <option value="">Match to an existing book…</option>
-            {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-          </select>
+          <div className="import-select">
+            <select className="input" value={choice[file.path] ?? ''}
+              onChange={(e) => setChoice({ ...choice, [file.path]: e.target.value })}>
+              <option value="">Match to an existing book…</option>
+              {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select>
+          </div>
           <button className="btn btn-sm btn-primary" disabled={busy === file.path} onClick={() => attach(file)}>
             {busy === file.path ? 'Working…' : 'Match'}
           </button>
