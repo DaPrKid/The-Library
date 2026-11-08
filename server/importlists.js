@@ -150,9 +150,15 @@ function insertBook(match, record, monitored) {
     author = get('SELECT * FROM authors WHERE id = ?', Number(info.lastInsertRowid));
   }
 
-  const existing = get('SELECT id, title FROM books WHERE author_id = ? AND foreign_id = ?', author.id, match.foreignId);
+  const existing = get(
+    "SELECT id, title FROM books WHERE author_id = ? AND foreign_id = ? AND media_type = 'ebook'",
+    author.id, match.foreignId
+  );
   if (existing) return { id: existing.id, created: false };
-  const clash = get('SELECT id, title FROM books WHERE author_id = ? AND lower(title) = lower(?)', author.id, match.title);
+  const clash = get(
+    "SELECT id, title FROM books WHERE author_id = ? AND lower(title) = lower(?) AND media_type = 'ebook'",
+    author.id, match.title
+  );
   if (clash) return { id: clash.id, created: false };
 
   const info = run(

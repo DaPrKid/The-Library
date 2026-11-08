@@ -334,6 +334,10 @@ CREATE TABLE IF NOT EXISTS release_profiles (
 );
 `);
 
+// A profile belongs to one shelf. Existing rows are ebooks; the audiobook
+// profile is seeded separately, after this column exists.
+ensureColumn('quality_profiles', 'media_type', "media_type TEXT NOT NULL DEFAULT 'ebook'");
+
 // Long jobs (the metadata backfill) live in the database so a restart during a
 // four-hour run resumes instead of forgetting it.
 db.exec(`
@@ -390,17 +394,77 @@ function seedLibraryDefaults() {
   if (!get('SELECT id FROM quality_profiles LIMIT 1')) {
     const settings = getSettings();
     run(
-      'INSERT INTO quality_profiles(name, formats, cutoff, upgrade_allowed, is_default, created_at) VALUES(?,?,?,?,?,?)',
-      'Default', settings.preferredFormat || 'epub,mobi,azw3,pdf', settings.cutoffFormat || 'epub', 1, 1, now()
+      'INSERT INTO quality_profiles(name, formats, cutoff, upgrade_allowed, is_default, media_type, created_at) VALUES(?,?,?,?,?,?,?)',
+      'Ebooks', settings.preferredFormat || 'epub,mobi,azw3,pdf', settings.cutoffFormat || 'epub', 1, 1, 'ebook', now()
+    );
+  }
+  if (!get("SELECT id FROM quality_profiles WHERE media_type = 'audiobook'")) {
+    run(
+      'INSERT INTO quality_profiles(name, formats, cutoff, upgrade_allowed, is_default, media_type, created_at) VALUES(?,?,?,?,?,?,?)',
+      'Audiobooks', 'm4b,mp3,m4a,flac,ogg,opus', 'm4b', 1, 0, 'audiobook', now()
     );
   }
   if (!get('SELECT id FROM root_folders LIMIT 1')) {
     run('INSERT INTO root_folders(path, media_type, is_default, created_at) VALUES(?,?,?,?)',
       getSettings().rootFolder || paths.library, 'ebook', 1, now());
   }
+  if (!get("SELECT id FROM root_folders WHERE media_type = 'audiobook'")) {
+    const audio = defaultAudiobookPath();
+    fs.mkdirSync(audio, { recursive: true });
+    run('INSERT INTO root_folders(path, media_type, is_default, created_at) VALUES(?,?,?,?)',
+      audio, 'audiobook', 1, now());
+  }
 }
 
 allowMultipleFiles();
+allowBookPerMedia();
+
+/**
+ * The same Open Library work can be an ebook and an audiobook. The old unique
+ * key was (author, work), which made the second shelf impossible. Rows are
+ * copied across; nothing is deleted.
+ */
+function allowBookPerMedia() {
+  const row = get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'books'");
+  if (!row?.sql) return;
+  if (/UNIQUE\s*\(\s*author_id\s*,\s*foreign_id\s*,\s*media_type\s*\)/i.test(row.sql)) return;
+
+  const columns = all('PRAGMA table_info(books)');
+  const foreignKeys = all('PRAGMA foreign_key_list(books)');
+  const defs = columns.map((column) => {
+    let sql = `"${column.name}" ${column.type || ''}`.trim();
+    if (column.pk) sql += ' PRIMARY KEY AUTOINCREMENT';
+    else if (column.notnull) sql += ' NOT NULL';
+    if (column.dflt_value != null) sql += ` DEFAULT ${column.dflt_value}`;
+    const fk = foreignKeys.find((item) => item.from === column.name);
+    if (fk) sql += ` REFERENCES "${fk.table}"("${fk.to}") ON DELETE ${fk.on_delete || 'NO ACTION'}`;
+    return sql;
+  });
+  const names = columns.map((column) => `"${column.name}"`).join(', ');
+
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    db.exec(`
+      CREATE TABLE books_media (
+        ${defs.join(',\n')},
+        UNIQUE(author_id, foreign_id, media_type)
+      );
+      INSERT INTO books_media (${names}) SELECT ${names} FROM books;
+      DROP TABLE books;
+      ALTER TABLE books_media RENAME TO books;
+      CREATE INDEX IF NOT EXISTS idx_books_author ON books(author_id);
+    `);
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+/** Where audiobooks go when nobody has chosen a folder yet. */
+function defaultAudiobookPath() {
+  if (process.env.AUDIOBOOKS_PATH) return path.resolve(process.env.AUDIOBOOKS_PATH);
+  if (path.resolve(paths.library) === path.resolve('/books')) return '/audiobooks';
+  return path.resolve(path.dirname(paths.library), 'audiobooks');
+}
 
 // ---------- settings ----------
 const DEFAULTS = {

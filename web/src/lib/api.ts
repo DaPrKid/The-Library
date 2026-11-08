@@ -75,6 +75,7 @@ export interface BookLookup {
   releaseDate: string | null;
   coverUrl: string;
   alreadyAdded?: boolean;
+  audiobookAdded?: boolean;
 }
 
 export interface AutoSearchResult {
@@ -546,6 +547,7 @@ export const api = {
   addBook: (body: {
     foreignId: string; title: string; authorKey?: string; authorName?: string;
     releaseDate?: string | null; coverUrl?: string; monitored?: boolean; searchNow?: boolean;
+    mediaType?: 'ebook' | 'audiobook';
   }) => request<{ id: number; authorId: number; authorCreated: boolean; booksAdded: number; queued: QueueItem | null; warning?: string }>(
     '/books', { method: 'POST', body: JSON.stringify(body) }
   ),

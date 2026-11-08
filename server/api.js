@@ -244,8 +244,16 @@ api.get('/books/lookup', wrap(async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (!q) return res.json([]);
   const results = await searchBooks(q);
-  const existing = new Set(all('SELECT foreign_id FROM books').map((r) => r.foreign_id));
-  res.json(results.map((r) => ({ ...r, alreadyAdded: existing.has(r.foreignId) })));
+  const have = new Map();
+  for (const row of all('SELECT foreign_id, media_type FROM books')) {
+    if (!have.has(row.foreign_id)) have.set(row.foreign_id, new Set());
+    have.get(row.foreign_id).add(row.media_type || 'ebook');
+  }
+  res.json(results.map((r) => ({
+    ...r,
+    alreadyAdded: have.get(r.foreignId)?.has('ebook') || false,
+    audiobookAdded: have.get(r.foreignId)?.has('audiobook') || false,
+  })));
 }));
 
 /** Add a single book; its author is created on the way if needed. */
@@ -272,7 +280,11 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
     logEvent('authorAdded', name, 'Added author with a single book');
   }
 
-  const duplicate = get('SELECT * FROM books WHERE author_id = ? AND foreign_id = ?', author.id, foreignId);
+  const shelf = mediaType === 'audiobook' ? 'audiobook' : 'ebook';
+  const duplicate = get(
+    'SELECT * FROM books WHERE author_id = ? AND foreign_id = ? AND media_type = ?',
+    author.id, foreignId, shelf
+  );
   if (duplicate) {
     return res.status(409).json({ error: `“${duplicate.title}” is already in the library`, bookId: duplicate.id });
   }
@@ -280,7 +292,7 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
   const info = run(
     'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at, media_type, quality_profile_id, root_folder_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
     author.id, foreignId, title, sortTitleOf(title), releaseDate, overview, coverUrl, bool(monitored), 'wanted', now(),
-    mediaType === 'audiobook' ? 'audiobook' : 'ebook',
+    shelf,
     qualityProfileId ? Number(qualityProfileId) : null,
     rootFolderId ? Number(rootFolderId) : null
   );
@@ -354,7 +366,10 @@ api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
     if (key) {
       info = await getWorkDetails(key);
       // Do not re-point this row at a work another row already holds.
-      const clash = get('SELECT id FROM books WHERE author_id = ? AND foreign_id = ? AND id <> ?', book.author_id, key, book.id);
+      const clash = get(
+        'SELECT id FROM books WHERE author_id = ? AND foreign_id = ? AND media_type = ? AND id <> ?',
+        book.author_id, key, book.media_type || 'ebook', book.id
+      );
       if (info && !clash) run('UPDATE books SET foreign_id = ? WHERE id = ?', key, book.id);
     }
   }
@@ -439,8 +454,13 @@ api.put('/books/:id', adminOnly, wrap(async (req, res) => {
       body.release_profile_id ? Number(body.release_profile_id) : null, book.id);
   }
   if (body.media_type !== undefined) {
-    run('UPDATE books SET media_type = ? WHERE id = ?',
-      body.media_type === 'audiobook' ? 'audiobook' : 'ebook', book.id);
+    const nextShelf = body.media_type === 'audiobook' ? 'audiobook' : 'ebook';
+    const clash = get(
+      'SELECT id FROM books WHERE author_id = ? AND foreign_id = ? AND media_type = ? AND id <> ?',
+      book.author_id, book.foreign_id, nextShelf, book.id
+    );
+    if (clash) return res.status(409).json({ error: 'This work is already on the shelf in that format' });
+    run('UPDATE books SET media_type = ? WHERE id = ?', nextShelf, book.id);
   }
 
   const changes = {};
@@ -1164,8 +1184,10 @@ api.post('/books/:id/match', adminOnly, wrap(async (req, res) => {
   if (!foreignId || /^local-/.test(foreignId)) {
     return res.status(400).json({ error: 'Pick a book from the search results' });
   }
-  const clash = get('SELECT id, title FROM books WHERE author_id = ? AND foreign_id = ? AND id <> ?',
-    book.author_id, foreignId, book.id);
+  const clash = get(
+    'SELECT id, title FROM books WHERE author_id = ? AND foreign_id = ? AND media_type = ? AND id <> ?',
+    book.author_id, foreignId, book.media_type || 'ebook', book.id
+  );
   if (clash) {
     return res.status(409).json({ error: `“${clash.title}” in the library already uses that record` });
   }

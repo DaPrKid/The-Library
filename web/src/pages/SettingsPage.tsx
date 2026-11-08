@@ -234,8 +234,9 @@ function GeneralSettings() {
               <option value="false">Leave it eligible for another grab</option>
             </select>
             <small className="muted">
-              Applies to the built-in downloader, SABnzbd and NZBGet. A torrent that fails is not
-              blocklisted; the same release can still be grabbed by hand.
+              Applies when the downloader reports the release itself failed, including torrents.
+              A client that cannot be reached is retried and is not blocklisted. SABnzbd and
+              NZBGet also have the failed job removed.
             </small>
           </label>
           <label className="field">

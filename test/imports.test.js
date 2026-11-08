@@ -90,6 +90,7 @@ test('an EPUB and a MOBI of one release are both kept for the same book', async 
 
 test('a multi-track audiobook becomes one folder of tracks under the audio root', async () => {
   const audioRoot = path.join(dir, 'audio');
+  run("UPDATE root_folders SET is_default = 0 WHERE media_type = 'audiobook'");
   run('INSERT INTO root_folders(path, media_type, is_default, created_at) VALUES(?,?,?,?)', audioRoot, 'audiobook', 1, now());
   const bookId = addBook('Guards! Guards!', 'audiobook', '1989-11-10');
 

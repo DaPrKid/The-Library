@@ -12,6 +12,7 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
   const [adding, setAdding] = useState<string | null>(null);
   const [monitored, setMonitored] = useState(true);
   const [searchNow, setSearchNow] = useState(true);
+  const [mediaType, setMediaType] = useState<'ebook' | 'audiobook'>('ebook');
   const [searched, setSearched] = useState(false);
 
   const search = async (event?: React.FormEvent) => {
@@ -41,6 +42,7 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
         coverUrl: book.coverUrl,
         monitored,
         searchNow,
+        mediaType,
       });
       if (res.warning) toast(res.warning, 'error');
       else if (res.queued) toast(`Added “${book.title}” and grabbed ${String(res.queued.format || 'epub').toUpperCase()}`, 'success');
@@ -79,7 +81,7 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
                 </div>
               </div>
             </div>
-            {book.alreadyAdded ? (
+            {(mediaType === 'audiobook' ? book.audiobookAdded : book.alreadyAdded) ? (
               <span className="chip chip-muted">In library</span>
             ) : (
               <button className="btn btn-sm btn-primary" disabled={adding === book.foreignId} onClick={() => add(book)}>
@@ -90,6 +92,14 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
         ))}
       </div>
 
+      <label className="field">
+        <span>Add it as</span>
+        <select className="input" value={mediaType} onChange={(e) => setMediaType(e.target.value as 'ebook' | 'audiobook')}>
+          <option value="ebook">Ebook</option>
+          <option value="audiobook">Audiobook</option>
+        </select>
+        <small className="muted">The same work can be on both shelves. Each one is searched, named and stored on its own.</small>
+      </label>
       <label className="checkline">
         <input type="checkbox" checked={monitored} onChange={(e) => setMonitored(e.target.checked)} />
         Monitor this book

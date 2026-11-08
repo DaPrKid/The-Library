@@ -80,11 +80,11 @@ Library → Search release → Download → Import → Available
   rename the whole shelf to your naming template, and re-write the embedded metadata of every
   EPUB already on disk.
 - **Blocklist** — block a bad release from the queue and it is filtered out of every future
-  search, not just logged. A failed download from the built-in client, SABnzbd or NZBGet is
-  blocklisted on its own and, while automatic search is on, Shelfarr looks for a different
+  search, not just logged. A download the client reports as failed — built-in, Usenet or
+  torrent — is blocklisted, and while automatic search is on Shelfarr looks for a different
   release without waiting out the normal cooldown. It stops after a few failures (Settings →
-  General → Automation). Torrent failures are recorded and are not blocklisted. Nothing is
-  deleted from an external download client.
+  General → Automation). A client that cannot be reached is not blocklisted. A confirmed
+  SABnzbd or NZBGet failure is removed from that client, files included.
 - **E-readers** — a token-protected OPDS catalogue for Kobo, Kindle, BOOX and KOReader, plus
   Send to Kindle through your own SMTP server.
 - **Accounts** — an administrator who can change settings, plus read-only viewer accounts that
@@ -120,7 +120,7 @@ Library → Search release → Download → Import → Available
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — 157 `node:test` cases cover startup identity, failed-download handling, a SIGTERM
+- **Tested** — 161 `node:test` cases cover startup identity, failed-download handling, a SIGTERM
   shutdown, the EPUB writer, import modes and upgrades, moving
   and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
   library scanning, quality and release profiles (including scoping), the scheduled author
@@ -138,7 +138,7 @@ replacement, and this tree does not copy Readarr source (that project is GPL-3.0
 ## Quick start
 
 ```bash
-mkdir -p data books downloads   # once, so they are owned by your user
+mkdir -p data books audiobooks downloads   # once, so they are owned by your user
 docker compose up -d --build    # builds locally; `docker compose pull` uses the published image
 ```
 
@@ -147,7 +147,8 @@ Open <http://localhost:8787>. On first launch Shelfarr creates:
 | Path          | Purpose                                   |
 | ------------- | ----------------------------------------- |
 | `./data`      | SQLite database and settings              |
-| `./books`     | Library root (`{Author}/{Title} ({Year})`) |
+| `./books`     | Ebook root (`{Author}/{Title} ({Year})`) |
+| `./audiobooks`| Audiobook root. The same work can live here and in `./books`. |
 | `./downloads` | Scratch space for in-flight downloads      |
 
 The compose file takes its paths from the environment, so an Unraid array (or any absolute path)
@@ -528,14 +529,18 @@ signed-in browser session is also accepted, so the paths can be opened from the 
   monitored books per run, then waits for *Settings → Automation → interval* (60 minutes by
   default). Books with no release cool down for 24 hours. Adding a book with "search right
   away" grabs it immediately. Turn the setting off to keep grabbing fully manual.
-- **A failed Usenet or built-in download is not retried forever.** The release goes on the
-  blocklist and a replacement is searched for, up to the attempt limit (3 by default). A
-  download client that cannot be reached is retried with a growing delay and is not
-  blocklisted. Torrent clients are unchanged: the failure is recorded, and the same release
-  can be grabbed again.
-- **No Calibre Content Server, RSS sync, delay profiles or tags yet.** Those are tracked in
-  [docs/ROADMAP.md](docs/ROADMAP.md). The `calibre:series` tag written into an EPUB is file
-  metadata, not a Calibre library.
+- **A failed download is not retried forever.** When the client reports the release failed,
+  it goes on the blocklist and a replacement is searched for, up to the attempt limit (3 by
+  default). That includes torrents. A download client that cannot be reached is retried with
+  a growing delay and is not blocklisted. SABnzbd and NZBGet have the failed job deleted.
+- **Ebooks and audiobooks share one app and stay on separate shelves.** The same work can be
+  added as both. Each uses its own root folder, quality profile and search. An author root
+  or profile for ebooks does not pull that author's audiobooks onto the ebook shelf.
+- **No Calibre Content Server yet.** It has not been started. The `calibre:series` tag written
+  into an EPUB is file metadata, not a Calibre library. RSS sync, delay profiles and tags are
+  tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+- **The published image is private.** `ghcr.io/daprkid/the-library` is only pullable by
+  accounts granted access. This tree does not publish it or change that.
 
 ## Project layout
 

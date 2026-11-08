@@ -6,7 +6,7 @@
 #                                     use the published image (private: run
 #                                     `docker login ghcr.io` first)
 #
-# The database, settings and library all live in the three volumes below, so
+# The database, settings and both libraries live in the volumes below, so
 # recreating the container keeps everything: `docker compose up -d --force-recreate`
 # is safe, and so is `docker rm` followed by a fresh `docker run` with the same
 # mounts.
@@ -41,6 +41,7 @@ services:
       # the image.
       DATA_DIR: /data
       LIBRARY_PATH: /books
+      AUDIOBOOKS_PATH: /audiobooks
       DOWNLOADS_PATH: /downloads
 
       TZ: ${TZ:-UTC}
@@ -71,8 +72,10 @@ services:
     volumes:
       # Database, settings, sessions and backups.
       - ${DATA_PATH:-./data}:/data
-      # Library root: imported books land in {Author}/{Title} ({Year}).
+      # Ebook root: imported books land in {Author}/{Title} ({Year}).
       - ${BOOKS_PATH:-./books}:/books
+      # Audiobook root. A separate mount so audio does not land in the ebook library.
+      - ${AUDIOBOOKS_PATH_HOST:-./audiobooks}:/audiobooks
       # Scratch space for in-flight downloads; kept clean by the importer.
       - ${DOWNLOADS_PATH:-./downloads}:/downloads
 

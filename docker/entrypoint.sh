@@ -35,11 +35,11 @@ if [ "$(id -u)" = "0" ]; then
     /usr/local/bin/sync-gid.sh "$RUN_USER" "$PGID" /etc/passwd
   fi
 
-  mkdir -p /data /books /downloads
+  mkdir -p /data /books /audiobooks /downloads
   # /data is the appdata folder (small), so fix it recursively.
   chown -R "$PUID:$PGID" /data
   # Library and downloads can be huge or on a slow array: only fix the roots.
-  chown "$PUID:$PGID" /books /downloads
+  chown "$PUID:$PGID" /books /audiobooks /downloads
 
   echo "Shelfarr: running as ${RUN_USER} (${PUID}:${PGID}), umask ${UMASK}"
   exec su-exec "$RUN_USER" "$@"

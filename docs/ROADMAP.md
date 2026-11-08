@@ -5,11 +5,12 @@ shape people expect from [Readarr](https://github.com/Readarr/Readarr), without
 claiming that the two are the same product. It is updated as batches land.
 Dates below are when the public sources were read (8 November 2026).
 
-Shelfarr does not vendor Readarr source. Readarr is GPL-3.0
-(`https://github.com/Readarr/Readarr`, archived). Copying its code into this
-repository would require adopting that license. Behaviour described here is
-taken from Readarr's README and the Servarr wiki
-(`https://wiki.servarr.com/readarr/settings`), not from its source tree.
+Shelfarr was written from scratch. Readarr source is not reused, and this
+repository does not adopt Readarr's GPL-3.0 by copying it. Behaviour compared
+below is taken from Readarr's README and the Servarr wiki
+(`https://wiki.servarr.com/readarr/settings`), not from its source tree. There
+is still no `LICENSE` file; that is a separate choice from "do not copy
+Readarr".
 
 ## Verified baseline
 
@@ -54,7 +55,7 @@ Books only when an API key is set).
 | Delay profiles | Grabs of new RSS results can wait. Manual search ignores the delay. | Not implemented. |
 | Metadata profiles | Skip books below a page count, popularity, or language. | One permissive profile is reported on `/api/v1/metadataprofile` so clients have something to select. Real filtering is monitor policy, language on a pinned edition, and release profiles. |
 | Tags | Authors and books carry tags in the API. | The Readarr shim returns an empty tag list. There is no tag store. |
-| Download client removal | Optional, on by default in Readarr, and only for the clients it handles. | Not done. Deleting a user's download is left for an explicit decision. |
+| Download client removal | Optional, on by default in Readarr, and only for the clients it handles. | Confirmed SABnzbd and NZBGet failures are deleted from that client. Torrent data is not deleted. |
 | Import lists | Goodreads and other live lists. | CSV preview and apply (Goodreads and StoryGraph exports). No live list sync. |
 | `/api/v1` writes | Full Readarr command surface. | Reads, plus the indexer records Prowlarr pushes. Other writes return 501. |
 
@@ -63,29 +64,25 @@ Books only when an API key is set).
 1. **Start as the image's own `node` user.** `docker/sync-gid.sh` changes only the gid field. `PUID` and `PGID` must be numbers.
 2. **Stop cleanly.** SIGTERM checkpoints the WAL (`wal_checkpoint(TRUNCATE)`) and closes SQLite. `busy_timeout` is 5 seconds.
 3. **Say when storage is wrong.** `/api/health` and Settings → Maintenance include a persistence report. In Docker, a `/data` directory that is not a mount is a startup warning, not a refused boot.
-4. **Failed download handling for the built-in client, SABnzbd and NZBGet.** The release is blocklisted, the book returns to wanted (or to available, if a file is already there), and automatic search looks for a different release without waiting for the full interval. It stops after `failedDownloadLimit` failures (default 3). A client that cannot be reached is retried as before and is not blocklisted. Torrent failures are recorded and are not blocklisted, matching the Readarr wiki. Nothing is deleted from an external download client.
+4. **Failed download handling.** A release the client reports as bad is blocklisted, including torrents, and automatic search looks for a different one without waiting for the full interval. It stops after `failedDownloadLimit` failures (default 3). A client that cannot be reached is retried and is not blocklisted. A confirmed SABnzbd or NZBGet failure is deleted from that client, files included.
 
 These are settings, not a migration of existing files. New columns are `books.failed_grabs` and `books.redownload_at`, added with `ALTER TABLE` only when missing.
+
+## Decided
+
+- **Origin.** Shelfarr was built from scratch. Readarr source stays out of this repository.
+- **Torrent errors are blocklisted.** A client that reports the torrent as an error is treated like a bad release. A client that cannot be reached is not. The torrent files are not deleted from the torrent client.
+- **Confirmed Usenet failures are removed** from SABnzbd and NZBGet, including that client's copy of the files.
+- **Calibre Content Server has not been started.** Nothing in the current library depends on it. The EPUB `calibre:series` tag is file metadata only.
+- **One app holds ebooks and audiobooks.** They stay on separate roots and profiles. The same work may exist once on each shelf.
+- **`ghcr.io/daprkid/the-library` stays private.** This tree does not publish it or change who can pull it.
 
 ## Next milestones
 
 In the order they unblock daily use. None of these is a promise to clone Readarr.
 
-1. **RSS sync for Newznab and Torznab.** Periodic title search misses a book until its cooldown expires and spends a query per book. An RSS pass, with the same blocklist and quality rules, is the closest equivalent of Readarr's "automatically detects new books" and should land before more metadata sources.
+1. **RSS sync for Newznab and Torznab.** Periodic title search misses a book until its cooldown expires and spends a query per book. An RSS pass, with the same blocklist and quality rules, is the closest equivalent of Readarr's "automatically detects new books".
 2. **Health issues as a list.** Root folder missing, indexer quarantined, download client failing, database not on a volume. Today those are logs, indexer rows, or one persistence object.
-3. **Decide torrent failure policy.** Readarr refused this. If Shelfarr should try another torrent after a stuck one, it needs a rule for "stalled" versus "bad release" so a slow swarm is not blocklisted.
-4. **Optional removal from SABnzbd and NZBGet** after a confirmed failure, default off until someone asks for it. It deletes data in another application.
-5. **Calibre Content Server**, only if the library is actually managed in Calibre. It conflicts with Shelfarr's own naming and hardlink import; it needs a per-root switch the way Readarr did, and a decision about who renames files.
-6. **Tags and metadata profiles**, if the `/api/v1` clients people use start requiring them. Empty tags are enough for Prowlarr's app connection today.
-7. **Live import lists** (not just CSV) once the metadata identity for an author is stable enough to re-sync without duplicating books.
-
-## Decisions that need an answer
-
-These change behaviour for someone who already has a library. The code does not guess.
-
-- **License.** There is no `LICENSE` file. Taking Readarr source, even for the Calibre client or the RSS parser, means GPL-3.0 for those files at least. Say whether this repository stays source-available without a chosen license, or pick one.
-- **Torrent failures.** Leave them as Readarr did, or blocklist a torrent that the client reports as an error?
-- **Remove failed Usenet downloads from the client?** Default in Readarr is yes. That is destructive. Default here is no.
-- **Calibre.** Is any current library stored in a Calibre Content Server, or is the EPUB metadata tag enough?
-- **One app for ebooks and audiobooks.** Shelfarr already does this. Readarr's README says to run two instances. Keep the combined library?
-- **Image publish name.** Compose pulls `ghcr.io/daprkid/the-library`, and the README says that package is private. Confirm who can pull it before any release workflow change.
+3. **Tags and metadata profiles**, if the `/api/v1` clients people use start requiring them. Empty tags are enough for Prowlarr's app connection today.
+4. **Live import lists** (not just CSV) once the metadata identity for an author is stable enough to re-sync without duplicating books.
+5. **Calibre Content Server**, only once a library is actually kept there. It is not started.

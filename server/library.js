@@ -10,7 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { all, get, run, now, getSettings, logEvent } from './db.js';
 import {
-  BOOK_EXTENSIONS, buildImportPath, availablePath, hasBookExtension, isInside, libraryRoot, pruneEmptyDirs, sanitize,
+  BOOK_EXTENSIONS, buildImportPath, availablePath, hasBookExtension, isAudioFile, isInside, libraryRoot, pruneEmptyDirs, sanitize,
 } from './paths.js';
 import { listRootPaths } from './roots.js';
 import { normTitle } from './sources.js';
@@ -134,12 +134,16 @@ export async function scanLibrary({ createMissing = false } = {}) {
       if (!stat) continue;
 
       const candidates = byTitle.get(normTitle(parsed.title)) || [];
+      const audioFile = isAudioFile(filePath);
+      // An mp3 must not be filed on the ebook row of the same work, or the
+      // other way around. A file only matches books of its own shelf.
+      const sameShelf = candidates.filter((candidate) => (candidate.media_type === 'audiobook') === audioFile);
       let book = null;
-      if (candidates.length === 1) {
-        book = candidates[0];
-      } else if (candidates.length > 1) {
-        book = candidates.find((c) => authoredKey(c.title, c.author_name) === authoredKey(parsed.title, parsed.authorFolder))
-          || candidates.find((c) => normTitle(c.author_name) === normTitle(parsed.authorFolder))
+      if (sameShelf.length === 1) {
+        book = sameShelf[0];
+      } else if (sameShelf.length > 1) {
+        book = sameShelf.find((c) => authoredKey(c.title, c.author_name) === authoredKey(parsed.title, parsed.authorFolder))
+          || sameShelf.find((c) => normTitle(c.author_name) === normTitle(parsed.authorFolder))
           || null;
       }
 
@@ -181,10 +185,11 @@ export async function scanLibrary({ createMissing = false } = {}) {
         continue;
       }
       const info = run(
-        'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at, media_type) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
         author.id, foreignId, parsed.title,
         parsed.title.toLowerCase().replace(/^(the|a|an)\s+/, '').trim(),
-        parsed.year ? `${parsed.year}-01-01` : null, '', '', 0, 'available', now()
+        parsed.year ? `${parsed.year}-01-01` : null, '', '', 0, 'available', now(),
+        audioFile ? 'audiobook' : 'ebook'
       );
       const bookId = Number(info.lastInsertRowid);
       run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
@@ -442,7 +447,7 @@ const indexNumber = (value) => {
  */
 export function findDuplicates() {
   const rows = all(
-    `SELECT b.id, b.title, b.foreign_id, b.status, a.id AS author_id, a.name AS author_name,
+    `SELECT b.id, b.title, b.foreign_id, b.media_type, b.status, a.id AS author_id, a.name AS author_name,
             f.path AS file_path, f.format AS file_format
      FROM books b JOIN authors a ON a.id = b.author_id
      LEFT JOIN book_files f ON f.id = (SELECT id FROM book_files WHERE book_id = b.id ORDER BY id LIMIT 1)`
@@ -450,7 +455,8 @@ export function findDuplicates() {
 
   const groups = new Map();
   for (const row of rows) {
-    const key = `${normTitle(row.title)}|${normTitle(row.author_name)}`;
+    // Ebook and audiobook of one work are two shelves, not a duplicate.
+    const key = `${normTitle(row.title)}|${normTitle(row.author_name)}|${row.media_type || 'ebook'}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }

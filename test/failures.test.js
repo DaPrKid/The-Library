@@ -12,7 +12,7 @@ process.env.DOWNLOADS_PATH = path.join(dir, 'downloads');
 process.env.EMBED_METADATA = '0';
 
 const db = await import('../server/db.js');
-const { handleFailedDownload } = await import('../server/failures.js');
+const { handleFailedDownload, removeConfirmedUsenet } = await import('../server/failures.js');
 const { grabRelease } = await import('../server/grab.js');
 const { importRelease } = await import('../server/queue.js');
 const { runAutoSearch, nextAutoSearch, autoSearchState } = await import('../server/autosearch.js');
@@ -69,7 +69,7 @@ test('an upgrade that fails goes back to available instead of staying on downloa
   assert.equal(get('SELECT status FROM books WHERE id = ?', bookId).status, 'available');
 });
 
-test('a torrent failure is recorded and is not blocklisted', () => {
+test('a torrent the client reports as an error is blocklisted', () => {
   const clientId = Number(run(
     'INSERT INTO clients(name, type, host, port, enabled, added_at) VALUES(?,?,?,?,1,?)',
     'qBit', 'qbittorrent', '127.0.0.1', 8080, now()
@@ -80,10 +80,11 @@ test('a torrent failure is recorded and is not blocklisted', () => {
     'qBittorrent state: error'
   );
 
-  assert.equal(outcome.blocklisted, false);
-  assert.equal(outcome.redownload, false);
-  assert.equal(get("SELECT id FROM blocklist WHERE guid = 'torrent-bad'"), undefined);
-  assert.equal(get('SELECT redownload_at FROM books WHERE id = ?', bookId).redownload_at, null);
+  assert.equal(outcome.blocklisted, true);
+  assert.equal(outcome.redownload, true);
+  assert.equal(outcome.remove, false);
+  assert.ok(get("SELECT id FROM blocklist WHERE guid = 'torrent-bad'"));
+  assert.ok(get('SELECT redownload_at FROM books WHERE id = ?', bookId).redownload_at);
   assert.equal(get('SELECT status FROM books WHERE id = ?', bookId).status, 'wanted');
 });
 
@@ -173,6 +174,35 @@ test('a replacement search ignores the cooldown and leaves other books alone', a
   // The replacement pass must not postpone the scheduled search.
   assert.equal(autoSearchState.lastRunAt !== null, true);
 
+  server.closeAllConnections?.();
+  server.close();
+});
+
+test('a confirmed SABnzbd failure is deleted from the queue and the history', async () => {
+  const hits = [];
+  const server = http.createServer((req, res) => {
+    hits.push(req.url);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"status":true}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const clientId = Number(run(
+    'INSERT INTO clients(name, type, host, port, password, enabled, added_at) VALUES(?,?,?,?,?,1,?)',
+    'SAB', 'sabnzbd', '127.0.0.1', port, 'key', now()
+  ).lastInsertRowid);
+  const { bookId } = authorAndBook({ title: 'Sab Failed', status: 'downloading' });
+  const row = queueRow(bookId, { guid: 'sab-bad', clientId, clientType: 'sabnzbd' });
+  run('UPDATE queue SET download_id = ? WHERE id = ?', 'nzo-1', row.id);
+  const outcome = handleFailedDownload({ ...row, download_id: 'nzo-1' }, 'SABnzbd status: Failed');
+  assert.equal(outcome.remove, true);
+  assert.equal(outcome.blocklisted, true);
+  assert.equal(await removeConfirmedUsenet({ ...row, download_id: 'nzo-1' }, outcome), true);
+  const joined = hits.join('\n');
+  assert.match(joined, /mode=queue/);
+  assert.match(joined, /name=delete/);
+  assert.match(joined, /del_files=1/);
+  assert.match(joined, /mode=history/);
   server.closeAllConnections?.();
   server.close();
 });

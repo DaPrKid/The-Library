@@ -1,18 +1,20 @@
 // What happens after a download does not produce a book.
 //
-// Readarr's failed-download handling (Servarr wiki, Download Clients) blocklists
-// the release and can search for a replacement. That behaviour is documented for
-// SABnzbd and NZBGet only; torrents are left alone. Shelfarr follows that, and
-// also applies it to the built-in HTTP downloader, which is the zero-config
-// path and fails the same way a bad URL fails: the release itself is no good.
-//
-// The download is not deleted from an external client. Removing someone else's
-// files is a separate decision and is not done here.
+// A release the client itself reports as bad is blocklisted, for the built-in
+// downloader, Usenet and torrents, and automatic search may look for another.
+// A client that never answered says nothing about the release, so that one is
+// left alone. A confirmed Usenet failure is also deleted from SABnzbd or
+// NZBGet, including the files that client kept.
 import { get, run, now, getSettings, logEvent } from './db.js';
 import { blockRelease } from './blocklist.js';
 import { notify } from './notify.js';
+import { removeFromClient } from './clients.js';
 
-const REPLACEMENT_CLIENTS = new Set(['builtin', 'sabnzbd', 'nzbget']);
+const USENET_CLIENTS = new Set(['sabnzbd', 'nzbget']);
+const REPLACEMENT_CLIENTS = new Set([
+  'builtin', 'sabnzbd', 'nzbget',
+  'qbittorrent', 'transmission', 'deluge', 'rtorrent', 'utorrent', 'downloadstation', 'hadouken',
+]);
 const REDOWNLOAD_DELAY_MS = 15_000;
 
 function clientTypeOf(row) {
@@ -42,10 +44,10 @@ function releaseBook(row) {
 }
 
 /**
- * Mark a queue row failed, and — for the built-in downloader and Usenet —
- * blocklist that release and ask the automatic search for a different one.
- * `replace: false` is a client that never answered, which says nothing about
- * the release.
+ * Mark a queue row failed, blocklist the release when the client reported it
+ * bad, and ask automatic search for a different one. `replace: false` is a
+ * client that never answered. `outcome.remove` means SABnzbd or NZBGet should
+ * drop the job; call `removeConfirmedUsenet` for that.
  */
 export function handleFailedDownload(row, error, { replace = true } = {}) {
   const message = String(error || 'Download failed').slice(0, 500);
@@ -57,10 +59,14 @@ export function handleFailedDownload(row, error, { replace = true } = {}) {
   logEvent('downloadFailed', row.book_title, message, row.book_id ?? null);
   notify('downloadFailed', { title: row.book_title, message, bookId: row.book_id ?? null }).catch(() => {});
 
-  const outcome = { blocklisted: false, redownload: false, grabs: 0 };
-  if (!replace || !row.book_id) return outcome;
-
   const type = clientTypeOf(row);
+  const outcome = {
+    blocklisted: false,
+    redownload: false,
+    grabs: 0,
+    remove: replace && USENET_CLIENTS.has(type),
+  };
+  if (!replace || !row.book_id) return outcome;
   if (!REPLACEMENT_CLIENTS.has(type)) return outcome;
 
   const settings = getSettings();
@@ -103,4 +109,14 @@ export function handleFailedDownload(row, error, { replace = true } = {}) {
   );
   outcome.redownload = true;
   return outcome;
+}
+
+/** Deletes a confirmed failure from SABnzbd or NZBGet. Other clients are left as they are. */
+export async function removeConfirmedUsenet(row, outcome) {
+  if (!outcome?.remove) return false;
+  const client = row.client_id ? get('SELECT * FROM clients WHERE id = ?', row.client_id) : null;
+  if (!client || !USENET_CLIENTS.has(client.type)) return false;
+  await removeFromClient(row, client);
+  logEvent('downloadRemoved', row.book_title, `Removed the failed download from ${client.name}`, row.book_id ?? null);
+  return true;
 }

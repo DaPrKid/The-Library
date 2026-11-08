@@ -13,7 +13,10 @@ const shape = (row) => (row ? { ...row, is_default: !!row.is_default, media_type
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 export function listRoots() {
-  return all('SELECT * FROM root_folders ORDER BY media_type ASC, is_default DESC, id ASC').map(shape);
+  // Ebooks stay first. Clients that take the first root, including the Readarr
+  // shim, keep pointing at the shelf that already existed.
+  return all(`SELECT * FROM root_folders
+    ORDER BY CASE media_type WHEN 'ebook' THEN 0 ELSE 1 END, is_default DESC, id ASC`).map(shape);
 }
 
 export function findRoot(id) {
@@ -22,16 +25,19 @@ export function findRoot(id) {
   return shape(get('SELECT * FROM root_folders WHERE id = ?', number));
 }
 
-/** The root a book belongs in, after its own and its author's overrides. */
+/** The root a book belongs in. An author root of the other shelf is not used. */
 export function rootFor({ book = null, author = null } = {}) {
-  const direct = findRoot(book?.root_folder_id) || findRoot(author?.root_folder_id);
-  if (direct) return direct;
-
   const wanted = mediaType(book?.media_type);
+  const own = findRoot(book?.root_folder_id);
+  if (own) return own;
+
+  const inherited = findRoot(author?.root_folder_id);
+  if (inherited && inherited.media_type === wanted) return inherited;
+
   const roots = listRoots();
   return roots.find((row) => row.media_type === wanted && row.is_default)
     || roots.find((row) => row.media_type === wanted)
-    || roots[0]
+    || (wanted === 'ebook' ? roots[0] : null)
     || { path: getSettings().rootFolder, media_type: wanted, is_default: true };
 }
 

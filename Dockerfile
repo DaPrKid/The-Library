@@ -14,6 +14,7 @@ ENV NODE_ENV=production \
     PORT=8787 \
     DATA_DIR=/data \
     LIBRARY_PATH=/books \
+    AUDIOBOOKS_PATH=/audiobooks \
     DOWNLOADS_PATH=/downloads \
     PUID=1000 \
     PGID=1000 \
@@ -30,9 +31,9 @@ COPY server ./server
 COPY --from=web /app/web/dist ./web/dist
 COPY docker/entrypoint.sh docker/sync-gid.sh docker/healthcheck.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/sync-gid.sh /usr/local/bin/healthcheck.sh \
- && mkdir -p /data /books /downloads
+ && mkdir -p /data /books /audiobooks /downloads
 
-VOLUME ["/data", "/books", "/downloads"]
+VOLUME ["/data", "/books", "/audiobooks", "/downloads"]
 EXPOSE 8787
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
