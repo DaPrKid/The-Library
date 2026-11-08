@@ -6,8 +6,9 @@ import {
   all, get, run, now, bool, db, getSettings, setSettings, logEvent, paths, createUser, findUserById,
   updateUserPassword, createApiToken, listApiTokens, deleteApiToken, appApiKey, rotateAppApiKey,
 } from './db.js';
-import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, getWorkEdition, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
-import { resolveCover } from './covers.js';
+import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
+import { resolveCover, coverChoice } from './covers.js';
+import { cleanProse } from './prose.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
 import { searchAll, testIndexer, isFormatAllowed, cleanQuery, clearQuarantine } from './indexers.js';
 import { testClient, clientTypes } from './clients.js';
@@ -74,7 +75,14 @@ function bookRow(book) {
   const files = all('SELECT * FROM book_files WHERE book_id = ? ORDER BY id ASC', book.id);
   // `file` stays the primary file so older screens keep working; `files` is every
   // format on the shelf, which is what an upgraded library actually holds.
-  return { ...book, monitored: !!book.monitored, file: files[0] || null, files, hasFile: files.length > 0 };
+  return {
+    ...book,
+    overview: cleanProse(book.overview || ''),
+    monitored: !!book.monitored,
+    file: files[0] || null,
+    files,
+    hasFile: files.length > 0,
+  };
 }
 
 const bookWithFile = `
@@ -117,7 +125,12 @@ api.get('/authors/:id', (req, res) => {
   const author = get(`${authorWithCounts} WHERE a.id = ?`, req.params.id);
   if (!author) return res.status(404).json({ error: 'Author not found' });
   const books = all(`${bookWithFile} WHERE b.author_id = ? ORDER BY COALESCE(b.release_date, '9999') ASC, b.sort_title`, req.params.id);
-  res.json({ ...author, monitored: !!author.monitored, books: books.map(bookRow) });
+  res.json({
+    ...author,
+    description: cleanProse(author.description || ''),
+    monitored: !!author.monitored,
+    books: books.map(bookRow),
+  });
 });
 
 api.post('/authors', adminOnly, wrap(async (req, res) => {
@@ -357,11 +370,17 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
   res.status(201).json({ id: bookId, authorId: author.id, authorCreated, booksAdded, monitored: !!monitored, queued, warning });
 }));
 
-api.get('/books/:id', (req, res) => {
+api.get('/books/:id', wrap(async (req, res) => {
   const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
-  res.json(bookRow(book));
-});
+  // The first look at a book whose cover was never chosen (or was queued again
+  // after the designated-edition rule) resolves it before the page draws.
+  if (!book.metadata_locked && book.cover_checked !== 2 && book.cover_checked !== 1) {
+    await resolveCover(book.id).catch(() => {});
+  }
+  const fresh = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
+  res.json(bookRow(fresh));
+}));
 
 /** Fill in a book's description and cover from its Open Library work record. */
 api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
@@ -382,9 +401,17 @@ api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
   }
   if (!info) return res.status(502).json({ error: 'Could not read this book from Open Library' });
 
-  const edition = await getWorkEdition(book.foreign_id, { language: book.language || '' }).catch(() => null);
-  // A printing's own scan beats whatever the work record listed first.
-  const picked = edition?.coverUrl || info.coverUrl || '';
+  const pinnedCover = book.edition_key
+    ? (get('SELECT cover_url FROM book_editions WHERE book_id = ? AND source_key = ?', book.id, book.edition_key)?.cover_url || '')
+    : '';
+  // The designated edition's scan, or the printing that was pinned. Not the
+  // first image someone uploaded to the work.
+  const picked = coverChoice({
+    byHand: book.cover_checked === 2,
+    pinnedCover,
+    designatedCover: info.coverUrl || '',
+    current: book.cover_url || '',
+  });
   if (book.metadata_locked) {
     // Edited by hand: a refresh may fill blanks, never overwrite a decision.
     run(`UPDATE books SET overview = COALESCE(NULLIF(overview, ''), ?),
@@ -400,13 +427,24 @@ api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
     const cover = byHand ? (book.cover_url || picked) : (picked || book.cover_url || '');
     run('UPDATE books SET overview = ?, cover_url = ?, release_date = ?, series_checked = 1, cover_checked = ? WHERE id = ?',
       info.overview || book.overview || '', cover, book.release_date || info.releaseDate,
-      byHand ? 2 : 1, book.id);
+      byHand ? 2 : (pinnedCover || info.coverUrl ? 1 : book.cover_checked || 0), book.id);
     if (info.series) {
       run('UPDATE books SET series = ?, series_index = ?, series_ref = ? WHERE id = ?',
         info.series, info.seriesIndex, info.seriesRef, book.id);
     }
   }
-  applyEdition(book.id, edition, !!book.metadata_locked);
+  // A pinned printing already recorded its publisher and ISBN. Filling those
+  // from a different edition would undo the pin. With no pin, the designated
+  // edition (the same one as the cover) supplies them.
+  if (!book.edition_key) {
+    applyEdition(book.id, {
+      publisher: info.publisher,
+      pageCount: info.pageCount,
+      isbn: info.isbn,
+      language: info.language,
+      publishDate: info.publishDate,
+    }, !!book.metadata_locked);
+  }
   if (!info.overview) await googleBooksFill(book, book.author_name);
 
   // Keep the file's own metadata in step with what the library just learned.
@@ -1272,14 +1310,21 @@ api.post('/books/:id/match', adminOnly, wrap(async (req, res) => {
 
   const info = await getWorkDetails(foreignId);
   if (!info) return res.status(502).json({ error: 'Open Library did not return that work' });
-  const edition = await getWorkEdition(foreignId, { language: book.language || '' }).catch(() => null);
 
   run(`UPDATE books SET foreign_id = ?, title = ?, sort_title = ?, overview = ?, cover_url = ?,
-         release_date = ?, series = ?, series_index = ?, series_ref = ?, series_checked = 1, cover_checked = 1 WHERE id = ?`,
+         release_date = ?, series = ?, series_index = ?, series_ref = ?, series_checked = 1,
+         cover_checked = ?, edition_key = NULL WHERE id = ?`,
     foreignId, info.title || book.title, sortTitleOf(info.title || book.title),
-    info.overview || book.overview || '', edition?.coverUrl || info.coverUrl || book.cover_url || '',
-    info.releaseDate || book.release_date, info.series || '', info.seriesIndex || '', info.seriesRef || '', book.id);
-  applyEdition(book.id, edition, false);
+    info.overview || book.overview || '', info.coverUrl || '',
+    info.releaseDate || book.release_date, info.series || '', info.seriesIndex || '', info.seriesRef || '',
+    info.coverUrl ? 1 : 0, book.id);
+  applyEdition(book.id, {
+    publisher: info.publisher,
+    pageCount: info.pageCount,
+    isbn: info.isbn,
+    language: info.language,
+    publishDate: info.publishDate,
+  }, false);
   logEvent('bookMatched', info.title || book.title, `Matched to Open Library work ${foreignId}`, book.id);
 
   let fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);

@@ -1,4 +1,6 @@
 // Metadata lookups backed by the Open Library API (no key required).
+import { cleanProse } from './prose.js';
+
 const OPEN_LIBRARY = process.env.OPEN_LIBRARY_URL || 'https://openlibrary.org';
 const COVERS = 'https://covers.openlibrary.org';
 const TIMEOUT = Number(process.env.METADATA_TIMEOUT || 12000);
@@ -73,14 +75,15 @@ export async function getAuthorWorks(authorKey, { pageSize = WORKS_PAGE, max = W
       const foreignId = (w.key || '').replace(/^\/works\//, '');
       const title = clean(w.title);
       if (!foreignId || !title) continue;
-      const coverId = Array.isArray(w.covers) ? w.covers.find((c) => c > 0) : null;
       works.push({
         foreignId,
         title,
         sortTitle: title.toLowerCase().replace(/^(the|a|an)\s+/, ''),
         releaseDate: normalizeDate(clean(w.first_publish_date || '') || null),
-        overview: typeof w.description === 'string' ? clean(w.description) : (w.description?.value || ''),
-        coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
+        overview: cleanProse(typeof w.description === 'string' ? w.description : (w.description?.value || '')),
+        // The works list only has upload-order scans, often a photograph of the
+        // boards. The cover is filled later from the work's designated edition.
+        coverUrl: '',
       });
     }
     if (entries.length < limit) break;
@@ -132,7 +135,7 @@ export async function getAuthorInfo(authorKey) {
     const photoId = Array.isArray(data.photos) ? data.photos.find((p) => p > 0) : null;
     return {
       name: clean(data.name || ''),
-      description: clean(description),
+      description: cleanProse(description),
       imageUrl: photoId ? `${COVERS}/a/id/${photoId}-L.jpg` : '',
     };
   } catch {
@@ -171,15 +174,48 @@ export async function getWorkDetails(workKey) {
   const entry = Array.isArray(data.series) ? data.series.find((s) => s?.series?.key) : null;
   const seriesRef = entry ? String(entry.series.key).replace(/^\/series\//, '') : '';
   const description = typeof data.description === 'string' ? data.description : (data.description?.value || '');
-  const coverId = Array.isArray(data.covers) ? data.covers.find((c) => c > 0) : null;
+  // `covers` is upload order. The first id on a classic is often a photograph
+  // of the binding. The edition the work itself names is the cover we show
+  // until someone pins a printing. With no designated edition, we leave the
+  // cover blank rather than guess.
+  const designated = await designatedEdition(data.cover_edition);
   return {
     title: clean(data.title || ''),
-    overview: clean(description),
+    overview: cleanProse(description),
     releaseDate: normalizeDate(clean(data.first_publish_date || '')),
-    coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
+    coverUrl: designated.coverUrl,
+    publisher: designated.publisher,
+    pageCount: designated.pageCount,
+    isbn: designated.isbn,
+    language: designated.language,
+    publishDate: designated.publishDate,
     series: seriesRef ? await getSeriesName(seriesRef) : '',
     seriesIndex: entry?.position ? clean(String(entry.position)) : '',
     seriesRef,
+  };
+}
+
+/** The printing a work record points at with `cover_edition`, if it has a scan. */
+async function designatedEdition(coverEdition) {
+  const empty = { coverUrl: '', publisher: '', pageCount: null, isbn: '', language: '', publishDate: null };
+  const key = String(coverEdition?.key || '').replace(/^\//, '');
+  if (!key.startsWith('books/')) return empty;
+  let edition;
+  try {
+    edition = await fetchJson(`${OPEN_LIBRARY}/${key}.json`);
+  } catch {
+    return empty;
+  }
+  const coverId = Array.isArray(edition.covers) ? edition.covers.find((c) => Number(c) > 0) : null;
+  const isbn = edition.isbn_13?.[0] || edition.isbn_10?.[0] || '';
+  const languageKey = String(edition.languages?.[0]?.key || '').replace(/^\/languages\//, '');
+  return {
+    coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
+    publisher: clean(edition.publishers?.[0] || ''),
+    pageCount: Number(edition.number_of_pages) || null,
+    isbn: clean(String(isbn)),
+    language: LANGUAGE_CODES[languageKey] || clean(languageKey).slice(0, 2),
+    publishDate: normalizeDate(clean(edition.publish_date || '')),
   };
 }
 

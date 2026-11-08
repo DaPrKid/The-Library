@@ -172,3 +172,23 @@ export function Spinner() {
 export function Loading({ label = 'Loading…' }: { label?: string }) {
   return <div className="loading"><Spinner /><span>{label}</span></div>;
 }
+
+/** Long catalogue prose, collapsed at a sentence boundary until asked for. */
+export function Prose({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const limit = 720;
+  const long = text.length > limit + 80;
+  const shown = !long || open
+    ? text
+    : `${text.slice(0, limit).replace(/\s+\S*$/, '').trim()}…`;
+  return (
+    <div className="prose">
+      <p>{shown}</p>
+      {long && (
+        <button type="button" className="btn btn-sm" onClick={() => setOpen((value) => !value)}>
+          {open ? 'Show less' : 'Read more'}
+        </button>
+      )}
+    </div>
+  );
+}

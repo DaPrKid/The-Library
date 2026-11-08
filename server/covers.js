@@ -1,9 +1,12 @@
-// Covers: Open Library lists scans on a work in upload order, so a classic often
-// arrives as a jacketless photograph of the cloth boards. A printing's own scan
-// is the better answer, so every book resolves its cover from its editions once,
-// in the language the library holds it in, and stays put afterwards.
+// Covers: Open Library's `covers` array is upload order, so a classic often
+// arrives as a photograph of the binding. The cover is the scan on the edition
+// the work names (`cover_edition`), or the printing someone pinned. A guessed
+// "best" edition is not used. A book with no designated edition keeps whatever
+// cover it already has and is not assigned a new one.
 import { all, get, run } from './db.js';
-import { getWorkDetails, getWorkEdition } from './metadata.js';
+import { getWorkDetails } from './metadata.js';
+
+const COVER_RULE = 'designated-edition-v1';
 
 const BATCH = Math.max(1, Number(process.env.COVER_BATCH || 5));
 const BUDGET_MS = Number(process.env.COVER_BUDGET_MS || 60000);
@@ -16,14 +19,23 @@ const workKeyOf = (foreignId = '') => {
 };
 
 /**
+ * Which URL the book should show. A hand-chosen cover stays. A pinned printing
+ * wins next. Otherwise the work's designated edition replaces an older
+ * upload-order scan. With neither, the current URL is left as it is.
+ */
+export function coverChoice({ byHand = false, pinnedCover = '', designatedCover = '', current = '' } = {}) {
+  if (byHand) return current || '';
+  if (pinnedCover) return pinnedCover;
+  if (designatedCover) return designatedCover;
+  return current || '';
+}
+
+/**
  * Picks and stores the cover this book should show. A book edited by hand is
  * never touched. `cover_checked` records that the question was answered, so a
- * work with no scan available is not asked about on every pass.
+ * work with no designated edition is not asked about on every pass.
  */
-export async function resolveCover(bookId, {
-  workEdition = getWorkEdition,
-  workDetails = getWorkDetails,
-} = {}) {
+export async function resolveCover(bookId, { workDetails = getWorkDetails } = {}) {
   const book = get('SELECT * FROM books WHERE id = ?', Number(bookId));
   if (!book) return { changed: false, reason: 'missing' };
   if (book.metadata_locked) return { changed: false, reason: 'locked' };
@@ -36,24 +48,35 @@ export async function resolveCover(bookId, {
     return { changed: false, reason: 'no work' };
   }
 
-  const edition = await workEdition(book.foreign_id, { language: book.language || '' }).catch(() => null);
-  let coverUrl = edition?.coverUrl || '';
-  let answered = !!edition;
-  if (!coverUrl) {
-    const details = await workDetails(book.foreign_id).catch(() => null);
-    if (details) {
-      answered = true;
-      coverUrl = details.coverUrl || '';
-    }
-  }
-  // A failed lookup is not an answer: leave the book queued for a later pass.
-  if (!answered) return { changed: false, reason: 'lookup failed' };
+  const pinned = book.edition_key
+    ? (get('SELECT cover_url FROM book_editions WHERE book_id = ? AND source_key = ?', book.id, book.edition_key)?.cover_url || '')
+    : '';
+  const details = pinned ? null : await workDetails(book.foreign_id).catch(() => null);
+  if (!pinned && !details) return { changed: false, reason: 'lookup failed' };
 
   const previous = book.cover_url || '';
+  const coverUrl = coverChoice({
+    pinnedCover: pinned,
+    designatedCover: details?.coverUrl || '',
+    current: previous,
+  });
   const changed = !!coverUrl && coverUrl !== previous;
-  run("UPDATE books SET cover_url = COALESCE(NULLIF(?, ''), cover_url), cover_checked = 1 WHERE id = ?",
-    coverUrl, book.id);
-  return { changed, coverUrl: coverUrl || previous, previous, reason: changed ? 'updated' : 'kept' };
+  run('UPDATE books SET cover_url = ?, cover_checked = 1 WHERE id = ?', coverUrl, book.id);
+  return { changed, coverUrl, previous, reason: changed ? 'updated' : 'kept' };
+}
+
+/**
+ * Once per database, ask again for covers that were chosen automatically under
+ * the old upload-order rule. Hand-picked and locked covers stay. Rows are not
+ * deleted.
+ */
+export function requeueDesignatedCovers() {
+  const current = get('SELECT value FROM settings WHERE key = ?', 'cover_rule')?.value;
+  if (current === COVER_RULE) return 0;
+  const result = run('UPDATE books SET cover_checked = 0 WHERE cover_checked = 1 AND metadata_locked = 0');
+  run(`INSERT INTO settings(key, value) VALUES('cover_rule', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`, COVER_RULE);
+  return result.changes || 0;
 }
 
 /** Books whose cover was never resolved from a printing, oldest first. */
@@ -95,6 +118,7 @@ export async function repairCovers({ limit = BATCH, budgetMs = BUDGET_MS, resolv
  * server runs still ends up with a jacket nobody asked for by hand.
  */
 export function startCoverWorker() {
+  requeueDesignatedCovers();
   const tick = () => repairCovers()
     .then((summary) => { if (summary.updated) console.log(`[covers] updated ${summary.updated}`); })
     .catch((err) => console.error('[covers]', err.message));

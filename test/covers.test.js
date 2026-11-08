@@ -61,22 +61,43 @@ test('printings without a scan are skipped, and no scan anywhere means no cover'
   assert.equal(pickEditionCover([], 'en'), '');
 });
 
-test('a book adopts its printing’s cover instead of the work-level scan', async () => {
-  const id = addBook('OL27455W', cover(14627062));
+test('the designated edition replaces an upload-order scan of the binding', async () => {
+  const id = addBook('OL27448W', cover(14625765));
   const result = await resolveCover(id, {
-    workEdition: async () => ({ coverUrl: cover(15244483) }),
-    workDetails: async () => ({ coverUrl: cover(14627062) }),
+    workDetails: async () => ({ coverUrl: cover(8314542) }),
   });
 
   assert.equal(result.changed, true);
   const book = get('SELECT * FROM books WHERE id = ?', id);
-  assert.equal(book.cover_url, cover(15244483));
+  assert.equal(book.cover_url, cover(8314542));
   assert.equal(book.cover_checked, 1);
 });
 
+test('a pinned edition cover wins over the work’s designated edition', async () => {
+  const id = addBook('OL27448W-pinned', cover(14625765));
+  run('UPDATE books SET edition_key = ? WHERE id = ?', 'OL3404981M', id);
+  run(`INSERT INTO book_editions(book_id, source_key, title, cover_url, created_at)
+       VALUES(?,?,?,?,?)`, id, 'OL3404981M', '50th anniversary', cover(8314542), now());
+  let asked = false;
+  const result = await resolveCover(id, {
+    workDetails: async () => { asked = true; return { coverUrl: cover(1) }; },
+  });
+  assert.equal(asked, false);
+  assert.equal(get('SELECT cover_url FROM books WHERE id = ?', id).cover_url, cover(8314542));
+  assert.equal(result.changed, true);
+});
+
+test('with no designated edition the existing cover is kept and not replaced by a guess', async () => {
+  const id = addBook('OL27513W', cover(14627060));
+  const result = await resolveCover(id, { workDetails: async () => ({ coverUrl: '' }) });
+  assert.equal(result.changed, false);
+  assert.equal(get('SELECT cover_url FROM books WHERE id = ?', id).cover_url, cover(14627060));
+  assert.equal(get('SELECT cover_checked FROM books WHERE id = ?', id).cover_checked, 1);
+});
+
 test('installing the same cover twice is not reported as a change', async () => {
-  const id = addBook('OL27513W', cover(15244480));
-  const result = await resolveCover(id, { workEdition: async () => ({ coverUrl: cover(15244480) }) });
+  const id = addBook('OL27513W-same', cover(15244480));
+  const result = await resolveCover(id, { workDetails: async () => ({ coverUrl: cover(15244480) }) });
   assert.equal(result.changed, false);
 });
 
@@ -84,7 +105,7 @@ test('a book edited by hand keeps its cover and is not looked up', async () => {
   const id = addBook('OL27479W', 'https://example.test/mine.jpg', true);
   let asked = false;
   const result = await resolveCover(id, {
-    workEdition: async () => { asked = true; return { coverUrl: cover(1) }; },
+    workDetails: async () => { asked = true; return { coverUrl: cover(1) }; },
   });
 
   assert.equal(result.reason, 'locked');
@@ -95,7 +116,7 @@ test('a book edited by hand keeps its cover and is not looked up', async () => {
 test('a cover chosen by hand is left alone even without the lock', async () => {
   const id = addBook('OL54321W', 'https://example.test/chosen.jpg');
   run('UPDATE books SET cover_checked = 2 WHERE id = ?', id);
-  const result = await resolveCover(id, { workEdition: async () => ({ coverUrl: cover(7) }) });
+  const result = await resolveCover(id, { workDetails: async () => ({ coverUrl: cover(7) }) });
 
   assert.equal(result.reason, 'by hand');
   assert.equal(get('SELECT cover_url FROM books WHERE id = ?', id).cover_url, 'https://example.test/chosen.jpg');
@@ -104,7 +125,6 @@ test('a cover chosen by hand is left alone even without the lock', async () => {
 test('a failed lookup leaves the book queued', async () => {
   const id = addBook('OL12345W', cover(14627062));
   const result = await resolveCover(id, {
-    workEdition: async () => null,
     workDetails: async () => null,
   });
 

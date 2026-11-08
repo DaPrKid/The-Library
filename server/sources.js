@@ -1,3 +1,5 @@
+import { cleanProse } from './prose.js';
+
 // Secondary metadata sources. Open Library stays the backbone because it is the
 // only one with a full bibliography per author, but it is thin on series and
 // biographies. These fill the gaps:
@@ -12,6 +14,7 @@ const WIKIDATA = 'https://www.wikidata.org';
 // The query service is a separate host from the entity API; using the wrong one
 // answers 404 HTML, which looks like "this author has no works".
 const WIKIDATA_QUERY = process.env.WIKIDATA_SPARQL_URL || 'https://query.wikidata.org/sparql';
+
 const WIKIPEDIA = 'https://en.wikipedia.org';
 const GOOGLE_BOOKS = 'https://www.googleapis.com/books/v1/volumes';
 
@@ -59,7 +62,7 @@ export async function wikipediaAuthor(name) {
   if (!summary || summary.type === 'disambiguation' || !summary.extract) return null;
   return {
     title: clean(summary.title || pick.title),
-    overview: clean(summary.extract),
+    overview: cleanProse(summary.extract),
     imageUrl: summary.originalimage?.source || summary.thumbnail?.source || '',
   };
 }
@@ -144,7 +147,7 @@ export async function googleBookInfo(title, authorName = '') {
   const info = item?.volumeInfo;
   if (!info) return null;
   return {
-    overview: clean(info.description || ''),
+    overview: cleanProse(info.description || ''),
     coverUrl: (info.imageLinks?.thumbnail || '').replace(/^http:/, 'https:'),
     releaseDate: clean(info.publishedDate || ''),
   };

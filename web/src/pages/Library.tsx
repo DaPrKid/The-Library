@@ -168,30 +168,34 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
         : { id: entry.id, label: `${entry.title} — ${entry.author}` }
     ));
     return (
-      <div key={file.path} className="match-row">
-        <div className="match-info">
-          <div className="link-strong">{file.relative}</div>
-          <div className="muted small">
-            {(file.mediaType || 'file')} · {file.format.toUpperCase()} · {formatBytes(file.size)}
-            {file.guess.title ? ` · “${file.guess.title}”` : ''}
-            {file.guess.author ? ` · ${file.guess.author}` : ' · author unknown'}
-            {file.ambiguous ? ' · more than one book fits' : ''}
-          </div>
+      <article key={file.path} className="import-file">
+        <div className="import-file-name">{file.relative}</div>
+        <div className="import-file-meta">
+          <span>{file.mediaType === 'audiobook' ? 'Audiobook' : 'Ebook'}</span>
+          <span>{file.format.toUpperCase()}</span>
+          <span>{formatBytes(file.size)}</span>
+          <span>{file.guess.title ? `“${file.guess.title}”` : 'Title unknown'}</span>
+          <span>{file.guess.author || 'Author unknown'}</span>
+          {file.ambiguous && <span>More than one book fits</span>}
         </div>
-        {file.source === 'library' && (
-          <button className="btn btn-sm" disabled={busy === file.path} onClick={() => adopt(file)}>
-            Add as new
+        <div className="import-file-actions">
+          {file.source === 'library' ? (
+            <button className="btn btn-sm" disabled={busy === file.path} onClick={() => adopt(file)}>
+              Add as new
+            </button>
+          ) : (
+            <span className="chip chip-quiet">Download — matching may move it</span>
+          )}
+          <select className="input" value={choice[file.path] ?? ''}
+            onChange={(e) => setChoice({ ...choice, [file.path]: e.target.value })}>
+            <option value="">Match to an existing book…</option>
+            {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+          </select>
+          <button className="btn btn-sm btn-primary" disabled={busy === file.path} onClick={() => attach(file)}>
+            {busy === file.path ? 'Working…' : 'Match'}
           </button>
-        )}
-        <select className="input" value={choice[file.path] ?? ''}
-          onChange={(e) => setChoice({ ...choice, [file.path]: e.target.value })}>
-          <option value="">Match to an existing book…</option>
-          {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-        </select>
-        <button className="btn btn-sm btn-primary" disabled={busy === file.path} onClick={() => attach(file)}>
-          {busy === file.path ? 'Working…' : 'Match'}
-        </button>
-      </div>
+        </div>
+      </article>
     );
   };
 
@@ -199,9 +203,10 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
     <Modal title="Files on disk" onClose={onClose} wide
       footer={<button className="btn" type="button" onClick={onClose}>Close</button>}>
       <p className="muted small">
-        Books already in the ebook and audiobook folders are added where they sit. Nothing is renamed or deleted.
-        A flat file such as Misery.epub keeps that title, and the author stays unknown until you say otherwise.
-        Downloads can be matched and moved into the library.
+        On the shelves: the file stays where it is. Nothing is renamed or deleted, and a flat name such as Misery.epub keeps that title until you match it.
+      </p>
+      <p className="muted small">
+        In downloads: matching can move the file onto the shelf. If the title or author cannot be read from the name, choose the book or add it as new.
       </p>
       {loading && <Loading />}
       {error && <div className="alert alert-error">{error}</div>}

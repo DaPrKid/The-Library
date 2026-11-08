@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
-import type { Book, MatchCandidate } from '../lib/api';
-import { Cover, Loading, Modal, StatusBadge, Toggle, toast, useApi } from '../components/ui';
+import type { Book, BookFile, MatchCandidate } from '../lib/api';
+import { Cover, Loading, Modal, Prose, StatusBadge, Toggle, toast, useApi } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
+import { bookDetailPanels } from '../lib/bookPanels.js';
+import { seriesPositionLabel } from '../lib/seriesGroups.js';
 
 export default function BookPage() {
   const { id } = useParams();
@@ -90,7 +92,7 @@ export default function BookPage() {
           <div className="book-detail-sub">
             <Link to={`/author/${data.author_id}`} className="link-strong">{data.author_name}</Link>
             {data.release_date && <span>· {yearOf(data.release_date)}</span>}
-            {data.series && <span>· {data.series}{data.series_index ? ` #${data.series_index}` : ''}</span>}
+            {data.series && <span>· {data.series}{data.series_index ? ` · ${seriesPositionLabel(data.series_index)}` : ''}</span>}
             <StatusBadge status={status} />
             {locked && <span className="chip" title="Refreshes will not overwrite your edits">Edited</span>}
           </div>
@@ -121,7 +123,7 @@ export default function BookPage() {
         <section className="panel">
           <h2>Overview</h2>
           {data.overview
-            ? <p className="book-overview">{data.overview}</p>
+            ? <Prose text={data.overview} />
             : <p className="muted small">No description available for this book yet.</p>}
         </section>
 
@@ -130,21 +132,17 @@ export default function BookPage() {
           <dl className="detail-list">
             <div><dt>Status</dt><dd><StatusBadge status={status} /></dd></div>
             <div><dt>Released</dt><dd>{data.release_date ? formatDate(data.release_date) : '—'}</dd></div>
-            {data.series && <div><dt>Series</dt><dd>{data.series}{data.series_index ? ` #${data.series_index}` : ''}</dd></div>}
+            {data.series && <div><dt>Series</dt><dd>{data.series}{data.series_index ? ` · ${seriesPositionLabel(data.series_index)}` : ''}</dd></div>}
             {data.publisher && <div><dt>Publisher</dt><dd>{data.publisher}</dd></div>}
             {data.page_count ? <div><dt>Pages</dt><dd>{data.page_count}</dd></div> : null}
             {data.isbn && <div><dt>ISBN</dt><dd>{data.isbn}</dd></div>}
             {data.language && <div><dt>Language</dt><dd>{data.language}</dd></div>}
             <div><dt>Monitored</dt><dd>{data.monitored ? 'Yes' : 'No'}</dd></div>
-            {data.file && <div><dt>Format</dt><dd>{(data.file.format || '').toUpperCase() || '—'}</dd></div>}
-            {data.file && <div><dt>Size</dt><dd>{formatBytes(data.file.size)}</dd></div>}
-            {data.file && <div><dt>Added</dt><dd>{formatDate(data.file.added_at)}</dd></div>}
           </dl>
-          {data.file && <div className="book-file-path" title={data.file.path}>{data.file.path}</div>}
         </section>
-
-        <BookExtras book={data} onChanged={reload} />
       </div>
+
+      <BookExtras book={data} onChanged={reload} />
 
       {searching && (
         <ReleaseSearch bookId={data.id} bookTitle={data.title}
@@ -308,7 +306,10 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
   const releaseProfiles = useApi(() => api.releaseProfiles(), []);
   const editions = useApi(() => api.editions(book.id), [book.id]);
   const [pinning, setPinning] = useState('');
-  const files = book.files && book.files.length ? book.files : (book.file ? [book.file] : []);
+  const panels = bookDetailPanels(book);
+  const files: BookFile[] = panels.showFiles
+    ? (book.files?.length ? book.files : (book.file ? [book.file] : []))
+    : [];
 
   const save = async (patch: Record<string, unknown>) => {
     try {
@@ -330,21 +331,26 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
   };
 
   return (
+    <>
+    {panels.showFiles && (
     <section className="panel">
-      <h2>Files</h2>
-      {files.length === 0 && <p className="muted small">No file on the shelf yet.</p>}
+      <h2>File</h2>
       <div className="detail-list">
-        {files.map((file, index) => (
+        {files.map((file: BookFile, index: number) => (
           <div key={file.id ?? `${file.path}-${index}`}>
             <dt>{(file.format || '').toUpperCase()} · {formatBytes(file.size)}</dt>
             <dd>
               <a className="btn btn-xs" href={bookFileUrl(book.id, file.id)}>Download</a>
+              <div className="book-file-path" title={file.path}>{file.path}</div>
             </dd>
           </div>
         ))}
       </div>
+    </section>
+    )}
 
-      <h2 style={{ marginTop: 18 }}>Book settings</h2>
+    <section className="panel">
+      <h2>Book settings</h2>
       <div className="form-grid">
         <label className="field"><span>Media type</span>
           <select className="input" value={book.media_type || 'ebook'} onChange={(e) => save({ media_type: e.target.value })}>
@@ -368,22 +374,30 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
         </label>
       </div>
 
-      <h2 style={{ marginTop: 18 }}>Editions</h2>
-      <p className="muted small">Pin the printing this book is, so refreshes keep its publisher, pages, ISBN and language.</p>
+    </section>
+
+    <section className="panel">
+      <h2>Editions</h2>
+      <p className="muted small">
+        The cover is the edition this work names, until you pin a printing. Pinning uses that printing’s own scan.
+        If none is named, choose one here instead of leaving a guessed image.
+      </p>
       {editions.loading && <Loading />}
       {editions.data?.warning && <p className="muted small">{editions.data.warning}</p>}
       {(editions.data?.editions || []).slice(0, 30).map((edition) => (
-        <div key={edition.id} className="match-row">
+        <div key={edition.id} className="edition-row">
+          <Cover url={edition.cover_url} title={edition.title || book.title} size="sm" />
           <div className="match-info">
             <div className="link-strong">{edition.title || book.title}</div>
             <div className="muted small">
               {[edition.publisher, edition.publish_date, edition.page_count ? `${edition.page_count} pages` : '', edition.isbn, edition.language]
                 .filter(Boolean).join(' · ') || 'No printing details'}
+              {edition.cover_url ? '' : ' · no scan of this printing'}
             </div>
           </div>
           <button className="btn btn-sm" disabled={pinning === edition.source_key || book.edition_key === edition.source_key}
             onClick={() => pin(edition.source_key)}>
-            {book.edition_key === edition.source_key ? 'Pinned' : pinning === edition.source_key ? 'Pinning…' : 'Use this'}
+            {book.edition_key === edition.source_key ? 'Pinned' : pinning === edition.source_key ? 'Pinning…' : 'Use this cover'}
           </button>
         </div>
       ))}
@@ -391,5 +405,6 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
         <button className="btn btn-sm btn-ghost" type="button" onClick={() => editions.reload()}>Refresh editions</button>
       </div>
     </section>
+    </>
   );
 }
