@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, formatBytes, yearOf } from '../lib/api';
 import type { Author, Book, ManualCandidate } from '../lib/api';
@@ -11,7 +11,16 @@ import { useApi } from '../components/ui';
 export default function Library() {
   const authors = useApi(() => api.authors(), []);
   const books = useApi(() => api.books(), []);
-  const [tab, setTab] = useState<'authors' | 'books'>('authors');
+  const [tab, setTab] = useState<'authors' | 'books'>(() => {
+    try {
+      const saved = localStorage.getItem('shelfarr.libraryView');
+      if (saved === 'authors' || saved === 'books') return saved;
+    } catch { /* storage can be blocked */ }
+    return 'books';
+  });
+  useEffect(() => {
+    try { localStorage.setItem('shelfarr.libraryView', tab); } catch { /* ignore */ }
+  }, [tab]);
   const [filter, setFilter] = useState('');
   const [adding, setAdding] = useState(false);
   const [addingBook, setAddingBook] = useState(false);

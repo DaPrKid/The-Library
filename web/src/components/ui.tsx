@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { coverPlan, coverStep } from '../lib/coverPlan.js';
 
 /** Minimal data hook: fetch on mount and expose a reload function. */
 export function useApi<T>(loader: () => Promise<T>, deps: unknown[] = []) {
@@ -140,17 +141,24 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
 export function Cover({ url, bookId, title, size = 'md' }: {
   url?: string; bookId?: number; title: string; size?: 'sm' | 'md' | 'lg';
 }) {
+  const plan = coverPlan({ bookId, url });
+  const planKey = plan.join('\n');
   const [stage, setStage] = useState(0);
-  const sources = [bookId ? `/api/books/${bookId}/cover` : '', url || ''].filter(Boolean);
-  const src = sources[stage];
+  const [seen, setSeen] = useState(planKey);
+  if (seen !== planKey) {
+    const step = coverStep(plan, stage, { previousPlan: seen.split('\n').filter(Boolean) });
+    setSeen(planKey);
+    if (step.index !== stage) setStage(step.index);
+  }
+  const src = plan[stage];
   if (src) {
     return (
       <img
+        key={src}
         className={`cover cover-${size}`}
         src={src}
         alt={`Cover of ${title}`}
-        loading="lazy"
-        onError={() => setStage((current) => current + 1)}
+        onError={() => setStage((current) => coverStep(plan, current, { failed: true }).index)}
       />
     );
   }

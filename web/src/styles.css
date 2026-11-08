@@ -37,7 +37,7 @@ h1, h2, .brand-name, .book-title { font-family: Fraunces, Georgia, serif; font-w
 
 a { color: inherit; text-decoration: none; }
 h1, h2, h3 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
-h1 { font-size: 22px; }
+h1 { font-size: 28px; line-height: 1.2; }
 h2 { font-size: 15px; }
 p { margin: 0; }
 code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
@@ -88,7 +88,7 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-si
 .sidebar-footer { margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; padding: 0 6px; }
 .stat { flex: 1 1 40%; display: flex; flex-direction: column; }
 .stat-value { font-size: 17px; font-weight: 700; }
-.stat-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.07em; }
+.stat-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .version { width: 100%; margin-top: 10px; font-size: 10.5px; color: #5c6a78; }
 .account { width: 100%; margin-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .account-name { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -210,7 +210,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .dot-on { background: var(--ok); box-shadow: 0 0 0 3px rgba(72, 184, 132, 0.16); }
 
 .muted { color: var(--muted); }
-.small { font-size: 12px; }
+.small { font-size: 13.5px; line-height: 1.45; }
 .text-danger { color: #f08a8a; }
 .text-ok { color: #7ec699; }
 .searchbar { display: flex; gap: 0.5rem; margin: 0.75rem 0 1rem; }
@@ -254,14 +254,14 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .author-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .author-tags { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
 
-.book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 18px; }
+.book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 22px 18px; }
 .book-card { display: flex; flex-direction: column; gap: 9px; }
 .book-card-cover { display: block; }
 .book-meta a.book-title:hover, .book-row-title a.book-title:hover { color: var(--accent); }
 .book-card .cover { box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35); transition: transform 160ms; }
 .book-card:hover .cover { transform: translateY(-3px); }
 .book-meta { display: flex; flex-direction: column; gap: 2px; }
-.book-title { font-weight: 600; font-size: 13px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.book-title { font-weight: 560; font-size: 16px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .book-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
 
 /* ---------------- book rows ---------------- */
@@ -495,7 +495,8 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
     align-items: center; gap: 14px; padding: 12px 14px; border-right: 0; border-bottom: 1px solid var(--border-soft);
     overflow-x: auto;
   }
-  .brand-sub, .sidebar-footer { display: none; }
+  .brand-sub { display: none; }
+  .sidebar-footer { display: flex; width: 100%; margin-top: 0; }
   .nav { flex-direction: row; gap: 2px; }
   .nav-link { padding: 7px 10px; font-size: 13px; }
   .page { padding: 20px 16px 48px; }

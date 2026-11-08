@@ -1,3 +1,5 @@
+import { shouldRefreshCounts } from './refreshCounts.js';
+
 export interface AuthorLookup {
   foreignId: string;
   name: string;
@@ -522,6 +524,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   });
+  if (shouldRefreshCounts(options.method, res.ok)) {
+    window.dispatchEvent(new Event('shelfarr:library-changed'));
+  }
   // The API is session-guarded; an expired cookie sends the browser to the
   // server-rendered sign-in page instead of rendering empty screens.
   if (res.status === 401) {

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { NavLink, Route, Routes } from 'react-router-dom';
 import { api } from './lib/api';
 import { ToastHost, useApi } from './components/ui';
@@ -20,6 +21,11 @@ const nav = [
 export default function App() {
   const health = useApi(() => api.health(), []);
   const me = useApi(() => api.me(), []);
+  useEffect(() => {
+    const refresh = () => health.reload();
+    window.addEventListener('shelfarr:library-changed', refresh);
+    return () => window.removeEventListener('shelfarr:library-changed', refresh);
+  }, [health.reload]);
   const counts = health.data?.counts;
   const username = me.data?.user.username;
   const role = me.data?.user.role;
