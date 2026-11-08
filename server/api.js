@@ -27,6 +27,7 @@ import { parseImportList, previewImportList, applyImportList, existingLibrary } 
 import { listCandidates, applyManualImport, importTargets } from './manual.js';
 import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './editions.js';
 import { grabRelease } from './grab.js';
+import { persistenceReport } from './persistence.js';
 import { runAutoSearch, automationState } from './autosearch.js';
 import { embedBookMetadata } from './embed.js';
 import { listBlocked, blockRelease, unblock } from './blocklist.js';
@@ -82,6 +83,7 @@ api.get('/health', (_req, res) => {
     name: 'Shelfarr',
     version: APP_VERSION,
     time: new Date().toISOString(),
+    persistence: persistenceReport(),
     counts: {
       authors: get('SELECT COUNT(*) AS n FROM authors').n,
       books: get('SELECT COUNT(*) AS n FROM books').n,
@@ -907,7 +909,9 @@ api.get('/settings', (_req, res) => {
 
 api.put('/settings', adminOnly, (req, res) => {
   const allowed = ['rootFolder', 'downloadsFolder', 'namingTemplate', 'importMode', 'preferredFormat', 'autoSearch',
-    'autoSearchInterval', 'autoSearchRetryHours', 'refreshIntervalHours', 'cutoffFormat', 'notifyWebhook', 'notifyEmail',
+    'autoSearchInterval', 'autoSearchRetryHours', 'refreshIntervalHours', 'cutoffFormat',
+    'failedDownloadBlocklist', 'failedDownloadRedownload', 'failedDownloadLimit',
+    'notifyWebhook', 'notifyEmail',
     'smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'kindleEmail',
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',
     'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey'];
@@ -984,6 +988,7 @@ api.get('/system/status', (_req, res) => {
     lastBackupAt: settings.lastBackupAt || null,
     opds: { enabled: !!settings.opdsToken },
     cutoffFormat: settings.cutoffFormat || 'epub',
+    persistence: persistenceReport(),
   });
 });
 

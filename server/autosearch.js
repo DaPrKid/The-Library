@@ -1,5 +1,5 @@
 // Automatic search: look for missing monitored books and grab the best release.
-import { all, run, now, getSettings, logEvent } from './db.js';
+import { all, get, run, now, getSettings, logEvent } from './db.js';
 import { cleanQuery, searchAll, summarizeRejections } from './indexers.js';
 import { grabRelease } from './grab.js';
 import { profileAllows, profileFor, profileRank, wantsUpgrade } from './quality.js';
@@ -12,6 +12,40 @@ const CHECK_MS = 60_000;
 const STARTUP_DELAY_MS = Number(process.env.AUTO_SEARCH_START_DELAY_MS || 60_000);
 
 export const autoSearchState = { running: false, lastRunAt: null, lastResult: null };
+
+/** Books whose failed download asked for a replacement search. */
+export function redownloadDue(at = now()) {
+  return get(
+    `SELECT COUNT(*) AS n FROM books
+      WHERE monitored = 1 AND redownload_at IS NOT NULL AND redownload_at <= ?`,
+    at
+  ).n;
+}
+
+function clearRedownloads() {
+  run('UPDATE books SET redownload_at = NULL WHERE redownload_at IS NOT NULL');
+}
+
+/**
+ * What the background worker should do right now.
+ * A replacement search does not wait out the full interval, and it does not
+ * reset that interval either. Turning automatic search off drops anything
+ * still queued.
+ */
+export function nextAutoSearch(nowMs = Date.now()) {
+  if (autoSearchState.running) return 'skip';
+  const state = automationState();
+  const due = redownloadDue(new Date(nowMs).toISOString());
+  if (!state.enabled) {
+    if (due) clearRedownloads();
+    return 'skip';
+  }
+  const last = autoSearchState.lastRunAt ? new Date(autoSearchState.lastRunAt).getTime() : 0;
+  const intervalDue = !last || nowMs - last >= state.intervalMinutes * 60_000;
+  if (intervalDue) return 'full';
+  if (due) return 'redownload';
+  return 'skip';
+}
 
 function indexerRows() {
   return all('SELECT * FROM indexers WHERE enabled = 1 ORDER BY priority ASC, name COLLATE NOCASE');
@@ -40,11 +74,21 @@ function rememberReason(bookId, reason) {
   run('UPDATE books SET last_search_reason = ? WHERE id = ?', String(reason).slice(0, 400), bookId);
 }
 
+/** A search that did not answer should be tried again, including a replacement. */
+function retrySearch(bookId, { redownloadOnly }) {
+  if (redownloadOnly) {
+    const when = new Date(Date.now() + 15_000).toISOString();
+    run('UPDATE books SET last_search_at = NULL, redownload_at = ? WHERE id = ?', when, bookId);
+    return;
+  }
+  run('UPDATE books SET last_search_at = NULL WHERE id = ?', bookId);
+}
+
 /**
  * Search up to `limit` missing monitored books and grab the best allowed release.
  * `force` lets a manual "run now" ignore the enabled setting.
  */
-export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
+export async function runAutoSearch({ limit = BATCH, force = false, redownloadOnly = false } = {}) {
   if (autoSearchState.running) return emptyResult({ skipped: 'An automatic search is already running' });
 
   const settings = getSettings();
@@ -59,6 +103,11 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
   const summary = emptyResult();
 
   try {
+    // A replacement search looks only at books a failed download just released.
+    // The ordinary pass still honours the per-book cooldown.
+    const dueClause = redownloadOnly
+      ? 'AND b.redownload_at IS NOT NULL AND b.redownload_at <= ?'
+      : 'AND (b.last_search_at IS NULL OR b.last_search_at < ?)';
     const candidates = all(
       `SELECT b.*, a.name AS author_name, a.quality_profile_id AS author_profile_id,
               a.release_profile_id AS author_release_profile_id,
@@ -72,9 +121,9 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
          AND (NOT EXISTS (SELECT 1 FROM book_files f2 WHERE f2.book_id = b.id) OR b.status = 'available')
          AND b.status IN ('wanted', 'missing', 'available')
          AND NOT EXISTS (SELECT 1 FROM queue q WHERE q.book_id = b.id AND q.status IN ('queued', 'downloading'))
-         AND (b.last_search_at IS NULL OR b.last_search_at < ?)
+         ${dueClause}
        ORDER BY COALESCE(b.last_search_at, '') ASC, b.id ASC`,
-      since
+      redownloadOnly ? now() : since
     );
 
     // A book that already has a file is only worth searching again when its own
@@ -88,7 +137,9 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
 
     for (const book of books) {
       // Claim the attempt first so a crash never causes a tight search loop.
-      run('UPDATE books SET last_search_at = ? WHERE id = ?', now(), book.id);
+      // Clearing redownload_at here is what stops a failed replacement from
+      // being searched again on the next tick unless a new failure asks for it.
+      run('UPDATE books SET last_search_at = ?, redownload_at = NULL WHERE id = ?', now(), book.id);
       summary.searched += 1;
       try {
         const profile = profileFor({ book, author: { quality_profile_id: book.author_profile_id } });
@@ -114,7 +165,7 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
           if (errors.length && releases.length === 0) {
             summary.failed += 1;
             summary.errors.push(`${book.title}: ${errors[0].indexer} did not answer`);
-            run('UPDATE books SET last_search_at = NULL WHERE id = ?', book.id);
+            retrySearch(book.id, { redownloadOnly });
             rememberReason(book.id, `Search failed — retrying: ${errors[0].indexer}: ${errors[0].error}`);
           } else {
             summary.notFound += 1;
@@ -146,12 +197,13 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
         summary.failed += 1;
         summary.errors.push(`${book.title}: ${err.message}`);
         // A transient indexer failure should not cost the book its retry window.
-        run('UPDATE books SET last_search_at = NULL WHERE id = ?', book.id);
+        retrySearch(book.id, { redownloadOnly });
       }
     }
   } finally {
     autoSearchState.running = false;
-    autoSearchState.lastRunAt = startedAt;
+    // A one-book replacement must not push the scheduled pass back by a full interval.
+    if (!redownloadOnly) autoSearchState.lastRunAt = startedAt;
     autoSearchState.lastResult = {
       ...summary,
       reasons: summary.reasons.slice(0, 5),
@@ -183,11 +235,10 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
 
 export function startAutoSearchWorker() {
   const tick = () => {
-    const state = automationState();
-    if (!state.enabled || autoSearchState.running) return;
-    const last = autoSearchState.lastRunAt ? new Date(autoSearchState.lastRunAt).getTime() : 0;
-    if (Date.now() - last < state.intervalMinutes * 60_000) return;
-    runAutoSearch().catch((err) => console.error('[auto-search]', err.message));
+    const kind = nextAutoSearch();
+    if (kind === 'skip') return;
+    runAutoSearch({ redownloadOnly: kind === 'redownload' })
+      .catch((err) => console.error('[auto-search]', err.message));
   };
 
   const timer = setInterval(tick, CHECK_MS);

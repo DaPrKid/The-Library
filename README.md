@@ -80,7 +80,11 @@ Library → Search release → Download → Import → Available
   rename the whole shelf to your naming template, and re-write the embedded metadata of every
   EPUB already on disk.
 - **Blocklist** — block a bad release from the queue and it is filtered out of every future
-  search, not just logged.
+  search, not just logged. A failed download from the built-in client, SABnzbd or NZBGet is
+  blocklisted on its own and, while automatic search is on, Shelfarr looks for a different
+  release without waiting out the normal cooldown. It stops after a few failures (Settings →
+  General → Automation). Torrent failures are recorded and are not blocklisted. Nothing is
+  deleted from an external download client.
 - **E-readers** — a token-protected OPDS catalogue for Kobo, Kindle, BOOX and KOReader, plus
   Send to Kindle through your own SMTP server.
 - **Accounts** — an administrator who can change settings, plus read-only viewer accounts that
@@ -116,12 +120,20 @@ Library → Search release → Download → Import → Available
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — 139 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
+- **Tested** — 157 `node:test` cases cover startup identity, failed-download handling, a SIGTERM
+  shutdown, the EPUB writer, import modes and upgrades, moving
   and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
   library scanning, quality and release profiles (including scoping), the scheduled author
   refresh, root folders, remote path mapping, indexer limits, editions, notifications, the extra
   download clients against protocol fakes, SMTP, the viewer/administrator split, the
   Readarr-compatible reads and the HTTP API. CI runs the suite on every push.
+
+## Roadmap
+
+What already matches the way Readarr was used, what does not, and the next few
+batches are in [docs/ROADMAP.md](docs/ROADMAP.md). Readarr's repository is
+archived and its README says the project is retired. Shelfarr is not a drop-in
+replacement, and this tree does not copy Readarr source (that project is GPL-3.0).
 
 ## Quick start
 
@@ -516,6 +528,14 @@ signed-in browser session is also accepted, so the paths can be opened from the 
   monitored books per run, then waits for *Settings → Automation → interval* (60 minutes by
   default). Books with no release cool down for 24 hours. Adding a book with "search right
   away" grabs it immediately. Turn the setting off to keep grabbing fully manual.
+- **A failed Usenet or built-in download is not retried forever.** The release goes on the
+  blocklist and a replacement is searched for, up to the attempt limit (3 by default). A
+  download client that cannot be reached is retried with a growing delay and is not
+  blocklisted. Torrent clients are unchanged: the failure is recorded, and the same release
+  can be grabbed again.
+- **No Calibre Content Server, RSS sync, delay profiles or tags yet.** Those are tracked in
+  [docs/ROADMAP.md](docs/ROADMAP.md). The `calibre:series` tag written into an EPUB is file
+  metadata, not a Calibre library.
 
 ## Project layout
 
@@ -542,6 +562,8 @@ server/
   queue.js      Download polling, import/naming, history
   paths.js      Naming template, path safety, tidying empty folders
   blocklist.js  Releases that must never be grabbed again
+  failures.js   Failed downloads: blocklist and replacement search for Usenet and the built-in client
+  persistence.js Writable paths and whether /data is a mounted volume
   library.js    Scan, rename, metadata backfill, duplicates, series gaps
   backup.js     Scheduled database copies and retention
   opds.js       OPDS 1.2 catalogue for e-readers
@@ -554,7 +576,7 @@ server/
   ratelimit.js  Failed sign-in throttle
 web/            React + TypeScript UI (Vite)
 Dockerfile      Multi-stage build → node:24-alpine runtime
-docker/         entrypoint.sh (PUID/PGID/UMASK handling)
+docker/         entrypoint.sh, sync-gid.sh (PUID/PGID without rewriting the username), healthcheck.sh
 docker-compose.yml
 unraid/         shelfarr.xml Unraid Docker template
 test/           node:test suite (run with `npm test`)

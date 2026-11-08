@@ -286,6 +286,9 @@ export interface Settings {
   autoSearchInterval: string;
   autoSearchRetryHours: string;
   refreshIntervalHours: string;
+  failedDownloadBlocklist: string;
+  failedDownloadRedownload: string;
+  failedDownloadLimit: string;
   cutoffFormat: string;
   notifyWebhook: string;
   notifyEmail: string;
@@ -439,6 +442,14 @@ export interface SystemStatus {
   lastBackupAt?: string | null;
   opds: { enabled: boolean };
   cutoffFormat: string;
+  persistence?: {
+    ok: boolean;
+    inDocker: boolean;
+    data: { path: string; writable: boolean; mounted: boolean };
+    library: { path: string; writable: boolean; mounted: boolean };
+    downloads: { path: string; writable: boolean; mounted: boolean };
+    database: string;
+  };
 }
 
 export interface UserAccount {

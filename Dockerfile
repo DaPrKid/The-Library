@@ -28,15 +28,15 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY server ./server
 COPY --from=web /app/web/dist ./web/dist
-COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh \
+COPY docker/entrypoint.sh docker/sync-gid.sh docker/healthcheck.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/sync-gid.sh /usr/local/bin/healthcheck.sh \
  && mkdir -p /data /books /downloads
 
 VOLUME ["/data", "/books", "/downloads"]
 EXPOSE 8787
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD wget -qO- "http://127.0.0.1:${PORT}/api/health" > /dev/null || exit 1
+  CMD /usr/local/bin/healthcheck.sh
 
 # Runs as root only long enough to fix ownership, then execs node as PUID:PGID.
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

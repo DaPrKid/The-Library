@@ -8,6 +8,15 @@ PGID="${PGID:-1000}"
 UMASK="${UMASK:-022}"
 APP_HOME=/app
 
+# adduser and the passwd rewrite both interpolate these. Anything that is not
+# a number is refused before it can be treated as a flag or a sed expression.
+case "$PUID" in
+  ''|*[!0-9]*) echo "Shelfarr: PUID must be a number (got '${PUID}')" >&2; exit 1 ;;
+esac
+case "$PGID" in
+  ''|*[!0-9]*) echo "Shelfarr: PGID must be a number (got '${PGID}')" >&2; exit 1 ;;
+esac
+
 umask "$UMASK"
 
 if [ "$(id -u)" = "0" ]; then
@@ -22,8 +31,8 @@ if [ "$(id -u)" = "0" ]; then
     RUN_USER=shelfarr
     adduser -D -H -u "$PUID" -G "$RUN_GROUP" -h "$APP_HOME" -s /sbin/nologin "$RUN_USER"
   elif [ "$RUN_USER" != "root" ]; then
-    # Keep the primary group in sync with PGID (e.g. the image's node:node user).
-    sed -i "s|^${RUN_USER}:\([^:]*:\)[0-9]*:|\1${PGID}:|" /etc/passwd
+    # Keep the primary group in sync with PGID (e.g. the image's node user).
+    /usr/local/bin/sync-gid.sh "$RUN_USER" "$PGID" /etc/passwd
   fi
 
   mkdir -p /data /books /downloads

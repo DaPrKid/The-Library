@@ -23,6 +23,7 @@ import {
 import { notify } from './notify.js';
 import { backupState } from './backup.js';
 import { translatePath } from './remotepaths.js';
+import { handleFailedDownload } from './failures.js';
 
 const TICK_MS = Number(process.env.QUEUE_TICK_MS || 3000);
 const MAX_ATTEMPTS = Math.max(1, Number(process.env.QUEUE_MAX_ATTEMPTS || 3));
@@ -192,7 +193,7 @@ function recordImport(book, targetPath, size, format, previous) {
   if (previous && path.resolve(previous.path) !== path.resolve(targetPath)) {
     run('DELETE FROM book_files WHERE id = ?', previous.id);
   }
-  run("UPDATE books SET status = 'available' WHERE id = ?", book.id);
+  run("UPDATE books SET status = 'available', failed_grabs = 0, redownload_at = NULL WHERE id = ?", book.id);
   logEvent('imported', book.title, `Imported ${path.basename(targetPath)} (${formatBytes(size)})`, book.id);
   return previous;
 }
@@ -366,13 +367,8 @@ function formatBytes(bytes) {
   return `${(bytes / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-function markFailed(row, error) {
-  run("UPDATE queue SET status = 'failed', error = ?, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
-    error, now(), row.id);
-  run("UPDATE books SET status = 'wanted' WHERE id = ? AND NOT EXISTS (SELECT 1 FROM book_files WHERE book_id = ?)",
-    row.book_id, row.book_id);
-  logEvent('downloadFailed', row.book_title, error, row.book_id);
-  notify('downloadFailed', { title: row.book_title, message: error, bookId: row.book_id }).catch(() => {});
+function markFailed(row, error, options) {
+  handleFailedDownload(row, error, options);
 }
 
 let ticking = false;
@@ -396,9 +392,9 @@ export async function tickQueue() {
     );
 
     for (const row of rows) {
-      if (!row.client_type) { markFailed(row, 'Download client no longer exists'); continue; }
+      if (!row.client_type) { markFailed(row, 'Download client no longer exists', { replace: false }); continue; }
       const impl = getClientImpl(row.client_type);
-      if (!impl) { markFailed(row, `Unsupported client: ${row.client_type}`); continue; }
+      if (!impl) { markFailed(row, `Unsupported client: ${row.client_type}`, { replace: false }); continue; }
 
       let result;
       try {
@@ -408,7 +404,9 @@ export async function tickQueue() {
         // delay before declaring the release dead.
         const attempts = Number(row.attempts || 0) + 1;
         if (attempts >= MAX_ATTEMPTS) {
-          markFailed(row, `${err.message} (gave up after ${attempts} attempts)`);
+          // The client never answered. The release itself may be fine, so it is
+          // not blocklisted and no replacement search is started.
+          markFailed(row, `${err.message} (gave up after ${attempts} attempts)`, { replace: false });
         } else {
           const nextAt = new Date(Date.now() + retryDelayMs(attempts)).toISOString();
           run('UPDATE queue SET attempts = ?, error = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?',

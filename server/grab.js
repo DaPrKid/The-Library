@@ -4,6 +4,7 @@ import { getClientImpl, clientTypes, clientProtocols } from './clients.js';
 import { detectFormat } from './indexers.js';
 import { isBlocked } from './blocklist.js';
 import { notify } from './notify.js';
+import { handleFailedDownload } from './failures.js';
 
 const asInt = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
 
@@ -71,8 +72,10 @@ export async function grabRelease(bookId, release, clientId) {
     run("UPDATE queue SET download_id = ?, status = 'downloading', updated_at = ? WHERE id = ?",
       added.downloadId || '', now(), queueId);
   } catch (err) {
-    run("UPDATE queue SET status = 'failed', error = ?, updated_at = ? WHERE id = ?", err.message, now(), queueId);
-    logEvent('grabFailed', book.title, err.message, book.id);
+    handleFailedDownload(
+      { ...queueRow, client_type: client.type, client_id: client.id },
+      err.message
+    );
     throw fail(502, err.message, { queueId });
   }
 

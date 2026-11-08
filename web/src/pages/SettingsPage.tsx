@@ -227,6 +227,37 @@ function GeneralSettings() {
         </div>
         <div className="field-row">
           <label className="field">
+            <span>When a download fails</span>
+            <select className="input" value={form.failedDownloadBlocklist}
+              onChange={(e) => setForm({ ...form, failedDownloadBlocklist: e.target.value })}>
+              <option value="true">Blocklist that release</option>
+              <option value="false">Leave it eligible for another grab</option>
+            </select>
+            <small className="muted">
+              Applies to the built-in downloader, SABnzbd and NZBGet. A torrent that fails is not
+              blocklisted; the same release can still be grabbed by hand.
+            </small>
+          </label>
+          <label className="field">
+            <span>Look for a replacement</span>
+            <select className="input" value={form.failedDownloadRedownload}
+              onChange={(e) => setForm({ ...form, failedDownloadRedownload: e.target.value })}>
+              <option value="true">Search for a different release</option>
+              <option value="false">Wait for the normal search interval</option>
+            </select>
+            <small className="muted">
+              Only while automatic search is on. Stops after the attempt limit so a dead source
+              cannot grab forever.
+            </small>
+          </label>
+        </div>
+        <label className="field">
+          <span>Replacement attempts</span>
+          <input className="input" type="number" min={1} max={10} value={form.failedDownloadLimit} onChange={set('failedDownloadLimit')} />
+          <small className="muted">Failed downloads of one book before automatic replacement stops. The blocklist entries remain.</small>
+        </label>
+        <div className="field-row">
+          <label className="field">
             <span>Refresh author catalogues</span>
             <select className="input" value={form.refreshIntervalHours}
               onChange={(e) => setForm({ ...form, refreshIntervalHours: e.target.value })}>

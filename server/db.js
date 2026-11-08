@@ -16,8 +16,15 @@ export const paths = { data: DATA_DIR, library: LIBRARY_DIR, downloads: DOWNLOAD
 
 export const dbPath = path.join(DATA_DIR, 'shelfarr.db');
 export let db = new DatabaseSync(dbPath);
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
+function configure(handle) {
+  handle.exec('PRAGMA journal_mode = WAL;');
+  handle.exec('PRAGMA foreign_keys = ON;');
+  // A backup and a request can overlap for a moment. Wait instead of failing
+  // the request with SQLITE_BUSY.
+  handle.exec('PRAGMA busy_timeout = 5000;');
+}
+
+configure(db);
 
 // Kept as a string because it is re-applied after a backup is restored.
 const SCHEMA = `
@@ -248,6 +255,11 @@ ensureColumn('books', 'release_profile_id', 'release_profile_id INTEGER');
 ensureColumn('books', 'media_type', "media_type TEXT NOT NULL DEFAULT 'ebook'");
 ensureColumn('books', 'edition_key', 'edition_key TEXT');
 
+// Failed-download handling. `failed_grabs` caps how many bad releases are tried
+// before automatic search stops; `redownload_at` asks for that search early.
+ensureColumn('books', 'failed_grabs', 'failed_grabs INTEGER NOT NULL DEFAULT 0');
+ensureColumn('books', 'redownload_at', 'redownload_at TEXT');
+
 // What a release has to clear before it is worth grabbing. Zero means no limit.
 ensureColumn('indexers', 'min_seeders', 'min_seeders INTEGER NOT NULL DEFAULT 0');
 ensureColumn('indexers', 'max_age_days', 'max_age_days INTEGER NOT NULL DEFAULT 0');
@@ -431,6 +443,11 @@ const DEFAULTS = {
   lastBackupAt: '',
   prowlarrUrl: '',
   prowlarrApiKey: '',
+  // Failed downloads from the built-in client, SABnzbd and NZBGet. Torrents are
+  // not blocklisted automatically; Readarr does not do that either.
+  failedDownloadBlocklist: 'true',
+  failedDownloadRedownload: 'true',
+  failedDownloadLimit: '3',
 };
 
 export function getSettings() {
@@ -624,12 +641,20 @@ export function closeDatabase() {
 export function reopenDatabase() {
   closeDatabase();
   db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
+  configure(db);
   db.exec(SCHEMA);
   migrate();
   seed();
   return db;
+}
+
+/**
+ * Checkpoint the WAL and close the handle. Docker sends SIGTERM on stop; exiting
+ * without this leaves the last writes only in the WAL sidecar.
+ */
+export function shutdownDatabase() {
+  try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* already closed */ }
+  closeDatabase();
 }
 
 // ---------- API tokens ----------
