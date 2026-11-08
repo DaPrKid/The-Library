@@ -127,7 +127,7 @@ Library → Search release → Download → Import → Available
   client that last failed, and a database that is not on a Docker volume.
 - **Live import lists** — save an http(s) CSV or RSS/Atom URL. Shelfarr fetches it on an
   interval and adds the new books the same way as a pasted export.
-- **Tested** — 168 `node:test` cases cover startup identity, RSS sync, health issues, live import lists, failed-download handling, a SIGTERM
+- **Tested** — 172 `node:test` cases cover startup identity, RSS sync, health issues, live import lists, on-disk adoption, single-book adds, failed-download handling, a SIGTERM
   shutdown, the EPUB writer, import modes and upgrades, moving
   and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
   library scanning, quality and release profiles (including scoping), the scheduled author

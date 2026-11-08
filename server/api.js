@@ -27,7 +27,8 @@ import {
   parseImportList, previewImportList, applyImportList, existingLibrary,
   listImportSources, createImportSource, deleteImportSource, syncImportSource,
 } from './importlists.js';
-import { listCandidates, applyManualImport, importTargets } from './manual.js';
+import { listCandidates, applyManualImport, adoptAsNew, importTargets } from './manual.js';
+import { readEpubCover } from './epub.js';
 import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './editions.js';
 import { grabRelease } from './grab.js';
 import { persistenceReport } from './persistence.js';
@@ -278,7 +279,7 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
     const info = run(
       'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
       authorKey || `local-${Date.now()}`, name, sortName(name), '', '',
-      bool(true), path.join(getSettings().rootFolder, sanitizeFolder(name)), now()
+      0, path.join(getSettings().rootFolder, sanitizeFolder(name)), now()
     );
     author = get('SELECT * FROM authors WHERE id = ?', Number(info.lastInsertRowid));
     authorCreated = true;
@@ -319,10 +320,11 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
   // A search result carries the work-level cover; ask the printings for a real
   // jacket before the book reaches the shelf.
   await resolveCover(bookId).catch(() => {});
+  // A chosen book is the whole selection. The author's other works stay off
+  // this shelf until someone opens the author and loads the catalogue.
   if (authorCreated) {
-    const imported = await importAuthorWorks(author, monitored);
-    booksAdded = imported.added;
-    const details = await getAuthorInfo(imported.key || author.foreign_id);
+    run("UPDATE authors SET monitored = 0, monitor_policy = 'none' WHERE id = ?", author.id);
+    const details = await getAuthorInfo(author.foreign_id).catch(() => null);
     if (details) {
       run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
         details.description || '', details.imageUrl || '', author.id);
@@ -540,6 +542,40 @@ api.delete('/books/:id/file', adminOnly, (req, res) => {
   logEvent('fileDeleted', null, `Deleted ${path.basename(file.path)}`, Number(req.params.id));
   res.json({ ok: true });
 });
+
+api.get('/books/:id/cover', wrap(async (req, res) => {
+  const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
+  if (!book) return res.status(404).end();
+  const files = all('SELECT * FROM book_files WHERE book_id = ? ORDER BY id', book.id);
+  for (const file of files) {
+    if (String(file.format).toLowerCase() !== 'epub' || !fs.existsSync(file.path)) continue;
+    const cover = readEpubCover(file.path);
+    if (!cover) continue;
+    res.setHeader('content-type', cover.mime);
+    res.setHeader('cache-control', 'private, no-cache');
+    return res.end(cover.bytes);
+  }
+  const remote = String(book.cover_url || '');
+  if (!/^https?:\/\//i.test(remote)) return res.status(404).end();
+  try {
+    const response = await fetch(remote, { signal: AbortSignal.timeout(8000) });
+    if (!response.ok) return res.status(404).end();
+    const type = response.headers.get('content-type') || 'image/jpeg';
+    if (!type.startsWith('image/')) return res.status(404).end();
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const dir = path.join(paths.data, 'covers');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${book.id}`), bytes);
+    res.setHeader('content-type', type);
+    res.setHeader('cache-control', 'private, max-age=86400');
+    return res.end(bytes);
+  } catch {
+    const cached = path.join(paths.data, 'covers', String(book.id));
+    if (!fs.existsSync(cached)) return res.status(404).end();
+    res.setHeader('content-type', 'image/jpeg');
+    return res.end(fs.readFileSync(cached));
+  }
+}));
 
 api.get('/books/:id/file', (req, res) => {
   // A book can hold several formats now, so a specific one can be asked for.
@@ -893,6 +929,12 @@ api.get('/manual-import', wrap(async (_req, res) => {
 
 api.post('/manual-import', adminOnly, wrap(async (req, res) => {
   res.json(await applyManualImport({ path: req.body?.path, bookId: req.body?.bookId }));
+}));
+
+api.post('/manual-import/new', adminOnly, wrap(async (req, res) => {
+  res.status(201).json(await adoptAsNew({
+    path: req.body?.path, title: req.body?.title, authorName: req.body?.authorName,
+  }));
 }));
 
 // ---------------- import lists ----------------

@@ -246,6 +246,10 @@ export interface ManualCandidate {
   format: string;
   size: number;
   guess: { title: string; author: string };
+  source?: 'library' | 'downloads';
+  root?: string;
+  mediaType?: string;
+  ambiguous?: boolean;
   suggestions: { id: number; title: string; author: string; mediaType: string; hasFile: boolean; score: number }[];
 }
 
@@ -707,6 +711,10 @@ export const api = {
   applyManualImport: (path: string, bookId: number) =>
     request<{ ok: boolean; path: string; format: string; replaced: boolean }>('/manual-import', {
       method: 'POST', body: JSON.stringify({ path, bookId }),
+    }),
+  adoptOnDisk: (path: string, title?: string, authorName?: string) =>
+    request<{ ok: boolean; bookId: number; title: string; author: string }>('/manual-import/new', {
+      method: 'POST', body: JSON.stringify({ path, title, authorName }),
     }),
 
   editions: (id: number, refresh = false) =>

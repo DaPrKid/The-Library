@@ -55,7 +55,7 @@ export default function Library() {
         </div>
         <div className="page-actions">
           <input className="input input-search" placeholder="Filter library" value={filter} onChange={(e) => setFilter(e.target.value)} />
-          <button className="btn" onClick={() => setImporting(true)}>Manual import</button>
+          <button className="btn" onClick={() => setImporting(true)}>Files on disk</button>
           <button className="btn" onClick={() => setAddingBook(true)}>+ Add book</button>
           <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add author</button>
         </div>
@@ -90,7 +90,7 @@ export default function Library() {
             {filteredBooks.map((book) => (
               <div key={book.id} className="book-card">
                 <Link to={`/book/${book.id}`} className="book-card-cover">
-                  <Cover url={book.cover_url} title={book.title} />
+                  <Cover bookId={book.id} url={book.cover_url} title={book.title} />
                 </Link>
                 <div className="book-meta">
                   <Link to={`/book/${book.id}`} className="book-title" title={book.title}>{book.title}</Link>
@@ -118,62 +118,91 @@ export default function Library() {
   );
 }
 
-/** Files in downloads that no book owns, each waiting to be pointed at one. */
+/** Files already on a shelf, and files waiting in downloads. Nothing is deleted. */
 function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { data, error, loading, reload } = useApi(() => api.manualImport(), []);
   const [choice, setChoice] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
 
-  const apply = async (file: ManualCandidate) => {
-    const bookId = Number(choice[file.path] || file.suggestions[0]?.id || 0);
-    if (!bookId) { toast('Pick the book this file belongs to', 'error'); return; }
+  const adopt = async (file: ManualCandidate) => {
     setBusy(file.path);
     try {
-      await api.applyManualImport(file.path, bookId);
-      toast('Imported into the library', 'success');
+      const result = await api.adoptOnDisk(file.path, file.guess.title, file.guess.author);
+      toast(`Added “${result.title}” by ${result.author}. The file stayed where it was.`, 'success');
       reload();
       onDone();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(''); }
   };
 
+  const attach = async (file: ManualCandidate) => {
+    const bookId = Number(choice[file.path] || 0);
+    if (!bookId) { toast('Choose the book, or add it as a new one', 'error'); return; }
+    setBusy(file.path);
+    try {
+      await api.applyManualImport(file.path, bookId);
+      toast(file.source === 'library' ? 'Matched. The file was not moved.' : 'Imported from downloads', 'success');
+      reload();
+      onDone();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const files = data?.files || [];
+  const onShelf = files.filter((file) => file.source !== 'downloads');
+  const incoming = files.filter((file) => file.source === 'downloads');
+
+  const row = (file: ManualCandidate) => {
+    const options = (file.ambiguous ? (data?.books || []) : file.suggestions).map((entry) => (
+      'author_name' in entry
+        ? { id: entry.id, label: `${entry.title} — ${entry.author_name}` }
+        : { id: entry.id, label: `${entry.title} — ${entry.author}` }
+    ));
+    return (
+      <div key={file.path} className="match-row">
+        <div className="match-info">
+          <div className="link-strong">{file.relative}</div>
+          <div className="muted small">
+            {(file.mediaType || 'file')} · {file.format.toUpperCase()} · {formatBytes(file.size)}
+            {file.guess.title ? ` · “${file.guess.title}”` : ''}
+            {file.guess.author ? ` · ${file.guess.author}` : ' · author unknown'}
+            {file.ambiguous ? ' · more than one book fits' : ''}
+          </div>
+        </div>
+        {file.source === 'library' && (
+          <button className="btn btn-sm" disabled={busy === file.path} onClick={() => adopt(file)}>
+            Add as new
+          </button>
+        )}
+        <select className="input" value={choice[file.path] ?? ''}
+          onChange={(e) => setChoice({ ...choice, [file.path]: e.target.value })}>
+          <option value="">Match to an existing book…</option>
+          {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+        </select>
+        <button className="btn btn-sm btn-primary" disabled={busy === file.path} onClick={() => attach(file)}>
+          {busy === file.path ? 'Working…' : 'Match'}
+        </button>
+      </div>
+    );
+  };
+
   return (
-    <Modal title="Manual import" onClose={onClose} wide
+    <Modal title="Files on disk" onClose={onClose} wide
       footer={<button className="btn" type="button" onClick={onClose}>Close</button>}>
       <p className="muted small">
-        Files in the downloads folder that no book owns. Matching guesses are shown where they exist —
-        pick the book and the file is moved into the library like a finished download.
+        Books already in the ebook and audiobook folders are added where they sit. Nothing is renamed or deleted.
+        A flat file such as Misery.epub keeps that title, and the author stays unknown until you say otherwise.
+        Downloads can be matched and moved into the library.
       </p>
       {loading && <Loading />}
       {error && <div className="alert alert-error">{error}</div>}
-      {!loading && (data?.files.length || 0) === 0 && (
-        <p className="muted small">Nothing to import — every file in downloads is already in the library.</p>
+      {!loading && files.length === 0 && (
+        <p className="muted small">Every ebook and audiobook file in the library folders is already recorded.</p>
       )}
-      {(data?.files || []).map((file) => {
-        const options = file.suggestions.length
-          ? file.suggestions.map((entry) => ({ id: entry.id, label: `${entry.title} — ${entry.author}` }))
-          : (data?.books || []).map((book) => ({ id: book.id, label: `${book.title} — ${book.author_name}` }));
-        return (
-          <div key={file.path} className="match-row">
-            <div className="match-info">
-              <div className="link-strong">{file.relative}</div>
-              <div className="muted small">
-                {file.format.toUpperCase()} · {formatBytes(file.size)}
-                {file.guess.title ? ` · guessed “${file.guess.title}”` : ''}
-                {file.guess.author ? ` by ${file.guess.author}` : ''}
-              </div>
-            </div>
-            <select className="input" value={choice[file.path] ?? String(file.suggestions[0]?.id ?? '')}
-              onChange={(e) => setChoice({ ...choice, [file.path]: e.target.value })}>
-              <option value="">Choose a book…</option>
-              {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-            </select>
-            <button className="btn btn-sm btn-primary" disabled={busy === file.path} onClick={() => apply(file)}>
-              {busy === file.path ? 'Importing…' : 'Import'}
-            </button>
-          </div>
-        );
-      })}
+      {onShelf.length > 0 && <h3 className="import-heading">On the shelves</h3>}
+      {onShelf.map(row)}
+      {incoming.length > 0 && <h3 className="import-heading">In downloads</h3>}
+      {incoming.map(row)}
     </Modal>
   );
 }

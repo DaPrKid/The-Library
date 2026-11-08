@@ -137,13 +137,24 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
   );
 }
 
-export function Cover({ url, title, size = 'md' }: { url?: string; title: string; size?: 'sm' | 'md' | 'lg' }) {
-  const [failed, setFailed] = useState(false);
-  const initials = title.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
-  if (url && !failed) {
-    return <img className={`cover cover-${size}`} src={url} alt="" loading="lazy" onError={() => setFailed(true)} />;
+export function Cover({ url, bookId, title, size = 'md' }: {
+  url?: string; bookId?: number; title: string; size?: 'sm' | 'md' | 'lg';
+}) {
+  const [stage, setStage] = useState(0);
+  const sources = [bookId ? `/api/books/${bookId}/cover` : '', url || ''].filter(Boolean);
+  const src = sources[stage];
+  if (src) {
+    return (
+      <img
+        className={`cover cover-${size}`}
+        src={src}
+        alt={`Cover of ${title}`}
+        loading="lazy"
+        onError={() => setStage((current) => current + 1)}
+      />
+    );
   }
-  return <div className={`cover cover-${size} cover-fallback`}>{initials || '?'}</div>;
+  return <div className={`cover cover-${size} cover-fallback`} role="img" aria-label={`No cover for ${title}`}>No cover</div>;
 }
 
 export function Spinner() {

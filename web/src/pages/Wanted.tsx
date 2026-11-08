@@ -45,7 +45,7 @@ export default function Wanted() {
                 <tr key={book.id}>
                   <td>
                     <Link to={`/book/${book.id}`} className="row-with-cover">
-                      <Cover url={book.cover_url} title={book.title} size="sm" />
+                      <Cover bookId={book.id} url={book.cover_url} title={book.title} size="sm" />
                       <span className="link-strong">{book.title}</span>
                     </Link>
                   </td>

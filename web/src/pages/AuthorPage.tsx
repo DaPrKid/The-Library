@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book } from '../lib/api';
@@ -6,6 +7,56 @@ import { Cover, Empty, Loading, StatusBadge, Toggle, toast, useApi } from '../co
 import { ReleaseSearch } from '../components/AddAuthor';
 
 const seriesNameOf = (book: Book) => (book.series || '').trim();
+
+function AuthorBooks({
+  title, hint, books, row, collapsed, setCollapsed, seriesHeader, emptyNote,
+}: {
+  title: string;
+  hint: string;
+  books: Book[];
+  row: (book: Book) => ReactNode;
+  collapsed: Record<string, boolean>;
+  setCollapsed: Dispatch<SetStateAction<Record<string, boolean>>>;
+  seriesHeader: (name: string, list: Book[], key: string) => ReactNode;
+  emptyNote?: string;
+}) {
+  const seriesMap = new Map<string, Book[]>();
+  const standalone: Book[] = [];
+  for (const book of books) {
+    const name = seriesNameOf(book);
+    if (!name) { standalone.push(book); continue; }
+    const list = seriesMap.get(name);
+    if (list) list.push(book);
+    else seriesMap.set(name, [book]);
+  }
+  const seriesGroups = [...seriesMap.entries()]
+    .map(([name, list]) => ({ name, books: [...list].sort(bySeriesPosition) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return (
+    <section className="shelf-block">
+      <header className="shelf-block-head">
+        <h2>{title}</h2>
+        <p className="muted small">{hint}</p>
+      </header>
+      {books.length === 0 ? <p className="muted small">{emptyNote || 'None yet.'}</p> : (
+        <>
+          {seriesGroups.map((group) => (
+            <section key={`${title}-${group.name}`} className={collapsed[`${title}-${group.name}`] ? 'series-group is-collapsed' : 'series-group'}>
+              {seriesHeader(group.name, group.books, `${title}-${group.name}`)}
+              {!collapsed[`${title}-${group.name}`] && <div className="book-list">{group.books.map(row)}</div>}
+            </section>
+          ))}
+          {standalone.length > 0 && (
+            <section className="series-group">
+              {seriesGroups.length > 0 && seriesHeader('Not in a series', standalone, `${title}-loose`)}
+              {!collapsed[`${title}-loose`] && <div className="book-list">{standalone.map(row)}</div>}
+            </section>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
 
 /** Reading order inside a series: by volume number, then by release date. */
 const bySeriesPosition = (a: Book, b: Book) => {
@@ -114,37 +165,23 @@ export default function AuthorPage() {
   if (error) return <div className="page"><div className="alert alert-error">{error}</div></div>;
   if (!data) return null;
 
-  const books = [...data.books].sort((a, b) => {
-    if (a.hasFile !== b.hasFile) return a.hasFile ? -1 : 1;
-    return (a.release_date || '9999').localeCompare(b.release_date || '9999');
-  });
+  const books = [...data.books];
   const available = books.filter((b) => b.hasFile).length;
+  const onShelf = books.filter((book) => book.hasFile || book.monitored);
+  const catalogue = books.filter((book) => !book.hasFile && !book.monitored);
   const initials = data.name.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
-
-  // Books that belong to a series are grouped, read in volume order; everything
-  // else stays in the plain list underneath.
-  const seriesMap = new Map<string, Book[]>();
-  const standalone: Book[] = [];
-  for (const book of books) {
-    const name = seriesNameOf(book);
-    if (!name) { standalone.push(book); continue; }
-    const list = seriesMap.get(name);
-    if (list) list.push(book);
-    else seriesMap.set(name, [book]);
-  }
-  const seriesGroups = [...seriesMap.entries()]
-    .map(([name, list]) => ({ name, books: [...list].sort(bySeriesPosition) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
 
   const row = (book: Book) => (
     <div key={book.id} className={book.hasFile ? 'book-row has-file' : 'book-row'}>
       <Link to={`/book/${book.id}`} className="book-row-cover">
-        <Cover url={book.cover_url} title={book.title} size="sm" />
+        <Cover bookId={book.id} url={book.cover_url} title={book.title} size="sm" />
       </Link>
       <div className="book-row-main">
         <div className="book-row-title">
           <Link to={`/book/${book.id}`} className="book-title">{book.title}</Link>
-          {book.series_index && <span className="series-chip">#{book.series_index}</span>}
+          {book.series_index
+            ? <span className="series-chip">#{book.series_index}</span>
+            : (seriesNameOf(book) ? <span className="series-chip series-chip-unknown">order unknown</span> : null)}
           {book.release_date && <span className="muted small"> · {yearOf(book.release_date)}</span>}
         </div>
         <div className="book-row-sub muted small">
@@ -270,30 +307,27 @@ export default function AuthorPage() {
         </div>
       </section>
 
-      {books.length === 0 ? (
-        <Empty title="No books for this author" hint="Open Library returned an empty bibliography for this author." />
-      ) : (
-        <>
-          {seriesGroups.map((group) => (
-            <section key={group.name} className={collapsed[group.name] ? 'series-group is-collapsed' : 'series-group'}>
-              {seriesHeader(group.name, group.books, group.name)}
-              {!collapsed[group.name] && <div className="book-list">{group.books.map(row)}</div>}
-            </section>
-          ))}
-          {standalone.length > 0 && (
-            seriesGroups.length > 0 ? (
-              <section className={collapsed.__standalone ? 'series-group is-collapsed' : 'series-group'}>
-                {seriesHeader('Standalone', standalone, '__standalone')}
-                {!collapsed.__standalone && <div className="book-list">{standalone.map(row)}</div>}
-              </section>
-            ) : (
-              <section className="series-group">
-                <div className="book-list">{standalone.map(row)}</div>
-              </section>
-            )
-          )}
-        </>
-      )}
+      <AuthorBooks
+        title="On your shelf"
+        hint="Files you already have, and books you chose to monitor. This is not the whole catalogue."
+        books={onShelf}
+        row={row}
+        collapsed={collapsed}
+        setCollapsed={setCollapsed}
+        seriesHeader={seriesHeader}
+      />
+      <AuthorBooks
+        title="Catalogue"
+        hint={catalogue.length
+          ? 'Other works from a catalogue refresh. They are not monitored and do not appear in the library until you choose them.'
+          : 'No catalogue yet. Refresh loads other works without adding them to the library while this author is unmonitored.'}
+        books={catalogue}
+        row={row}
+        collapsed={collapsed}
+        setCollapsed={setCollapsed}
+        seriesHeader={seriesHeader}
+        emptyNote="Nothing else is recorded for this author."
+      />
 
       {searching && (
         <ReleaseSearch bookId={searching.id} bookTitle={searching.title}

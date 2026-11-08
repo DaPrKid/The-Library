@@ -128,6 +128,9 @@ test('manual import lists an unknown file with suggestions and imports it', asyn
   assert.equal(fs.existsSync(file), false, 'the source is moved, not copied');
   assert.equal(get('SELECT quality FROM book_files WHERE book_id = ?', bookId).quality, 'manual');
 
-  // A file outside downloads is refused: only the download folder is a source.
-  await assert.rejects(() => applyManualImport({ path: path.join(books, 'elsewhere.epub'), bookId }), /downloads folder/);
+  // A file outside the shelves and the downloads folder is still refused.
+  await assert.rejects(
+    () => applyManualImport({ path: path.join(os.tmpdir(), 'not-in-shelfarr.epub'), bookId }),
+    /not inside a library folder/
+  );
 });

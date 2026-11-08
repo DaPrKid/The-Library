@@ -84,7 +84,7 @@ export default function BookPage() {
       </nav>
 
       <header className="book-detail">
-        <Cover url={data.cover_url} title={data.title} size="lg" />
+        <Cover bookId={data.id} url={data.cover_url} title={data.title} size="lg" />
         <div className="book-detail-info">
           <h1>{data.title}</h1>
           <div className="book-detail-sub">

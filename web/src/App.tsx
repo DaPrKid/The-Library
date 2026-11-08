@@ -29,7 +29,7 @@ export default function App() {
 
   return (
     <div className="shell">
-      <aside className="sidebar">
+      <aside className="sidebar" aria-label="Primary">
         <div className="brand">
           <div className="brand-mark">S</div>
           <div>

@@ -3,11 +3,13 @@
 // for the file whose name is `9780441013593.epub`, which is where this comes in.
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { all, get, run, now, getSettings, logEvent } from './db.js';
 import {
-  buildImportPath, buildAudiobookDir, availablePath, hasBookExtension, isInside, libraryRoot, moveFile,
+  buildImportPath, buildAudiobookDir, availablePath, hasBookExtension, isAudioFile, isInside, libraryRoot, moveFile,
   pruneEmptyDirs, sanitize,
 } from './paths.js';
+import { listRoots } from './roots.js';
 import { titleScore, normaliseName } from './queue.js';
 import { embedBookMetadata } from './embed.js';
 import { notify } from './notify.js';
@@ -67,74 +69,121 @@ export function guessFromPath(filePath, root) {
   return { title: title || base, author };
 }
 
+function places() {
+  const settings = getSettings();
+  const seen = new Set();
+  const list = [];
+  for (const root of listRoots()) {
+    const full = path.resolve(root.path);
+    if (!full || seen.has(full)) continue;
+    seen.add(full);
+    list.push({ path: full, mediaType: root.media_type, kind: 'library' });
+  }
+  const downloads = path.resolve(settings.downloadsFolder || '');
+  if (downloads && !seen.has(downloads)) {
+    list.push({ path: downloads, mediaType: '', kind: 'downloads' });
+  }
+  return list;
+}
+
 /**
- * Every file in downloads the library does not already own, with the books whose
- * titles fit it best. Suggestions come from the whole library, best match first,
- * so a file can be assigned even when the book already has another format.
+ * Files on the ebook shelf, the audiobook shelf, and in downloads that no book
+ * owns yet. A suggestion is included only when one book scores strictly higher
+ * than the rest; a tie is left for the person to choose.
  */
 export async function listCandidates() {
-  const settings = getSettings();
-  const root = settings.downloadsFolder;
-  if (!root) return { root, files: [] };
-
-  const onDisk = await walk(root);
+  const roots = places();
   const known = new Set(all('SELECT path FROM book_files').map((row) => path.resolve(row.path)));
   const books = all(`SELECT b.id, b.title, b.media_type, a.name AS author_name,
       (SELECT format FROM book_files f WHERE f.book_id = b.id ORDER BY id LIMIT 1) AS file_format
     FROM books b JOIN authors a ON a.id = b.author_id`);
 
   const files = [];
-  for (const file of onDisk) {
-    if (known.has(path.resolve(file))) continue;
-    const stat = await fsp.stat(file).catch(() => null);
-    if (!stat) continue;
-
-    const guess = guessFromPath(file, root);
-    const suggestions = books
-      .map((book) => {
-        const score = titleScore(file, book.title) + (guess.title ? titleScore(guess.title, book.title) : 0)
-          + (guess.author && normaliseName(book.author_name).includes(normaliseName(guess.author)) ? 1 : 0);
-        return { id: book.id, title: book.title, author: book.author_name, mediaType: book.media_type, hasFile: !!book.file_format, score };
-      })
-      .filter((row) => row.score > 0)
-      .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
-      .slice(0, 5);
-
-    files.push({
-      path: file,
-      relative: path.relative(root, file),
-      format: path.extname(file).slice(1).toLowerCase(),
-      size: stat.size,
-      guess,
-      suggestions,
-    });
+  for (const place of roots) {
+    const onDisk = await walk(place.path);
+    for (const file of onDisk) {
+      if (known.has(path.resolve(file))) continue;
+      const stat = await fsp.stat(file).catch(() => null);
+      if (!stat) continue;
+      const guess = guessFromPath(file, place.path);
+      const shelf = place.kind === 'library'
+        ? place.mediaType
+        : (isAudioFile(file) ? 'audiobook' : 'ebook');
+      const ranked = books
+        .filter((book) => (book.media_type || 'ebook') === shelf)
+        .map((book) => {
+          const score = titleScore(guess.title || file, book.title)
+            + (guess.author && normaliseName(book.author_name).includes(normaliseName(guess.author)) ? 2 : 0);
+          return { id: book.id, title: book.title, author: book.author_name, mediaType: book.media_type, hasFile: !!book.file_format, score };
+        })
+        .filter((row) => row.score > 0)
+        .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+      const ambiguous = ranked.length > 1 && ranked[0].score === ranked[1].score;
+      files.push({
+        path: file,
+        relative: path.relative(place.path, file) || path.basename(file),
+        format: path.extname(file).slice(1).toLowerCase(),
+        size: stat.size,
+        guess,
+        source: place.kind,
+        root: place.path,
+        mediaType: shelf,
+        ambiguous,
+        suggestions: ambiguous ? [] : ranked.slice(0, 5),
+      });
+    }
   }
-
-  return { root, files };
+  return { root: roots.find((place) => place.kind === 'downloads')?.path || '', places: roots, files };
 }
 
 /**
  * Moves one file into the library for the chosen book. Uses the same naming,
  * format slot and metadata embedding as a finished download.
  */
+function libraryPlace(source) {
+  return places().find((place) => place.kind === 'library' && isInside(place.path, source)) || null;
+}
+
+/** Records a file that is already on a shelf. The file is not moved or deleted. */
+async function recordInPlace(book, source, format) {
+  const size = (await fsp.stat(source)).size;
+  run(
+    `INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)
+     ON CONFLICT(book_id, path) DO UPDATE SET size = excluded.size, format = excluded.format,
+       quality = excluded.quality, added_at = excluded.added_at`,
+    book.id, source, size, format, 'on-disk', now()
+  );
+  run("UPDATE books SET status = 'available' WHERE id = ?", book.id);
+  logEvent('scanned', book.title, `Adopted ${path.basename(source)} where it already was`, book.id);
+  return { ok: true, bookId: book.id, path: source, format, replaced: false, moved: false };
+}
+
 export async function applyManualImport({ path: filePath, bookId }) {
   const settings = getSettings();
   const source = path.resolve(String(filePath || ''));
   const downloads = path.resolve(settings.downloadsFolder || '');
+  const shelf = libraryPlace(source);
   if (!filePath) throw fail(400, 'Pick a file to import');
-  if (!downloads || !isInside(downloads, source)) {
-    throw fail(400, 'Only files inside the downloads folder can be imported');
+  if (!shelf && (!downloads || !isInside(downloads, source))) {
+    throw fail(400, 'That file is not inside a library folder or the downloads folder');
   }
 
   const book = get('SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id WHERE b.id = ?', Number(bookId));
   if (!book) throw fail(404, 'Pick the book this file belongs to');
 
   const stat = await fsp.stat(source).catch(() => null);
-  if (!stat || !stat.isFile()) throw fail(400, 'That file is no longer in downloads');
+  if (!stat || !stat.isFile()) throw fail(400, 'That file is no longer there');
   if (!hasBookExtension(source)) throw fail(400, 'That is not a book or audiobook file');
 
-  const author = { name: book.author_name };
   const format = path.extname(source).slice(1).toLowerCase();
+  if (shelf) {
+    if ((book.media_type || 'ebook') !== shelf.mediaType) {
+      throw fail(400, `That file is on the ${shelf.mediaType} shelf. Pick a ${shelf.mediaType} of this work, or add it as a new book.`);
+    }
+    return recordInPlace(book, source, format);
+  }
+
+  const author = { name: book.author_name };
   const multiFile = book.media_type === 'audiobook' && format !== 'm4b' && format !== 'm4a';
   const previous = multiFile ? null : get('SELECT * FROM book_files WHERE book_id = ? AND format = ?', book.id, format);
   const desired = multiFile
@@ -160,7 +209,51 @@ export async function applyManualImport({ path: filePath, bookId }) {
 
   logEvent('imported', book.title, `Manually imported ${path.basename(source)}`, book.id);
   notify('imported', { title: book.title, bookId: book.id, message: `Manually imported ${path.basename(target)}` }).catch(() => {});
-  return { ok: true, bookId: book.id, path: target, format, replaced: !!previous };
+  return { ok: true, bookId: book.id, path: target, format, replaced: !!previous, moved: true };
+}
+
+/**
+ * Adds one file that is already on a shelf as its own unmonitored book.
+ * Nothing is renamed, moved, or deleted. Author stays "Unknown" when the
+ * filename does not say who wrote it.
+ */
+export async function adoptAsNew({ path: filePath, title, authorName }) {
+  const source = path.resolve(String(filePath || ''));
+  const shelf = libraryPlace(source);
+  if (!shelf) throw fail(400, 'Only a file already inside a library folder can be added in place');
+  const stat = await fsp.stat(source).catch(() => null);
+  if (!stat?.isFile()) throw fail(400, 'That file is no longer there');
+  if (!hasBookExtension(source)) throw fail(400, 'That is not a book or audiobook file');
+  if (get('SELECT id FROM book_files WHERE path = ?', source)) {
+    throw fail(409, 'That file is already in the library');
+  }
+
+  const guessed = guessFromPath(source, shelf.path);
+  const bookTitle = String(title || guessed.title || path.basename(source)).trim();
+  const who = String(authorName || guessed.author || '').trim() || 'Unknown';
+  let author = get('SELECT * FROM authors WHERE lower(name) = lower(?)', who);
+  if (!author) {
+    const info = run(
+      'INSERT INTO authors(foreign_id, name, sort_name, monitored, monitor_policy, folder, added_at) VALUES(?,?,?,0,?,?,?)',
+      `local-disk-${crypto.createHash('sha1').update(who.toLowerCase()).digest('hex').slice(0, 10)}`, who, who, 'none', shelf.path, now()
+    );
+    author = get('SELECT * FROM authors WHERE id = ?', Number(info.lastInsertRowid));
+  }
+  const foreignId = `local-file-${crypto.createHash('sha1').update(path.relative(shelf.path, source)).digest('hex').slice(0, 12)}`;
+  const existing = get(
+    'SELECT id FROM books WHERE author_id = ? AND foreign_id = ? AND media_type = ?',
+    author.id, foreignId, shelf.mediaType
+  );
+  if (existing) throw fail(409, 'That file was already added');
+  const info = run(
+    `INSERT INTO books(author_id, foreign_id, title, sort_title, monitored, status, added_at, media_type)
+     VALUES(?,?,?,?,0,'available',?,?)`,
+    author.id, foreignId, bookTitle, bookTitle.toLowerCase().replace(/^(the|a|an)\s+/, ''), now(), shelf.mediaType
+  );
+  const book = get('SELECT * FROM books WHERE id = ?', Number(info.lastInsertRowid));
+  const format = path.extname(source).slice(1).toLowerCase();
+  await recordInPlace({ ...book, title: bookTitle }, source, format);
+  return { ok: true, bookId: book.id, path: source, title: bookTitle, author: who, mediaType: shelf.mediaType, moved: false };
 }
 
 /** Books a person can pick from in the manual import screen. */
