@@ -23,11 +23,16 @@ import {
   importAuthorWorks, enrichSeries, googleBooksFill, fillAuthorFromWikipedia,
   refreshStaleAuthors, authorRefreshStatus,
 } from './authorrefresh.js';
-import { parseImportList, previewImportList, applyImportList, existingLibrary } from './importlists.js';
+import {
+  parseImportList, previewImportList, applyImportList, existingLibrary,
+  listImportSources, createImportSource, deleteImportSource, syncImportSource,
+} from './importlists.js';
 import { listCandidates, applyManualImport, importTargets } from './manual.js';
 import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './editions.js';
 import { grabRelease } from './grab.js';
 import { persistenceReport } from './persistence.js';
+import { healthIssues, noteClient } from './health.js';
+import { runRssSync, rssStatus } from './rss.js';
 import { runAutoSearch, automationState } from './autosearch.js';
 import { embedBookMetadata } from './embed.js';
 import { listBlocked, blockRelease, unblock } from './blocklist.js';
@@ -663,15 +668,17 @@ api.post('/indexers', adminOnly, (req, res) => {
   const {
     name, type = 'newznab', url = '', apiKey = '', categories = '7000,7020',
     categoriesAudiobook = '', enabled = true, priority = 25,
-    minSeeders = 0, maxAgeDays = 0, maxSizeMb = 0, clientId = null,
+    minSeeders = 0, maxAgeDays = 0, maxSizeMb = 0, clientId = null, rssEnabled, rss_enabled,
   } = req.body || {};
   if (!name) return res.status(400).json({ error: 'Name is required' });
+  const rss = rssEnabled !== undefined ? rssEnabled : rss_enabled;
   const info = run(`INSERT INTO indexers(name, type, url, api_key, categories, categories_audiobook,
-      enabled, priority, min_seeders, max_age_days, max_size_mb, client_id, added_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      enabled, priority, min_seeders, max_age_days, max_size_mb, client_id, rss_enabled, added_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     name, type, url, apiKey, categories, categoriesAudiobook, bool(enabled), asInt(priority) || 25,
     Math.max(0, asInt(minSeeders) || 0), Math.max(0, asInt(maxAgeDays) || 0),
-    Math.max(0, asInt(maxSizeMb) || 0), clientId ? Number(clientId) : null, now());
+    Math.max(0, asInt(maxSizeMb) || 0), clientId ? Number(clientId) : null,
+    rss === undefined ? 1 : bool(rss), now());
   res.status(201).json(get('SELECT * FROM indexers WHERE id = ?', Number(info.lastInsertRowid)));
 });
 
@@ -690,6 +697,10 @@ api.put('/indexers/:id', adminOnly, (req, res) => {
     Math.max(0, asInt(req.body.maxSizeMb) ?? indexer.max_size_mb ?? 0),
     req.body.clientId === undefined ? indexer.client_id : (req.body.clientId ? Number(req.body.clientId) : null),
     indexer.id);
+  if (req.body.rssEnabled !== undefined || req.body.rss_enabled !== undefined) {
+    const rss = req.body.rssEnabled !== undefined ? req.body.rssEnabled : req.body.rss_enabled;
+    run('UPDATE indexers SET rss_enabled = ? WHERE id = ?', bool(rss), indexer.id);
+  }
   // Turning an indexer back on is the user's decision; the failure count that
   // quarantined it should not immediately do it again.
   if (req.body.enabled === true || req.body.enabled === 1) clearQuarantine(indexer.id);
@@ -773,7 +784,9 @@ api.post('/clients/test', wrap(async (req, res) => {
     category: req.body.category ?? existing?.category ?? 'shelfarr',
     url_base: req.body.urlBase ?? existing?.url_base ?? '',
   };
-  res.json(await testClient(candidate));
+  const result = await testClient(candidate);
+  if (existing?.id) noteClient(existing.id, result.ok ? null : result.message);
+  res.json(result);
 }));
 
 // ---------------- quality profiles ----------------
@@ -891,6 +904,23 @@ api.post('/import-lists/preview', adminOnly, (req, res) => {
 });
 
 /** Adds the rows a preview listed; each one is resolved through Open Library. */
+api.get('/import-lists', (_req, res) => {
+  res.json(listImportSources());
+});
+
+api.post('/import-lists', adminOnly, wrap(async (req, res) => {
+  res.status(201).json(createImportSource(req.body || {}));
+}));
+
+api.delete('/import-lists/:id', adminOnly, (req, res) => {
+  if (!deleteImportSource(req.params.id)) return res.status(404).json({ error: 'That list does not exist' });
+  res.json({ ok: true });
+});
+
+api.post('/import-lists/:id/sync', adminOnly, wrap(async (req, res) => {
+  res.json(await syncImportSource(req.params.id));
+}));
+
 api.post('/import-lists/apply', adminOnly, wrap(async (req, res) => {
   const records = Array.isArray(req.body?.records) && req.body.records.length
     ? req.body.records
@@ -931,6 +961,7 @@ api.put('/settings', adminOnly, (req, res) => {
   const allowed = ['rootFolder', 'downloadsFolder', 'namingTemplate', 'importMode', 'preferredFormat', 'autoSearch',
     'autoSearchInterval', 'autoSearchRetryHours', 'refreshIntervalHours', 'cutoffFormat',
     'failedDownloadBlocklist', 'failedDownloadRedownload', 'failedDownloadLimit',
+    'rssSync', 'rssSyncInterval',
     'notifyWebhook', 'notifyEmail',
     'smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'kindleEmail',
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',
@@ -946,12 +977,16 @@ api.put('/settings', adminOnly, (req, res) => {
 
 // ---------------- automation ----------------
 api.get('/automation', (_req, res) => {
-  res.json({ ...automationState(), authorRefresh: authorRefreshStatus() });
+  res.json({ ...automationState(), authorRefresh: authorRefreshStatus(), rss: rssStatus() });
 });
 
 /** Runs one batch of the scheduled author refresh now, ignoring the interval. */
 api.post('/automation/refresh-authors', adminOnly, wrap(async (_req, res) => {
   res.json(await refreshStaleAuthors({ force: true }));
+}));
+
+api.post('/automation/rss', adminOnly, wrap(async (_req, res) => {
+  res.json(await runRssSync({ force: true }));
 }));
 
 api.post('/automation/search', adminOnly, wrap(async (req, res) => {
@@ -1009,6 +1044,7 @@ api.get('/system/status', (_req, res) => {
     opds: { enabled: !!settings.opdsToken },
     cutoffFormat: settings.cutoffFormat || 'epub',
     persistence: persistenceReport(),
+    issues: healthIssues(),
   });
 });
 

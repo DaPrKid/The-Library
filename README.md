@@ -120,7 +120,14 @@ Library → Search release → Download → Import → Available
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — 161 `node:test` cases cover startup identity, failed-download handling, a SIGTERM
+- **RSS sync** — Newznab, Torznab and Prowlarr recent items are matched to one monitored
+  book and grabbed with the same blocklist and quality rules. Settings → General sets the
+  interval. An indexer can be left out of the feed.
+- **Health** — Settings → Maintenance lists a missing root, a quarantined indexer, a download
+  client that last failed, and a database that is not on a Docker volume.
+- **Live import lists** — save an http(s) CSV or RSS/Atom URL. Shelfarr fetches it on an
+  interval and adds the new books the same way as a pasted export.
+- **Tested** — 168 `node:test` cases cover startup identity, RSS sync, health issues, live import lists, failed-download handling, a SIGTERM
   shutdown, the EPUB writer, import modes and upgrades, moving
   and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
   library scanning, quality and release profiles (including scoping), the scheduled author

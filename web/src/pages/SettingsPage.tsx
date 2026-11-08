@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, relativeTime } from '../lib/api';
 import type {
-  DownloadClient, ImportListPreview, ImportListPreviewItem, ImportListResult, Indexer, NotificationTarget, NotificationType,
+  DownloadClient, ImportListPreview, ImportListPreviewItem, ImportListResult, ImportSource, Indexer, NotificationTarget, NotificationType,
   PathMapping, QualityProfile, RootFolder, Settings,
 } from '../lib/api';
 import { Loading, Modal, toast, useApi } from '../components/ui';
@@ -252,6 +252,21 @@ function GeneralSettings() {
             </small>
           </label>
         </div>
+        <div className="field-row">
+          <label className="field">
+            <span>RSS sync</span>
+            <select className="input" value={form.rssSync} onChange={(e) => setForm({ ...form, rssSync: e.target.value })}>
+              <option value="true">On — watch indexer feeds for wanted books</option>
+              <option value="false">Off</option>
+            </select>
+            <small className="muted">Newznab, Torznab and Prowlarr. A recent release is grabbed only when its title and author match one monitored book.</small>
+          </label>
+          <label className="field">
+            <span>RSS interval (minutes)</span>
+            <input className="input" type="number" min={10} max={120} value={form.rssSyncInterval} onChange={set('rssSyncInterval')} />
+            <small className="muted">10 to 120 minutes. Turn RSS off to stop the feed.</small>
+          </label>
+        </div>
         <label className="field">
           <span>Replacement attempts</span>
           <input className="input" type="number" min={1} max={10} value={form.failedDownloadLimit} onChange={set('failedDownloadLimit')} />
@@ -335,7 +350,9 @@ function GeneralSettings() {
   );
 }
 
-const emptyIndexer: Indexer = { name: '', type: 'newznab', url: '', api_key: '', categories: '7000,7020', enabled: true, priority: 25 };
+const emptyIndexer: Indexer = {
+  name: '', type: 'newznab', url: '', api_key: '', categories: '7000,7020', enabled: true, priority: 25, rss_enabled: true,
+};
 
 function IndexerSettings() {
   const { data, error, loading, reload } = useApi(() => api.indexers(), []);
@@ -536,6 +553,13 @@ function IndexerModal({ indexer, onClose, onSaved }: { indexer: Indexer; onClose
         <label className="field"><span>Priority</span>
           <input className="input" type="number" value={form.priority ?? 25} onChange={(e) => setForm({ ...form, priority: Number(e.target.value) })} />
         </label>
+        {form.type !== 'gutenberg' && (
+          <label className="field checkline">
+            <input type="checkbox" checked={form.rss_enabled !== 0 && form.rss_enabled !== false}
+              onChange={(e) => setForm({ ...form, rss_enabled: e.target.checked })} />
+            <span>Include in RSS sync</span>
+          </label>
+        )}
         <label className="field checkline"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
           <span>Enabled</span></label>
       </form>
@@ -1128,6 +1152,9 @@ function PathMappings() {
  * Library and adds the ones that are new.
  */
 function ImportLists() {
+  const sources = useApi(() => api.importSources(), []);
+  const [listForm, setListForm] = useState({ name: '', url: '', kind: 'csv' as 'csv' | 'rss', intervalHours: '24' });
+  const [syncing, setSyncing] = useState(0);
   const [csv, setCsv] = useState('');
   const [preview, setPreview] = useState<ImportListPreview | null>(null);
   const [result, setResult] = useState<ImportListResult | null>(null);
@@ -1171,11 +1198,79 @@ function ImportLists() {
     finally { setBusy(''); }
   };
 
+  const saveSource = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy('save');
+    try {
+      await api.createImportSource({
+        name: listForm.name,
+        url: listForm.url,
+        kind: listForm.kind,
+        intervalHours: Number(listForm.intervalHours) || 24,
+        monitored: monitor,
+      });
+      setListForm({ name: '', url: '', kind: listForm.kind, intervalHours: listForm.intervalHours });
+      sources.reload();
+      toast('List saved. It will be fetched on its interval.', 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const syncSource = async (source: ImportSource) => {
+    setSyncing(source.id);
+    try {
+      const data = await api.syncImportSource(source.id);
+      toast(`Added ${data.added} from ${source.name}`, data.added ? 'success' : 'info');
+      sources.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSyncing(0); }
+  };
+
   const rows = (result?.items ?? preview?.items ?? []) as (ImportListPreviewItem & { error?: string })[];
 
   return (
     <section className="panel">
       <h2>Import lists</h2>
+      <form className="form-grid" onSubmit={saveSource}>
+        <label className="field"><span>Name</span>
+          <input className="input" required value={listForm.name} onChange={(e) => setListForm({ ...listForm, name: e.target.value })} placeholder="Want to read" />
+        </label>
+        <label className="field"><span>URL</span>
+          <input className="input" required type="url" value={listForm.url} onChange={(e) => setListForm({ ...listForm, url: e.target.value })} placeholder="https://example.com/shelf.csv" />
+        </label>
+        <label className="field"><span>Kind</span>
+          <select className="input" value={listForm.kind} onChange={(e) => setListForm({ ...listForm, kind: e.target.value as 'csv' | 'rss' })}>
+            <option value="csv">CSV export</option>
+            <option value="rss">RSS or Atom feed</option>
+          </select>
+        </label>
+        <label className="field"><span>Check every (hours)</span>
+          <input className="input" type="number" min={1} max={168} value={listForm.intervalHours}
+            onChange={(e) => setListForm({ ...listForm, intervalHours: e.target.value })} />
+        </label>
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={!!busy}>Save list</button>
+        </div>
+      </form>
+      {(sources.data || []).length > 0 && (
+        <table className="table">
+          <tbody>
+            {(sources.data || []).map((source) => (
+              <tr key={source.id}>
+                <td>{source.name}<div className="muted small">{source.kind} · {source.url}</div>
+                  {source.last_error && <div className="muted small">{source.last_error}</div>}
+                </td>
+                <td className="row-actions">
+                  <button className="btn btn-sm" type="button" disabled={syncing === source.id} onClick={() => syncSource(source)}>
+                    {syncing === source.id ? 'Fetching…' : 'Fetch now'}
+                  </button>
+                  <button className="btn btn-sm" type="button" onClick={() => api.deleteImportSource(source.id).then(() => sources.reload())}>Remove</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       <p className="muted small">
         Paste a Goodreads or StoryGraph CSV export, or choose the file, to add a shelf as wanted books.
         Preview changes nothing; Import looks each row up on Open Library and adds the ones that are new.

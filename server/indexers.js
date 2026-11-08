@@ -228,11 +228,16 @@ async function searchNewznab(indexer, query, options = {}) {
   if (!base) throw new Error('Indexer URL is not configured');
   // Audiobooks live in a different part of the category tree (30xx) than ebooks
   // (70xx), so the categories have to follow the media type being searched.
-  const cats = options.mediaType === 'audiobook'
-    ? (indexer.categories_audiobook || '3030,3000')
-    : (indexer.categories || '7000,7020');
+  const cats = options.rss
+    ? [indexer.categories || '7000,7020', indexer.categories_audiobook || '3030,3000'].filter(Boolean).join(',')
+    : options.mediaType === 'audiobook'
+      ? (indexer.categories_audiobook || '3030,3000')
+      : (indexer.categories || '7000,7020');
+  // An RSS pass asks for the indexer's recent items. Newznab and Torznab return
+  // those from the same search call with an empty query and a limit.
+  const queryPart = options.rss ? '&limit=100' : `&q=${encodeURIComponent(query)}`;
   const url = `${base}/api?t=search&extended=1&apikey=${encodeURIComponent(indexer.api_key || '')}`
-    + `&q=${encodeURIComponent(query)}&cat=${encodeURIComponent(cats)}`;
+    + `${queryPart}&cat=${encodeURIComponent(cats)}`;
   return parseNewznab(await fetchText(url)).map((r) => ({
     ...r,
     indexerId: indexer.id,
@@ -244,10 +249,10 @@ async function searchNewznab(indexer, query, options = {}) {
 }
 
 export async function searchIndexer(indexer, query, options = {}) {
-  if (!indexer.enabled) return [];
-  if (indexer.type === 'gutenberg') return searchGutenberg(indexer, query);
+  if (!indexer.enabled && !options.rss) return [];
+  if (indexer.type === 'gutenberg') return options.rss ? [] : searchGutenberg(indexer, query);
   if (indexer.type === 'newznab' || indexer.type === 'torznab') return searchNewznab(indexer, query, options);
-  if (indexer.type === 'prowlarr') return searchProwlarr(indexer, query);
+  if (indexer.type === 'prowlarr') return searchProwlarr(indexer, query, options);
   return [];
 }
 

@@ -152,12 +152,13 @@ export async function syncProwlarr() {
   return { found: list.length, created, updated, disabled };
 }
 
-export async function searchProwlarr(indexer, query) {
+export async function searchProwlarr(indexer, query, options = {}) {
   const { url } = prowlarrConfig();
   const results = await prowlarrJson('/api/v1/search', {
-    query,
+    query: options.rss ? undefined : query,
     indexerIds: indexer.prowlarr_id || undefined,
     type: 'search',
+    limit: options.rss ? 100 : undefined,
     categories: indexer.categories || undefined,
   });
 

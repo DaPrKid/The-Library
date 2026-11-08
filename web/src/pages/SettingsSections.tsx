@@ -234,7 +234,23 @@ export function MaintenanceSettings() {
               <div><dt>Blocklist</dt><dd>{info.library.blocklisted} release{info.library.blocklisted === 1 ? '' : 's'} blocked</dd></div>
               <div><dt>Last backup</dt><dd>{info.lastBackupAt ? relativeTime(info.lastBackupAt) : 'never'}</dd></div>
             </dl>
-            {info.recentProblems.length > 0 && (
+              {info.issues && info.issues.length > 0 && (
+                <div className="section-gap">
+                  <h3 className="small muted">Health</h3>
+                  <div className="history-list">
+                    {info.issues.map((issue) => (
+                      <div key={`${issue.source}:${issue.message}`} className="history-row">
+                        <span className={issue.level === 'error' ? 'history-dot history-downloadFailed' : 'history-dot'} />
+                        <div>
+                          <div>{issue.message}</div>
+                          <div className="muted small">{issue.source}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {info.recentProblems.length > 0 && (
               <div className="section-gap">
                 <h3 className="small muted">Recent problems</h3>
                 <div className="history-list">

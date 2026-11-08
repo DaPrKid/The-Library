@@ -92,6 +92,15 @@ test('a key is required, and can arrive as a header or a query parameter', async
   assert.equal(res.status, 200);
 });
 
+test('tags are an empty list because Shelfarr does not assign them', async () => {
+  const tags = await call('/api/v1/tag');
+  assert.equal(tags.status, 200);
+  assert.deepEqual(tags.body, []);
+  const detail = await call('/api/v1/tag/detail');
+  assert.equal(detail.status, 200);
+  assert.deepEqual(detail.body, []);
+});
+
 test('root folders report their path, accessibility and free space', async () => {
   const { status, body } = await call('/api/v1/rootfolder');
   assert.equal(status, 200);

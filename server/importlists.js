@@ -2,7 +2,7 @@
 // library. Parsing is deliberately column-name based rather than format
 // specific, because both sites ship a CSV with a header row and the useful
 // columns are named almost the same thing.
-import { all, get, run, now, bool } from './db.js';
+import { all, get, run, now, bool, logEvent } from './db.js';
 import { searchBooks, sortName } from './metadata.js';
 
 const norm = (value = '') => String(value)
@@ -221,4 +221,145 @@ export async function applyImportList(records = [], {
 /** The books an import is compared against, shaped for previewImportList. */
 export function existingLibrary() {
   return all('SELECT b.id, b.title, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id');
+}
+
+function tagText(block, name) {
+  const match = block.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i'));
+  if (!match) return '';
+  return match[1].replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, '').trim();
+}
+
+/**
+ * Titles from an RSS or Atom feed. An item with no author tag may still say
+ * "Title by Author", which is how several shelf feeds are written.
+ */
+export function parseFeed(xml) {
+  const source = String(xml || '');
+  const blocks = [...source.matchAll(/<(?:item|entry)>([\s\S]*?)<\/(?:item|entry)>/gi)].map((match) => match[1]);
+  const records = [];
+  const seen = new Set();
+  for (const block of blocks) {
+    let title = tagText(block, 'title');
+    let author = tagText(block, 'author') || tagText(block, 'dc:creator') || tagText(block, 'creator');
+    const by = /^(.*?)\s+by\s+(.+)$/i.exec(title);
+    if (!author && by) {
+      title = by[1].trim();
+      author = by[2].trim();
+    }
+    title = title.replace(/\s+/g, ' ').trim();
+    if (!title) continue;
+    const key = `${norm(title)}|${norm(author)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    records.push({ title, author, isbn: '', shelf: '' });
+  }
+  return records;
+}
+
+export function assertListUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url || '').trim());
+  } catch {
+    throw Object.assign(new Error('Enter a full http or https URL'), { status: 400 });
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw Object.assign(new Error('Only http and https lists can be fetched'), { status: 400 });
+  }
+  return parsed.toString();
+}
+
+export function listImportSources() {
+  return all('SELECT * FROM import_lists ORDER BY name COLLATE NOCASE');
+}
+
+export function createImportSource({ name, url, kind = 'csv', intervalHours = 24, monitored = true }) {
+  const clean = String(name || '').trim();
+  if (!clean) throw Object.assign(new Error('Give the list a name'), { status: 400 });
+  const target = assertListUrl(url);
+  const type = kind === 'rss' ? 'rss' : 'csv';
+  const hours = Math.min(168, Math.max(1, Number(intervalHours) || 24));
+  const info = run(
+    `INSERT INTO import_lists(name, url, kind, enabled, interval_hours, monitored, last_added, created_at)
+     VALUES(?,?,?,1,?,?,0,?)`,
+    clean, target, type, hours, monitored ? 1 : 0, now()
+  );
+  return get('SELECT * FROM import_lists WHERE id = ?', Number(info.lastInsertRowid));
+}
+
+export function deleteImportSource(id) {
+  return Number(run('DELETE FROM import_lists WHERE id = ?', Number(id)).changes);
+}
+
+async function readUrl(url) {
+  const res = await fetch(url, {
+    headers: { 'user-agent': 'Shelfarr', accept: 'text/csv, application/rss+xml, application/xml, text/xml, */*' },
+    signal: AbortSignal.timeout(Number(process.env.IMPORT_LIST_TIMEOUT || 20000)),
+    redirect: 'follow',
+  });
+  if (!res.ok) throw new Error(`The list returned HTTP ${res.status}`);
+  const text = await res.text();
+  if (text.length > 2_000_000) throw new Error('That list is larger than 2 MB');
+  return text;
+}
+
+/** Fetch one saved list and add the books it has that the shelf does not. */
+export async function syncImportSource(id, { fetchText = readUrl, resolve } = {}) {
+  const list = get('SELECT * FROM import_lists WHERE id = ?', Number(id));
+  if (!list) throw Object.assign(new Error('That list does not exist'), { status: 404 });
+  try {
+    const text = await fetchText(list.url);
+    let records;
+    if (list.kind === 'rss') {
+      records = parseFeed(text);
+      if (!records.length) throw new Error('The feed had no book titles');
+    } else {
+      const parsed = parseImportList(text);
+      if (parsed.error) throw new Error(parsed.error);
+      records = parsed.records;
+    }
+    const result = await applyImportList(records, { resolve, monitor: list.monitored !== 0 });
+    run('UPDATE import_lists SET last_run_at = ?, last_error = NULL, last_added = ? WHERE id = ?',
+      now(), result.added, list.id);
+    logEvent('importList', list.name, `Added ${result.added} from ${list.url}`);
+    return { ...result, listId: list.id };
+  } catch (err) {
+    run('UPDATE import_lists SET last_run_at = ?, last_error = ? WHERE id = ?', now(), err.message, list.id);
+    throw err;
+  }
+}
+
+/** The saved lists whose interval has elapsed. */
+export async function syncDueImportSources(options = {}) {
+  const due = all(
+    `SELECT * FROM import_lists WHERE enabled = 1 AND (
+       last_run_at IS NULL OR last_run_at <= ?
+     )`,
+    new Date(Date.now() - 60_000).toISOString()
+  ).filter((list) => {
+    if (!list.last_run_at) return true;
+    const hours = Math.max(1, Number(list.interval_hours) || 24);
+    return Date.now() - new Date(list.last_run_at).getTime() >= hours * 3600_000;
+  });
+  const results = [];
+  for (const list of due) {
+    try {
+      results.push(await syncImportSource(list.id, options));
+    } catch (err) {
+      results.push({ listId: list.id, error: err.message, added: 0 });
+    }
+  }
+  return results;
+}
+
+export function startImportListWorker() {
+  const timer = setInterval(() => {
+    syncDueImportSources().catch((err) => console.error('[import-list]', err.message));
+  }, Number(process.env.IMPORT_LIST_CHECK_MS || 15 * 60_000));
+  timer.unref?.();
+  const kickoff = setTimeout(() => {
+    syncDueImportSources().catch((err) => console.error('[import-list]', err.message));
+  }, Number(process.env.IMPORT_LIST_START_DELAY_MS || 180_000));
+  kickoff.unref?.();
+  return timer;
 }

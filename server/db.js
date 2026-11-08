@@ -268,6 +268,11 @@ ensureColumn('indexers', 'categories_audiobook', "categories_audiobook TEXT NOT 
 // Indexers can send their releases to a specific client; useful when one client
 // is behind a VPN and another is not.
 ensureColumn('indexers', 'client_id', 'client_id INTEGER');
+// RSS is on for indexers that have a recent-items feed. Gutenberg has none.
+ensureColumn('indexers', 'rss_enabled', 'rss_enabled INTEGER NOT NULL DEFAULT 1');
+ensureColumn('clients', 'last_ok_at', 'last_ok_at TEXT');
+ensureColumn('clients', 'last_failed_at', 'last_failed_at TEXT');
+ensureColumn('clients', 'last_error', 'last_error TEXT');
 
 // ---------- profiles, roots, mappings, editions, notifications ----------
 db.exec(`
@@ -337,6 +342,24 @@ CREATE TABLE IF NOT EXISTS release_profiles (
 // A profile belongs to one shelf. Existing rows are ebooks; the audiobook
 // profile is seeded separately, after this column exists.
 ensureColumn('quality_profiles', 'media_type', "media_type TEXT NOT NULL DEFAULT 'ebook'");
+
+// A URL Shelfarr fetches on a schedule. CSV is a Goodreads or StoryGraph export
+// hosted somewhere; rss is a feed whose items are titles.
+db.exec(`
+CREATE TABLE IF NOT EXISTS import_lists (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'csv',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  interval_hours INTEGER NOT NULL DEFAULT 24,
+  monitored INTEGER NOT NULL DEFAULT 1,
+  last_run_at TEXT,
+  last_error TEXT,
+  last_added INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+`);
 
 // Long jobs (the metadata backfill) live in the database so a restart during a
 // four-hour run resumes instead of forgetting it.
@@ -512,6 +535,9 @@ const DEFAULTS = {
   failedDownloadBlocklist: 'true',
   failedDownloadRedownload: 'true',
   failedDownloadLimit: '3',
+  // Recent-items pass. 0 switches it off. The worker clamps the rest to 10–120.
+  rssSync: 'true',
+  rssSyncInterval: '15',
 };
 
 export function getSettings() {

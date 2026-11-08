@@ -24,6 +24,7 @@ import { notify } from './notify.js';
 import { backupState } from './backup.js';
 import { translatePath } from './remotepaths.js';
 import { handleFailedDownload, removeConfirmedUsenet } from './failures.js';
+import { noteClient } from './health.js';
 
 const TICK_MS = Number(process.env.QUEUE_TICK_MS || 3000);
 const MAX_ATTEMPTS = Math.max(1, Number(process.env.QUEUE_MAX_ATTEMPTS || 3));
@@ -402,7 +403,9 @@ export async function tickQueue() {
         result = await impl.poll(row, row);
       } catch (err) {
         // A thrown poll is a transport problem. Retry a few times with a growing
-        // delay before declaring the release dead.
+        // delay before declaring the release dead. The client, not the release,
+        // is what failed.
+        noteClient(row.client_id, err.message);
         const attempts = Number(row.attempts || 0) + 1;
         if (attempts >= MAX_ATTEMPTS) {
           // The client never answered. The release itself may be fine, so it is
@@ -416,6 +419,7 @@ export async function tickQueue() {
         continue;
       }
 
+      noteClient(row.client_id, null);
       if (result.failed) { await markFailed(row, result.error || 'Download failed'); continue; }
       if (result.downloadId && result.downloadId !== row.download_id) {
         run('UPDATE queue SET download_id = ? WHERE id = ?', result.downloadId, row.id);

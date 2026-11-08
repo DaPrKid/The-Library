@@ -184,6 +184,7 @@ export interface Indexer {
   max_age_days?: number;
   max_size_mb?: number;
   client_id?: number | null;
+  rss_enabled?: boolean | number;
 }
 
 export interface QualityProfile {
@@ -290,6 +291,8 @@ export interface Settings {
   failedDownloadBlocklist: string;
   failedDownloadRedownload: string;
   failedDownloadLimit: string;
+  rssSync: string;
+  rssSyncInterval: string;
   cutoffFormat: string;
   notifyWebhook: string;
   notifyEmail: string;
@@ -443,6 +446,7 @@ export interface SystemStatus {
   lastBackupAt?: string | null;
   opds: { enabled: boolean };
   cutoffFormat: string;
+  issues?: { level: 'error' | 'warning'; source: string; message: string }[];
   persistence?: {
     ok: boolean;
     inDocker: boolean;
@@ -459,6 +463,19 @@ export interface UserAccount {
   username: string;
   role: string;
   created_at?: string;
+}
+
+export interface ImportSource {
+  id: number;
+  name: string;
+  url: string;
+  kind: 'csv' | 'rss';
+  enabled: number;
+  interval_hours: number;
+  monitored: number;
+  last_run_at: string | null;
+  last_error: string | null;
+  last_added: number;
 }
 
 export interface ImportListRecord {
@@ -709,11 +726,19 @@ export const api = {
   runAutoSearch: (limit = 5) =>
     request<AutoSearchResult>('/automation/search', { method: 'POST', body: JSON.stringify({ limit }) }),
   runAuthorRefresh: () => request<AuthorRefreshResult>('/automation/refresh-authors', { method: 'POST' }),
+  runRssSync: () => request<{ checked: number; grabbed: number; matched: number; skipped?: string; titles: string[] }>(
+    '/automation/rss', { method: 'POST' }
+  ),
 
   previewImportList: (csv: string) =>
     request<ImportListPreview>('/import-lists/preview', { method: 'POST', body: JSON.stringify({ csv }) }),
   applyImportList: (records: ImportListRecord[], monitor = true) =>
     request<ImportListResult>('/import-lists/apply', { method: 'POST', body: JSON.stringify({ records, monitor }) }),
+  importSources: () => request<ImportSource[]>('/import-lists'),
+  createImportSource: (body: { name: string; url: string; kind: 'csv' | 'rss'; intervalHours?: number; monitored?: boolean }) =>
+    request<ImportSource>('/import-lists', { method: 'POST', body: JSON.stringify(body) }),
+  deleteImportSource: (id: number) => request<{ ok: boolean }>(`/import-lists/${id}`, { method: 'DELETE' }),
+  syncImportSource: (id: number) => request<ImportListResult>(`/import-lists/${id}/sync`, { method: 'POST' }),
 
   settings: () => request<Settings>('/settings'),
   updateSettings: (body: Partial<Settings>) => request<Settings>('/settings', { method: 'PUT', body: JSON.stringify(body) }),

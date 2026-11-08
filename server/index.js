@@ -14,6 +14,8 @@ import { startAutoSearchWorker } from './autosearch.js';
 import { startAuthorRefreshWorker } from './authorrefresh.js';
 import { startCoverWorker } from './covers.js';
 import { startBackupWorker } from './backup.js';
+import { startRssWorker } from './rss.js';
+import { startImportListWorker } from './importlists.js';
 import { resumeInterruptedJobs } from './library.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -86,6 +88,8 @@ const server = app.listen(PORT, HOST, () => {
   startAuthorRefreshWorker();
   startCoverWorker();
   startBackupWorker();
+  startRssWorker();
+  startImportListWorker();
 
   // A metadata rewrite that was running when the container stopped continues
   // from its saved offset instead of starting the shelf again.

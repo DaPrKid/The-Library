@@ -77,12 +77,16 @@ These are settings, not a migration of existing files. New columns are `books.fa
 - **One app holds ebooks and audiobooks.** They stay on separate roots and profiles. The same work may exist once on each shelf.
 - **`ghcr.io/daprkid/the-library` stays private.** This tree does not publish it or change who can pull it.
 
-## Next milestones
+## Done after the first batch
 
-In the order they unblock daily use. None of these is a promise to clone Readarr.
+- **RSS sync** for Newznab, Torznab and Prowlarr. A recent release is grabbed only when its title matches one monitored book and a long author name appears in the release. Two books with the same score are left alone.
+- **Health list** on Settings → Maintenance: missing or unwritable root, quarantined indexer, download client whose last contact failed, database not writable or not on a Docker volume.
+- **Tags.** Prowlarr asks for `/api/v1/tag` when an application is added. The list is empty. Shelfarr does not store tags, and the single metadata profile was already enough. No tag editor was added.
+- **Live import lists.** A saved http(s) URL, CSV or RSS/Atom, is fetched on an interval and added through the same Open Library matching as a pasted export.
 
-1. **RSS sync for Newznab and Torznab.** Periodic title search misses a book until its cooldown expires and spends a query per book. An RSS pass, with the same blocklist and quality rules, is the closest equivalent of Readarr's "automatically detects new books".
-2. **Health issues as a list.** Root folder missing, indexer quarantined, download client failing, database not on a volume. Today those are logs, indexer rows, or one persistence object.
-3. **Tags and metadata profiles**, if the `/api/v1` clients people use start requiring them. Empty tags are enough for Prowlarr's app connection today.
-4. **Live import lists** (not just CSV) once the metadata identity for an author is stable enough to re-sync without duplicating books.
-5. **Calibre Content Server**, only once a library is actually kept there. It is not started.
+## Still later
+
+- **Calibre Content Server** stays unstarted. No current library is kept there.
+- **Delay profiles** are not implemented.
+- **Full tag assignment and metadata-profile editing** are not implemented. The Readarr shim answers the reads Prowlarr uses.
+- **`/api/v1` writes** other than the indexer sync still return 501.

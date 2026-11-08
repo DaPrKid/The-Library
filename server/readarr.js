@@ -546,6 +546,17 @@ function saveIndexers(list) {
   setSettings({ readarrIndexers: JSON.stringify(list) });
 }
 
+// Prowlarr asks for the tag list when an application is added. Shelfarr does
+// not assign tags; an empty list is the honest answer and keeps that page
+// from failing on a 404.
+readarr.get('/tag', (_req, res) => {
+  res.json([]);
+});
+
+readarr.get('/tag/detail', (_req, res) => {
+  res.json([]);
+});
+
 readarr.get('/indexer/schema', (_req, res) => {
   // Prowlarr picks Newznab for usenet and Torznab for torrents and throws if
   // either is missing, so both are always offered.
@@ -606,7 +617,7 @@ readarr.delete('/indexer/:id', (req, res) => {
 readarr.use((req, res) => {
   const message = `${req.method} ${req.baseUrl}${req.path} is not implemented. `
     + 'The Shelfarr Readarr shim answers system/status, rootfolder, qualityprofile, '
-    + 'metadataprofile, author, book and indexer over GET, and accepts the indexer '
+    + 'metadataprofile, tag, author, book and indexer over GET, and accepts the indexer '
     + 'sync that Prowlarr pushes.';
   res.status(req.method === 'GET' ? 404 : 501).json({ message, description: message });
 });
