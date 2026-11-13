@@ -12,8 +12,11 @@ function editionScore(edition: EditionChoice, language: string, mediaType: strin
   const languageRank = !lang ? 1 : (want && lang === want ? 2 : want ? 0 : 1);
   const isAudio = AUDIO.test(`${edition.format || ''} ${edition.title || ''}`);
   const formatRank = mediaType === 'audiobook' ? (isAudio ? 2 : 0) : (isAudio ? 0 : 1);
-  const complete = (edition.isbn ? 2 : 0) + (edition.publisher ? 1 : 0) + (edition.pages ? 1 : 0) + (edition.coverUrl ? 1 : 0);
-  return languageRank * 100 + formatRank * 10 + complete;
+  const coverRank = edition.coverSource === 'edition' || edition.coverSource === 'isbn' ? 2
+    : edition.coverSource === 'work' ? 1
+    : (edition.coverUrl ? 1 : 0);
+  const complete = (edition.isbn ? 2 : 0) + (edition.publisher ? 1 : 0) + (edition.pages ? 1 : 0);
+  return languageRank * 1000 + formatRank * 100 + coverRank * 10 + complete;
 }
 
 /** Add one book. Search starts two seconds after typing stops. The format,
@@ -183,7 +186,7 @@ function ConfirmAdd({ book, profiles, onClose, onAdded }: {
             <div className="lookup-info">
               <div className="lookup-name">{edition.title || book.title}</div>
               <div className="muted small">
-                {[edition.format, edition.publisher, edition.year, edition.pages ? `${edition.pages} pages` : '', edition.language, edition.isbn, edition.narrator ? `narrator ${edition.narrator}` : '']
+                {[edition.format, edition.publisher, edition.year, edition.pages ? `${edition.pages} pages` : '', edition.language, edition.isbn, edition.narrator ? `narrator ${edition.narrator}` : '', edition.coverSource === 'work' ? 'work cover' : '']
                   .filter(Boolean).join(' · ') || 'No printing details'}
               </div>
             </div>

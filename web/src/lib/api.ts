@@ -83,6 +83,7 @@ export interface EditionChoice {
   language: string;
   isbn: string;
   coverUrl: string;
+  coverSource?: '' | 'edition' | 'isbn' | 'work';
   format?: string;
   narrator?: string;
   duration?: string;

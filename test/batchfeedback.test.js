@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { zipSync, strToU8 } from 'fflate';
 import { readEpubIdentity, readId3Identity, identifyFile } from '../server/identify.js';
-import { summariseEdition, rankEditions, pickEdition } from '../server/editionlist.js';
+import { summariseEdition, rankEditions, pickEdition, fillEditionCover } from '../server/editionlist.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shelfarr-batch-'));
 process.env.DATA_DIR = path.join(dir, 'data');
@@ -85,6 +85,28 @@ test('English ebook printings sort ahead of a foreign one and are the default', 
   assert.equal(pickEdition(editions, { language: 'en', mediaType: 'ebook' }).sourceKey, 'OL2M');
   assert.equal(pickEdition([editions[0]], { language: 'en', mediaType: 'ebook' }), null);
   assert.equal(rankEditions(editions, { language: 'en', mediaType: 'audiobook' })[0].sourceKey, 'OL3M');
+});
+
+test('a printing with no scan uses the ISBN image, then the work cover', async () => {
+  const blank = summariseEdition({
+    key: '/books/OL9M', title: 'The Hobbit', isbn_13: ['9780261102217'], languages: [{ key: '/languages/eng' }],
+  });
+  assert.equal(blank.coverUrl, '');
+  const viaIsbn = await fillEditionCover(blank, {
+    lookupIsbn: async () => 'https://covers.openlibrary.org/b/isbn/9780261102217-L.jpg',
+    workCover: 'https://covers.openlibrary.org/b/id/9-L.jpg',
+  });
+  assert.equal(viaIsbn.coverSource, 'isbn');
+  assert.match(viaIsbn.coverUrl, /isbn\/9780261102217/);
+  const viaWork = await fillEditionCover({ ...blank, isbn: '' }, {
+    lookupIsbn: async () => '',
+    workCover: 'https://covers.openlibrary.org/b/id/9-L.jpg',
+  });
+  assert.equal(viaWork.coverSource, 'work');
+  const own = { ...blank, coverUrl: 'https://covers.openlibrary.org/b/id/2-L.jpg', coverSource: 'edition' };
+  const ranked = rankEditions([viaWork, own], { language: 'en', mediaType: 'ebook' });
+  assert.equal(ranked[0].coverSource, 'edition');
+  assert.equal(ranked[1].coverSource, 'work');
 });
 
 test('an edition summary keeps the printing the add dialog shows', () => {
