@@ -132,9 +132,25 @@ test('a failed lookup leaves the book queued', async () => {
   assert.equal(get('SELECT cover_checked FROM books WHERE id = ?', id).cover_checked, 0);
 });
 
+test('an empty cover uses a title search before the work image', async () => {
+  const searched = addBook('OL998W', '');
+  await resolveCover(searched, {
+    workDetails: async () => ({ coverUrl: '', workCoverUrl: cover(42) }),
+    findCover: async () => cover(7),
+  });
+  assert.equal(get('SELECT cover_url FROM books WHERE id = ?', searched).cover_url, cover(7));
+
+  const fromWork = addBook('OL999W', '');
+  await resolveCover(fromWork, {
+    workDetails: async () => ({ coverUrl: '', workCoverUrl: cover(42) }),
+    findCover: async () => '',
+  });
+  assert.equal(get('SELECT cover_url FROM books WHERE id = ?', fromWork).cover_url, cover(42));
+});
+
 test('books with no Open Library work are left alone for good', async () => {
   const id = addBook('local-file-abc123', '');
-  const result = await resolveCover(id);
+  const result = await resolveCover(id, { findCover: async () => '' });
   assert.equal(result.reason, 'no work');
   assert.equal(get('SELECT cover_checked FROM books WHERE id = ?', id).cover_checked, 1);
 });

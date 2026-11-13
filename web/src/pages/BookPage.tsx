@@ -5,7 +5,7 @@ import type { Book, BookFile, MatchCandidate } from '../lib/api';
 import { Cover, Loading, Modal, Prose, StatusBadge, Toggle, toast, useApi } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { bookDetailPanels } from '../lib/bookPanels.js';
-import { seriesPositionLabel } from '../lib/seriesGroups.js';
+import { bySeriesPosition, seriesHeading, seriesPositionLabel } from '../lib/seriesGroups.js';
 
 export default function BookPage() {
   const { id } = useParams();
@@ -106,6 +106,17 @@ export default function BookPage() {
               <button className="btn btn-sm btn-ghost" onClick={sendToKindle} disabled={busy}>Send to Kindle</button>
             )}
             {data.hasFile && <a className="btn btn-sm btn-ghost" href={bookFileUrl(data.id)}>Download file</a>}
+            {data.hasFile && (
+              <button className="btn btn-sm btn-ghost" disabled={busy} onClick={async () => {
+                setBusy(true);
+                try {
+                  const result = await api.embedBook(data.id);
+                  toast(result.embedded ? 'Metadata written to the file' : (result.reason || 'Nothing was written'), result.embedded ? 'success' : 'error');
+                  reload();
+                } catch (err) { toast((err as Error).message, 'error'); }
+                finally { setBusy(false); }
+              }}>Write metadata to file</button>
+            )}
             {data.hasFile && (
               <button className="btn btn-sm btn-danger-ghost" onClick={removeFile} disabled={busy}>Delete file</button>
             )}
@@ -300,15 +311,18 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
 
 function SeriesOnBook({ bookId }: { bookId: number }) {
   const series = useApi(() => api.bookSeries(bookId), [bookId]);
-  const books = series.data?.books || [];
+  const books = [...(series.data?.books || [])].sort(bySeriesPosition);
+  const heading = series.data?.series
+    ? seriesHeading(series.data.series, series.data.seriesBy, '')
+    : '';
   return (
     <section className="shelf-block">
       <header className="shelf-block-head">
         <h2>Series</h2>
         <p className="muted small">
-          {series.data?.series
-            ? `${series.data.series}. Other books in this series, in order. Catalogue copies are not monitored.`
-            : 'This book is not in a series. Refresh loads series from Open Library and Wikidata when the work record has one.'}
+          {heading
+            ? `${heading}. Every volume, including ones you do not own yet.`
+            : 'This book is not in a series. Refresh loads the full series from Open Library and Wikidata.'}
         </p>
       </header>
       {books.length > 0 && (
@@ -318,7 +332,14 @@ function SeriesOnBook({ bookId }: { bookId: number }) {
               <Cover bookId={item.id} url={item.cover_url} title={item.title} size="md" />
               <span className="volume-index">{seriesPositionLabel(item.series_index)}</span>
               <span className="volume-title">{item.title}</span>
-              <span className={item.hasFile ? 'chip' : 'chip chip-quiet'}>{item.hasFile ? 'Owned' : item.monitored ? 'Missing' : 'Catalogue'}</span>
+              <span className={item.hasFile ? 'chip' : 'chip chip-quiet'}>{item.hasFile ? 'Owned' : item.monitored ? 'Missing' : 'Not in library'}</span>
+              {!item.hasFile && (
+                <button className="btn btn-xs" type="button" onClick={async (event) => {
+                  event.preventDefault();
+                  await api.updateBook(item.id, { monitored: !item.monitored });
+                  series.reload();
+                }}>{item.monitored ? 'Unmonitor' : 'Add'}</button>
+              )}
             </Link>
           ))}
         </div>

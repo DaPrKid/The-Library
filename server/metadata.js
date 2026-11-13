@@ -184,6 +184,7 @@ export async function getWorkDetails(workKey) {
     overview: cleanProse(description),
     releaseDate: normalizeDate(clean(data.first_publish_date || '')),
     coverUrl: designated.coverUrl,
+    workCoverUrl: workCoverFrom(data),
     publisher: designated.publisher,
     pageCount: designated.pageCount,
     isbn: designated.isbn,
@@ -193,6 +194,11 @@ export async function getWorkDetails(workKey) {
     seriesIndex: entry?.position ? clean(String(entry.position)) : '',
     seriesRef,
   };
+}
+
+function workCoverFrom(data) {
+  const coverId = Array.isArray(data?.covers) ? data.covers.find((id) => Number(id) > 0) : null;
+  return coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '';
 }
 
 /** The printing a work record points at with `cover_edition`, if it has a scan. */

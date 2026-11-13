@@ -87,12 +87,21 @@ function printable(buffer, index) {
   return text.split('  ')[0].slice(0, 180);
 }
 
+function markerAt(buffer, name) {
+  const variants = [Buffer.concat([Buffer.from([0xa9]), Buffer.from(name)]), Buffer.from(`©${name}`)];
+  for (const marker of variants) {
+    const at = buffer.indexOf(marker);
+    if (at >= 0) return at + marker.length;
+  }
+  return -1;
+}
+
 export function readM4bIdentity(buffer) {
-  const titleAt = buffer.indexOf('©nam');
-  const authorAt = buffer.indexOf('©ART');
+  const titleAt = markerAt(buffer, 'nam');
+  const authorAt = markerAt(buffer, 'ART');
   if (titleAt < 0 && authorAt < 0) return null;
-  const title = titleAt >= 0 ? printable(buffer, titleAt + 4) : '';
-  const author = authorAt >= 0 ? printable(buffer, authorAt + 4) : '';
+  const title = titleAt >= 0 ? printable(buffer, titleAt) : '';
+  const author = authorAt >= 0 ? printable(buffer, authorAt) : '';
   if (!title && !author) return null;
   return {
     title, author, source: 'm4b',

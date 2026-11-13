@@ -9,7 +9,7 @@ import { TagPicker } from '../components/TagPicker';
 import { MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<'general' | 'maintenance' | 'notifications' | 'indexers' | 'clients' | 'users'>('general');
+  const [tab, setTab] = useState<'general' | 'calibre' | 'maintenance' | 'notifications' | 'indexers' | 'clients' | 'users'>('general');
   const me = useApi(() => api.me(), []);
 
   if (me.data && me.data.user.role !== 'admin') {
@@ -39,6 +39,7 @@ export default function SettingsPage() {
 
       <div className="tabs">
         <button className={tab === 'general' ? 'tab active' : 'tab'} onClick={() => setTab('general')}>General</button>
+        <button className={tab === 'calibre' ? 'tab active' : 'tab'} onClick={() => setTab('calibre')}>Calibre</button>
         <button className={tab === 'maintenance' ? 'tab active' : 'tab'} onClick={() => setTab('maintenance')}>Maintenance</button>
         <button className={tab === 'notifications' ? 'tab active' : 'tab'} onClick={() => setTab('notifications')}>Notifications</button>
         <button className={tab === 'indexers' ? 'tab active' : 'tab'} onClick={() => setTab('indexers')}>Indexers</button>
@@ -53,11 +54,11 @@ export default function SettingsPage() {
           <RootFolders />
           <TagsSettings />
           <MetadataProfiles />
-          <CalibreSettings />
           <ReleaseProfiles />
           <ImportLists />
         </>
       )}
+      {tab === 'calibre' && <CalibreSettings />}
       {tab === 'maintenance' && <MaintenanceSettings />}
       {tab === 'notifications' && (
         <>
@@ -1424,16 +1425,23 @@ function CalibreSettings() {
   const [url, setUrl] = useState('');
   const [library, setLibrary] = useState('');
   const [enabled, setEnabled] = useState(false);
+  const [writeMetadata, setWriteMetadata] = useState(true);
   useEffect(() => {
     if (!settings.data) return;
     setUrl(settings.data.calibreUrl || '');
     setLibrary(settings.data.calibreLibrary || '');
     setEnabled(settings.data.calibreEnabled === 'true');
+    setWriteMetadata(settings.data.writeMetadata !== 'false');
   }, [settings.data]);
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     try {
-      await api.updateSettings({ calibreEnabled: enabled ? 'true' : 'false', calibreUrl: url, calibreLibrary: library });
+      await api.updateSettings({
+        calibreEnabled: enabled ? 'true' : 'false',
+        calibreUrl: url,
+        calibreLibrary: library,
+        writeMetadata: writeMetadata ? 'true' : 'false',
+      });
       toast('Calibre settings saved', 'success');
       settings.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
@@ -1445,8 +1453,9 @@ function CalibreSettings() {
   return (
     <section className="panel">
       <h2>Calibre</h2>
-      <p className="muted small">Off by default. When enabled, imported books can be sent to a Calibre Content Server or a mounted calibredb library.</p>
+      <p className="muted small">Optional. Shelfarr writes metadata into the book file either way. Turn Calibre on only if you also want a copy pushed to a Calibre content server or a calibredb library.</p>
       <form className="form-grid" onSubmit={save}>
+        <label className="field checkline"><input type="checkbox" checked={writeMetadata} onChange={(e) => setWriteMetadata(e.target.checked)} /><span>Write metadata to files</span></label>
         <label className="field checkline"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /><span>Enable Calibre</span></label>
         <label className="field"><span>Content Server URL</span><input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://127.0.0.1:8080" /></label>
         <label className="field"><span>calibredb library path</span><input className="input" value={library} onChange={(e) => setLibrary(e.target.value)} placeholder="/entertainment/calibre" /></label>

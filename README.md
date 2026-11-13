@@ -384,7 +384,7 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `AUTHOR_REFRESH_START_DELAY_MS` | `120000` | Wait before the first scheduled refresh at boot |
 | `GOOGLE_BOOKS_KEY`  | empty          | Optional Google Books API key; adds a description/cover source |
 | `SERIES_BUDGET_MS`  | `45000`        | Time per refresh spent filling series gaps from Open Library |
-| `EMBED_METADATA`    | `1`            | Write library metadata into imported EPUB files |
+| `EMBED_METADATA`    | `1`            | Master switch for writing metadata into imported files. Settings → Calibre → Write metadata to files is on by default |
 
 Library root, download folder, naming template, import mode, preferred formats, the automatic
 search interval and the author refresh interval are also editable in **Settings → General** at
@@ -405,11 +405,17 @@ take.
 ## How it works
 
 - **Metadata** comes from [Open Library](https://openlibrary.org) (bibliographies, works,
-  covers), [Wikidata](https://www.wikidata.org) (series membership, volume numbers, publication
-  dates — a single query per author) and [Wikipedia](https://en.wikipedia.org) (author
-  biographies when Open Library has none). Adding an author imports their whole bibliography;
-  each work becomes a monitored book. Set `GOOGLE_BOOKS_KEY` to add Google Books descriptions
-  and covers.
+  covers, and series records at `/series/OL…L`), [Wikidata](https://www.wikidata.org) (series
+  Open Library does not list, including books under a pen name via P742, plus publication
+  dates) and [Wikipedia](https://en.wikipedia.org) (author biographies when Open Library has
+  none). A series is loaded from its Open Library series record so every volume is present,
+  then deduped by normalized title and work id. Wikidata supplies the rest, and a series
+  with no volume numbers is ordered by publication date. A pen name is the Wikidata
+  pseudonym string (P742) when Open Library also lists that name on a volume in the
+  series. Covers try the edition scan, then
+  an ISBN image from Open Library and Google Books, then a title and author search, then
+  the work image. Adding an author imports their whole bibliography; each work becomes a
+  monitored book. Set `GOOGLE_BOOKS_KEY` to add Google Books descriptions.
 - **Releases** come from enabled indexers. The built-in Project Gutenberg indexer uses the
   public [Gutendex](https://gutendex.com) API and serves real, legally distributable EPUBs.
   Newznab/Torznab indexers are queried over their standard `t=search` API.
@@ -548,9 +554,10 @@ signed-in browser session is also accepted, so the paths can be opened from the 
 - **Ebooks and audiobooks share one app and stay on separate shelves.** The same work can be
   added as both. Each uses its own root folder, quality profile and search. An author root
   or profile for ebooks does not pull that author's audiobooks onto the ebook shelf.
-- **No Calibre Content Server yet.** It has not been started. The `calibre:series` tag written
-  into an EPUB is file metadata, not a Calibre library. RSS sync, delay profiles and tags are
-  tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+- **Calibre is optional and off by default.** It has its own Settings tab. File metadata is
+  written either way: EPUB (OPF title, creator, Calibre series, description, date, ISBN and
+  cover), MP3 (ID3) and M4B tags. Turn Calibre on only to also push a copy to a content
+  server or calibredb library.
 - **The published image is private.** `ghcr.io/daprkid/the-library` is only pullable by
   accounts granted access. This tree does not publish it or change that.
 

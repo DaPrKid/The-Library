@@ -196,6 +196,7 @@ ensureColumn('books', 'last_search_reason', 'last_search_reason TEXT');
 ensureColumn('books', 'series', 'series TEXT');
 ensureColumn('books', 'series_index', 'series_index TEXT');
 ensureColumn('books', 'series_ref', 'series_ref TEXT');
+ensureColumn('books', 'series_by', 'series_by TEXT');
 ensureColumn('books', 'series_checked', 'series_checked INTEGER NOT NULL DEFAULT 0');
 
 // Covers. A work record lists scans in upload order, which for a lot of classics
@@ -566,6 +567,8 @@ const DEFAULTS = {
   calibreUser: '',
   calibrePassword: '',
   calibreLibrary: '',
+  // Write title, author, series and cover into the file after a match.
+  writeMetadata: 'true',
   // Failed downloads from the built-in client, SABnzbd and NZBGet. Torrents are
   // not blocklisted automatically; Readarr does not do that either.
   failedDownloadBlocklist: 'true',

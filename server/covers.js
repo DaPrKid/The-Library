@@ -4,14 +4,34 @@
 // "best" edition is not used. A book with no designated edition keeps whatever
 // cover it already has and is not assigned a new one.
 import { all, get, run } from './db.js';
-import { getWorkDetails } from './metadata.js';
+import { getWorkDetails, searchBooks } from './metadata.js';
+import { openLibraryIsbnCover, googleIsbnCover } from './editionlist.js';
+import { pickSearchHit } from './repair.js';
 
-const COVER_RULE = 'designated-edition-v1';
+const COVER_RULE = 'cover-lookup-v2';
 
 const BATCH = Math.max(1, Number(process.env.COVER_BATCH || 5));
 const BUDGET_MS = Number(process.env.COVER_BUDGET_MS || 60000);
 const CHECK_MS = Number(process.env.COVER_CHECK_MS || 1_800_000);
 const START_DELAY_MS = Number(process.env.COVER_START_DELAY_MS || 60000);
+
+async function searchCover(title, author, seriesBy = '') {
+  const wanted = String(title || '').trim();
+  if (!wanted) return '';
+  const hits = await searchBooks(`${wanted} ${author || ''}`.trim()).catch(() => []);
+  const hit = pickSearchHit({ title: wanted, author_name: author, series_by: seriesBy }, hits.filter((item) => item.coverUrl));
+  if (hit?.coverUrl) return hit.coverUrl;
+  try {
+    const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(`intitle:${wanted}${author ? ` inauthor:${author}` : ''}`)}&maxResults=1`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'Shelfarr/1.0' } });
+    if (!res.ok) return '';
+    const data = await res.json();
+    const thumb = data.items?.[0]?.volumeInfo?.imageLinks?.thumbnail || '';
+    return String(thumb).replace(/^http:/, 'https:');
+  } catch {
+    return '';
+  }
+}
 
 const workKeyOf = (foreignId = '') => {
   const match = /(OL\d+W)/.exec(String(foreignId || ''));
@@ -35,15 +55,26 @@ export function coverChoice({ byHand = false, pinnedCover = '', designatedCover 
  * never touched. `cover_checked` records that the question was answered, so a
  * work with no designated edition is not asked about on every pass.
  */
-export async function resolveCover(bookId, { workDetails = getWorkDetails } = {}) {
+export async function resolveCover(bookId, { workDetails = getWorkDetails, findCover = searchCover } = {}) {
   const book = get('SELECT * FROM books WHERE id = ?', Number(bookId));
   if (!book) return { changed: false, reason: 'missing' };
   if (book.metadata_locked) return { changed: false, reason: 'locked' };
   if (book.cover_checked === 2) return { changed: false, reason: 'by hand' };
 
-  // Books scanned from disk, or added without an Open Library id, have no work
-  // record to ask, and nothing changes that later.
+  const authorName = get('SELECT name FROM authors WHERE id = ?', book.author_id)?.name || '';
+  const previous = book.cover_url || '';
+  const isbnCover = async () => {
+    if (!book.isbn) return '';
+    return (await openLibraryIsbnCover(book.isbn)) || (await googleIsbnCover(book.isbn)) || '';
+  };
+
+  // A file matched by hand has no Open Library work. ISBN, then a title search.
   if (!workKeyOf(book.foreign_id)) {
+    const coverUrl = (await isbnCover()) || (await findCover(book.title, authorName, book.series_by)) || '';
+    if (coverUrl) {
+      run('UPDATE books SET cover_url = ?, cover_checked = 1 WHERE id = ?', coverUrl, book.id);
+      return { changed: coverUrl !== previous, coverUrl, previous, reason: 'updated' };
+    }
     run('UPDATE books SET cover_checked = 1 WHERE id = ?', book.id);
     return { changed: false, reason: 'no work' };
   }
@@ -54,12 +85,16 @@ export async function resolveCover(bookId, { workDetails = getWorkDetails } = {}
   const details = pinned ? null : await workDetails(book.foreign_id).catch(() => null);
   if (!pinned && !details) return { changed: false, reason: 'lookup failed' };
 
-  const previous = book.cover_url || '';
-  const coverUrl = coverChoice({
+  // Edition scan, then ISBN, then a title search, then the work's own image.
+  // An image the book already has is kept when the edition has nothing better.
+  let coverUrl = coverChoice({
     pinnedCover: pinned,
     designatedCover: details?.coverUrl || '',
     current: previous,
   });
+  if (!coverUrl) {
+    coverUrl = (await isbnCover()) || (await findCover(book.title, authorName, book.series_by)) || details?.workCoverUrl || '';
+  }
   const changed = !!coverUrl && coverUrl !== previous;
   run('UPDATE books SET cover_url = ?, cover_checked = 1 WHERE id = ?', coverUrl, book.id);
   return { changed, coverUrl, previous, reason: changed ? 'updated' : 'kept' };
@@ -73,7 +108,8 @@ export async function resolveCover(bookId, { workDetails = getWorkDetails } = {}
 export function requeueDesignatedCovers() {
   const current = get('SELECT value FROM settings WHERE key = ?', 'cover_rule')?.value;
   if (current === COVER_RULE) return 0;
-  const result = run('UPDATE books SET cover_checked = 0 WHERE cover_checked = 1 AND metadata_locked = 0');
+  const result = run(`UPDATE books SET cover_checked = 0
+    WHERE metadata_locked = 0 AND cover_checked <> 2 AND (cover_url IS NULL OR cover_url = '')`);
   run(`INSERT INTO settings(key, value) VALUES('cover_rule', ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`, COVER_RULE);
   return result.changes || 0;

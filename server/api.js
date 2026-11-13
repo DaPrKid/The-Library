@@ -8,6 +8,8 @@ import {
 } from './db.js';
 import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
 import { resolveCover, coverChoice } from './covers.js';
+import { ensureAuthorSeries } from './seriesexpand.js';
+import { catalogueRepairNeeded, pickSearchHit } from './repair.js';
 import { scheduleEnrichment } from './enrich.js';
 import { listWorkEditions } from './editionlist.js';
 import { listTags, createTag, deleteTag, tagsFor, setTags, tagIdsForBook, indexersForTags } from './tags.js';
@@ -384,14 +386,20 @@ async function searchBookNow(bookId) {
   else if (errors.length) run('UPDATE books SET last_search_reason = ? WHERE id = ?', errors[0].error, bookId);
 }
 
-api.get('/books/:id/series', (req, res) => {
+api.get('/books/:id/series', wrap(async (req, res) => {
   const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
-  const name = String(book.series || '').trim();
+  await ensureAuthorSeries(book.author_id).catch(() => {});
+  const fresh = get('SELECT * FROM books WHERE id = ?', book.id);
+  const name = String(fresh?.series || book.series || '').trim();
   if (!name) return res.json({ series: '', books: [] });
-  const rows = all(`${bookWithFile} WHERE b.author_id = ? AND b.series = ? ORDER BY b.series_index, b.title`, book.author_id, name);
-  res.json({ series: name, books: rows.map(bookRow) });
-});
+  const rows = all(`${bookWithFile} WHERE b.author_id = ? AND b.series = ? ORDER BY b.title`, book.author_id, name);
+  res.json({
+    series: name,
+    seriesBy: rows.find((row) => row.series_by)?.series_by || '',
+    books: rows.map(bookRow),
+  });
+}));
 
 api.post('/books/:id/rematch', adminOnly, wrap(async (req, res) => {
   const updated = await rematchBook(req.params.id, req.body || {});
@@ -414,7 +422,20 @@ api.get('/books/:id', wrap(async (req, res) => {
 api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
   const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
-  let info = await getWorkDetails(book.foreign_id);
+  const repair = catalogueRepairNeeded(book);
+  if (repair) {
+    const found = await searchBooks(`${book.author_name} ${book.title.replace(/_/g, ' ')}`).catch(() => []);
+    const hit = pickSearchHit(book, found);
+    if (hit?.foreignId) {
+      const clash = get(
+        'SELECT id FROM books WHERE author_id = ? AND foreign_id = ? AND media_type = ? AND id <> ?',
+        book.author_id, hit.foreignId, book.media_type || 'ebook', book.id
+      );
+      if (!clash) run('UPDATE books SET foreign_id = ?, title = ?, sort_title = ? WHERE id = ?',
+        hit.foreignId, hit.title, hit.title.toLowerCase().replace(/^(the|a|an)\s+/, ''), book.id);
+    }
+  }
+  let info = await getWorkDetails(get('SELECT foreign_id FROM books WHERE id = ?', book.id)?.foreign_id);
   if (!info) {
     const key = await findWorkKey(book.title, book.author_name).catch(() => '');
     if (key) {
@@ -460,6 +481,10 @@ api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
       run('UPDATE books SET series = ?, series_index = ?, series_ref = ? WHERE id = ?',
         info.series, info.seriesIndex, info.seriesRef, book.id);
     }
+    if (repair && info.title) {
+      run('UPDATE books SET title = ?, sort_title = ? WHERE id = ?',
+        info.title, info.title.toLowerCase().replace(/^(the|a|an)\s+/, ''), book.id);
+    }
   }
   // A pinned printing already recorded its publisher and ISBN. Filling those
   // from a different edition would undo the pin. With no pin, the designated
@@ -474,6 +499,11 @@ api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
     }, !!book.metadata_locked);
   }
   if (!info.overview) await googleBooksFill(book, book.author_name);
+  if (!book.metadata_locked && book.cover_checked !== 2) {
+    const current = get('SELECT cover_url FROM books WHERE id = ?', book.id)?.cover_url || '';
+    if (!current || repair) await resolveCover(book.id).catch(() => {});
+  }
+  await ensureAuthorSeries(book.author_id).catch(() => {});
 
   // Keep the file's own metadata in step with what the library just learned.
   let fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
@@ -502,6 +532,13 @@ function applyEdition(bookId, edition, locked) {
     edition.publisher || '', edition.pageCount ?? null, edition.isbn || '', edition.language || '',
     edition.publishDate || null, bookId);
 }
+
+/** Write the book's metadata into the file it already has. */
+api.post('/books/:id/embed', adminOnly, wrap(async (req, res) => {
+  const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
+  if (!book?.file_path) return res.status(404).json({ error: 'This book has no file' });
+  res.json(await embedBookMetadata(book, book.file_path));
+}));
 
 /** Any field a person can fix by hand, plus the lock that protects those fixes. */
 api.put('/books/:id', adminOnly, wrap(async (req, res) => {
@@ -1111,7 +1148,8 @@ api.put('/settings', adminOnly, (req, res) => {
     'smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'kindleEmail',
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',
     'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey',
-    'calibreEnabled', 'calibreUrl', 'calibreUser', 'calibrePassword', 'calibreLibrary'];
+    'calibreEnabled', 'calibreUrl', 'calibreUser', 'calibrePassword', 'calibreLibrary',
+    'writeMetadata'];
   const patch = {};
   for (const key of allowed) if (req.body[key] !== undefined) patch[key] = req.body[key];
   // The masked values the UI sends back must not replace the stored secrets.

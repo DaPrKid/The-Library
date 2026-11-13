@@ -261,10 +261,14 @@ export function writeEpubMetadata(filePath, meta = {}, cover = null) {
   }
   const zipped = zipSync(archive, { level: 6 });
 
+  const previous = fs.statSync(filePath).mtime;
   const temp = `${filePath}.shelfarr-tmp`;
   fs.writeFileSync(temp, zipped);
   try {
+    const check = unzipSync(fs.readFileSync(temp));
+    if (!packagePath(check)) throw new Error('rewritten EPUB has no package document');
     fs.renameSync(temp, filePath);
+    fs.utimesSync(filePath, previous, previous);
   } catch (err) {
     fs.rmSync(temp, { force: true });
     throw err;

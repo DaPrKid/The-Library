@@ -26,8 +26,29 @@ export function bySeriesPosition(a, b) {
   return String(a?.release_date || '9999').localeCompare(String(b?.release_date || '9999'));
 }
 
-/** Series the catalogue actually recorded, plus everything it left ungrouped.
- * Titles are never assigned to a series from their wording. */
+const norm = (title) => String(title || '')
+  .toLowerCase()
+  .replace(/[:–—-].*$/, ' ')
+  .replace(/^(the|a|an)\s+/, '')
+  .replace(/[^a-z0-9]+/g, ' ')
+  .trim();
+
+const COMPANION = /library|companion|tales|guidebook|quiz|handbook|colouring|coloring|illustrated edition/i;
+
+function prefer(current, candidate) {
+  const score = (book) => (book.hasFile ? 4 : 0) + (book.series_index ? 2 : 0) + (book.cover_url ? 1 : 0);
+  return score(candidate) > score(current) ? candidate : current;
+}
+
+/** Series the catalogue recorded. Duplicate titles inside one series collapse.
+ * The long numbered series comes before companion series. */
+export function seriesHeading(name, byline, authorName) {
+  const fold = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const pen = String(byline || '').trim();
+  if (!pen || fold(pen) === fold(authorName || '')) return name;
+  return `${name} · ${pen}`;
+}
+
 export function groupSeries(books = []) {
   const seriesMap = new Map();
   const ungrouped = [];
@@ -37,12 +58,26 @@ export function groupSeries(books = []) {
       ungrouped.push(book);
       continue;
     }
-    const list = seriesMap.get(name);
-    if (list) list.push(book);
-    else seriesMap.set(name, [book]);
+    const list = seriesMap.get(name) || [];
+    const key = norm(book.title);
+    const index = list.findIndex((item) => norm(item.title) === key || (book.foreign_id && item.foreign_id === book.foreign_id && !String(book.foreign_id).startsWith('local-')));
+    if (index >= 0) list[index] = prefer(list[index], book);
+    else list.push(book);
+    seriesMap.set(name, list);
   }
   const series = [...seriesMap.entries()]
-    .map(([name, list]) => ({ name, books: [...list].sort(bySeriesPosition) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .map(([name, list]) => ({
+      name,
+      byline: list.find((book) => book.series_by)?.series_by || '',
+      books: [...list].sort(bySeriesPosition),
+      numbered: list.filter((book) => /^\d+(?:\.\d+)?$/.test(String(book.series_index || '').trim())).length,
+      companion: COMPANION.test(name),
+    }))
+    .sort((a, b) => {
+      if (a.companion !== b.companion) return a.companion ? 1 : -1;
+      if (Boolean(a.byline) !== Boolean(b.byline)) return a.byline ? 1 : -1;
+      if (b.numbered !== a.numbered) return b.numbered - a.numbered;
+      return a.name.localeCompare(b.name);
+    });
   return { series, ungrouped };
 }

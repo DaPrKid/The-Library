@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book } from '../lib/api';
 import { Cover, Loading, Prose, StatusBadge, Toggle, toast, useApi } from '../components/ui';
-import { groupSeries, seriesPositionLabel } from '../lib/seriesGroups.js';
+import { groupSeries, seriesHeading, seriesPositionLabel } from '../lib/seriesGroups.js';
 import { ReleaseSearch } from '../components/AddAuthor';
 
 const seriesNameOf = (book: Book) => (book.series || '').trim();
@@ -271,14 +271,14 @@ export default function AuthorPage() {
       <section className="shelf-block">
         <header className="shelf-block-head">
           <h2>Series</h2>
-          <p className="muted small">Series from the catalogue, in reading order. Catalogue copies stay off your shelf until you monitor them.</p>
+          <p className="muted small">Each series is its own group, main series first. A pen name is part of the heading. Catalogue copies stay off your shelf until you monitor them.</p>
         </header>
         {series.length === 0 ? (
           <p className="muted small">No series is recorded yet. Refresh asks Open Library and Wikidata. Titles are not grouped by guessing from the name. Books without a series stay in the lists below.</p>
         ) : series.map((group) => (
           <article key={group.name} className="series-card">
             <div className="series-card-head">
-              <h3>{group.name}</h3>
+              <h3>{seriesHeading(group.name, group.byline, data.name)}</h3>
               <button
                 type="button"
                 className="btn btn-xs"

@@ -6,6 +6,7 @@ import {
   getAuthorWorks, getAuthorInfo, sortName, normalizeDate, getWorkDetails,
 } from './metadata.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
+import { ensureAuthorSeries } from './seriesexpand.js';
 import { notify } from './notify.js';
 
 const CHECK_MS = Number(process.env.AUTHOR_REFRESH_CHECK_MS || 600_000);
@@ -82,10 +83,6 @@ export async function enrichSeries(authorId, budgetMs = Number(process.env.SERIE
           hit.series, hit.seriesIndex || '', hit.seriesRef || '', book.id);
         series += 1;
         fromWikidata += 1;
-      } else {
-        // Wikidata knows this book and gives it no series, so the per-book Open
-        // Library lookup would only repeat that answer.
-        run('UPDATE books SET series_checked = 1 WHERE id = ?', book.id);
       }
     }
   }
@@ -112,7 +109,9 @@ export async function enrichSeries(authorId, budgetMs = Number(process.env.SERIE
     }
   };
   if (queue.length) await Promise.all(Array.from({ length: 5 }, worker));
-  return { checked, series, pending: queue.length, fromWikidata };
+
+  const roster = await ensureAuthorSeries(authorId, { force: true }).catch(() => ({ added: 0, fromWikidata: 0 }));
+  return { checked, series: series + (roster.added || 0), pending: queue.length, fromWikidata: fromWikidata + (roster.fromWikidata || 0) };
 }
 
 /** Optional Google Books description/cover, only ever called when a key is set. */

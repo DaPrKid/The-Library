@@ -129,6 +129,73 @@ export async function wikidataCatalogue(authorName) {
   return { qid, entries };
 }
 
+const rosterQuery = (qid) => `SELECT ?work ?title ?seriesLabel ?ordinal ?writerLabel ?stated ?named ?seriesAuthorLabel ?published WHERE {
+  {
+    ?work wdt:P50 wd:${qid} .
+  } UNION {
+    wd:${qid} wdt:P742 ?pen .
+    ?work wdt:P50 ?pen .
+  }
+  ?work rdfs:label ?title . FILTER(LANG(?title) = "en")
+  ?work p:P179 ?st .
+  ?st ps:P179 ?series .
+  OPTIONAL { ?st pq:P1545 ?ordinal }
+  ?series rdfs:label ?seriesLabel . FILTER(LANG(?seriesLabel) = "en")
+  OPTIONAL { ?work wdt:P50 ?writer . ?writer rdfs:label ?writerLabel . FILTER(LANG(?writerLabel) = "en") }
+  OPTIONAL { ?work p:P50 ?authorStmt . ?authorStmt pq:P1932 ?stated }
+  OPTIONAL { ?work wdt:P2093 ?named }
+  OPTIONAL { ?series wdt:P50 ?seriesAuthor . ?seriesAuthor rdfs:label ?seriesAuthorLabel . FILTER(LANG(?seriesAuthorLabel) = "en") }
+  OPTIONAL { ?work wdt:P577 ?published }
+} LIMIT 1500`;
+
+/** Names this person publishes under, other than the name on their Wikidata item. */
+export async function wikidataPenNames(authorName) {
+  const qid = await wikidataIdFor(authorName);
+  if (!/^Q\d+$/.test(qid)) return [];
+  // P742 is a string ("Robert Galbraith"), not a link to another item.
+  const query = `SELECT ?pen WHERE { wd:${qid} wdt:P742 ?pen }`;
+  const url = `${WIKIDATA_QUERY}?format=json&query=${encodeURIComponent(query)}`;
+  const data = await getJson(url, { headers: { Accept: 'application/sparql-results+json' } }).catch(() => null);
+  return (data?.results?.bindings || [])
+    .map((row) => clean(row.pen?.value || ''))
+    .filter((name) => name && normTitle(name) !== normTitle(authorName));
+}
+
+/**
+ * Every series volume Wikidata attributes to this person, including books
+ * published under a pen name (P742). This is the roster Open Library does not
+ * return as a single list.
+ */
+export async function wikidataSeriesRoster(authorName) {
+  const qid = await wikidataIdFor(authorName);
+  if (!/^Q\d+$/.test(qid)) return [];
+  const url = `${WIKIDATA_QUERY}?format=json&query=${encodeURIComponent(rosterQuery(qid))}`;
+  const data = await getJson(url, { headers: { Accept: 'application/sparql-results+json' } }).catch(() => null);
+  const rows = data?.results?.bindings || [];
+  const grouped = new Map();
+  for (const row of rows) {
+    const title = clean(row.title?.value || '');
+    const series = clean(row.seriesLabel?.value || '');
+    const foreignId = `wd-${String(row.work?.value || '').split('/').pop()}`;
+    if (!title || !series || foreignId === 'wd-') continue;
+    const key = `${foreignId}|${normTitle(series)}|${normTitle(title)}`;
+    const date = (row.published?.value || '').match(/^\d{4}-\d{2}-\d{2}/)?.[0] || '';
+    const pen = [row.stated?.value, row.named?.value, row.seriesAuthorLabel?.value, row.writerLabel?.value]
+      .map((value) => clean(value || ''))
+      .find((name) => name && normTitle(name) !== normTitle(authorName));
+    const current = grouped.get(key);
+    grouped.set(key, {
+      title,
+      series,
+      seriesIndex: current?.seriesIndex || clean(row.ordinal?.value || ''),
+      seriesBy: current?.seriesBy || pen || '',
+      foreignId,
+      releaseDate: current?.releaseDate || date,
+    });
+  }
+  return [...grouped.values()];
+}
+
 // ---------------- Google Books: descriptions and covers (optional) ----------------
 
 /** True when a Google Books key is configured; without one the API is useless. */

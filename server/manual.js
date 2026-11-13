@@ -15,6 +15,7 @@ import { embedBookMetadata } from './embed.js';
 import { notify } from './notify.js';
 import { identifyFile } from './identify.js';
 import { pushToCalibre } from './calibre.js';
+import { getWorkDetails } from './metadata.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -267,10 +268,40 @@ export async function adoptAsNew({ path: filePath, title, authorName, authorKey,
     edition.sourceKey || null, edition.publisher || null, edition.isbn || null, edition.language || null,
     edition.coverUrl || '', edition.pages || null, edition.narrator || null, book.id);
   }
-  await recordInPlace({ ...book, title: bookTitle, author_name: who }, source, format);
+  if (/OL\d+W/.test(String(workId))) {
+    applyCatalogueMetadata(book.id, await getWorkDetails(workId).catch(() => null), edition);
+  }
   const fresh = get('SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id WHERE b.id = ?', book.id);
+  await recordInPlace(fresh, source, format);
+  await embedBookMetadata(fresh, source).catch(() => {});
   await pushToCalibre(fresh, { filePath: source }).catch(() => {});
-  return { ok: true, bookId: book.id, path: source, title: bookTitle, author: who, mediaType: shelf.mediaType, moved: false, confidence: identity.confidence };
+  return { ok: true, bookId: book.id, path: source, title: fresh.title, author: who, mediaType: shelf.mediaType, moved: false, confidence: identity.confidence };
+}
+
+/** Copy the matched work and edition onto the shelf row. */
+export function applyCatalogueMetadata(bookId, details, edition = null) {
+  if (!details) return;
+  const title = String(details.title || '').trim();
+  run(`UPDATE books SET
+      title = COALESCE(NULLIF(?, ''), title),
+      sort_title = CASE WHEN ? != '' THEN ? ELSE sort_title END,
+      overview = COALESCE(NULLIF(?, ''), overview),
+      release_date = COALESCE(?, release_date),
+      series = COALESCE(NULLIF(?, ''), series),
+      series_index = COALESCE(NULLIF(?, ''), series_index),
+      series_ref = CASE WHEN ? != '' THEN ? ELSE series_ref END,
+      cover_url = COALESCE(NULLIF(?, ''), cover_url),
+      isbn = COALESCE(NULLIF(isbn, ''), ?),
+      publisher = COALESCE(NULLIF(publisher, ''), ?)
+    WHERE id = ?`,
+  title, title, title.toLowerCase().replace(/^(the|a|an)\s+/, ''),
+  details.overview || '', details.releaseDate || null,
+  details.series || '', details.seriesIndex || '',
+  details.seriesRef || '', details.seriesRef || '',
+  edition?.coverUrl || details.coverUrl || details.workCoverUrl || '',
+  edition?.isbn || details.isbn || '',
+  edition?.publisher || details.publisher || '',
+  bookId);
 }
 
 /** Points a book at a different catalogue record and author. The file stays put. */
@@ -296,7 +327,13 @@ export async function rematchBook(bookId, { title, authorName, authorKey, foreig
     run(`UPDATE books SET edition_key = ?, publisher = ?, isbn = ?, language = ?, cover_url = COALESCE(NULLIF(?, ''), cover_url) WHERE id = ?`,
       edition.sourceKey || null, edition.publisher || null, edition.isbn || null, edition.language || null, edition.coverUrl || '', book.id);
   }
-  return get('SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id WHERE b.id = ?', book.id);
+  if (/OL\d+W/.test(String(workId))) {
+    applyCatalogueMetadata(book.id, await getWorkDetails(workId).catch(() => null), edition);
+  }
+  const fresh = get('SELECT b.*, a.name AS author_name, f.path AS file_path FROM books b JOIN authors a ON a.id = b.author_id LEFT JOIN book_files f ON f.book_id = b.id WHERE b.id = ?', book.id);
+  if (fresh?.file_path) await embedBookMetadata(fresh, fresh.file_path).catch(() => {});
+  await pushToCalibre(fresh, { filePath: fresh?.file_path }).catch(() => {});
+  return fresh;
 }
 
 /** Books a person can pick from in the manual import screen. */

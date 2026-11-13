@@ -46,6 +46,7 @@ export interface Book {
   cover_url?: string;
   series?: string | null;
   series_index?: string | null;
+  series_by?: string | null;
   publisher?: string | null;
   page_count?: number | null;
   isbn?: string | null;
@@ -370,6 +371,7 @@ export interface Settings {
   calibreUser?: string;
   calibrePassword?: string;
   calibreLibrary?: string;
+  writeMetadata?: string;
 }
 
 export interface ProwlarrStatus {
@@ -621,7 +623,7 @@ export const api = {
   book: (id: number | string) => request<Book>(`/books/${id}`),
   lookupBooks: (q: string) => request<BookLookup[]>(`/books/lookup${qs({ q })}`),
   workEditions: (work: string) => request<EditionChoice[]>(`/books/editions${qs({ work })}`),
-  bookSeries: (id: number) => request<{ series: string; books: Book[] }>(`/books/${id}/series`),
+  bookSeries: (id: number) => request<{ series: string; seriesBy?: string; books: Book[] }>(`/books/${id}/series`),
   rematchBook: (id: number, body: Record<string, unknown>) => request<Book>(`/books/${id}/rematch`, { method: 'POST', body: JSON.stringify(body) }),
   tags: () => request<{ id: number; name: string }[]>('/tags'),
   createTag: (name: string) => request<{ id: number; name: string }>('/tags', { method: 'POST', body: JSON.stringify({ name }) }),
@@ -649,6 +651,7 @@ export const api = {
       '/books/monitor', { method: 'POST', body: JSON.stringify({ ids, monitored }) }
     ),
   refreshBook: (id: number) => request<Book>(`/books/${id}/refresh`, { method: 'POST' }),
+  embedBook: (id: number) => request<{ embedded: boolean; reason?: string }>(`/books/${id}/embed`, { method: 'POST' }),
   deleteBookFile: (id: number) => request<{ ok: boolean }>(`/books/${id}/file`, { method: 'DELETE' }),
   deleteBook: (id: number, deleteFiles = false) =>
     request<{ ok: boolean }>(`/books/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
