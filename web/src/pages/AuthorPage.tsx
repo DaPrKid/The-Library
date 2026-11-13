@@ -268,6 +268,55 @@ export default function AuthorPage() {
         </div>
       </header>
 
+      <section className="shelf-block">
+        <header className="shelf-block-head">
+          <h2>Series</h2>
+          <p className="muted small">
+            Series recorded for this author, including catalogue works you have not added.
+            Browsing them does not monitor or add them. A span such as 1–3 is one collected book, not separate volumes.
+            Edit a book when the catalogue left the series or the order blank.
+          </p>
+        </header>
+        {series.length === 0 ? (
+          <p className="muted small">No series is recorded yet. Refresh asks Open Library and Wikidata. Titles are not grouped by guessing from the name. Books without a series stay in the lists below.</p>
+        ) : series.map((group) => (
+          <article key={group.name} className="series-card">
+            <div className="series-card-head">
+              <h3>{group.name}</h3>
+              <button
+                type="button"
+                className="btn btn-xs"
+                disabled={seriesBusy !== null}
+                onClick={() => monitorSeries(group.name, group.books)}
+              >
+                {seriesBusy === group.name ? 'Working…' : group.books.every((book) => book.monitored) ? 'Unmonitor series' : 'Monitor series'}
+              </button>
+            </div>
+            <div className="series-volumes">
+              {group.books.map((book) => {
+                const onShelfBook = book.hasFile || book.monitored;
+                return (
+                  <article key={book.id} className="volume-card">
+                    <Link to={`/book/${book.id}`} className="volume-link">
+                      <Cover bookId={book.id} url={book.cover_url} title={book.title} size="md" />
+                      <span className="volume-index">{seriesPositionLabel(book.series_index)}</span>
+                      <span className="volume-title">{book.title}</span>
+                    </Link>
+                    <div className="volume-meta">
+                      <span className={onShelfBook ? 'chip' : 'chip chip-quiet'}>{onShelfBook ? 'On your shelf' : 'Catalogue'}</span>
+                      <label className="monitor-check">
+                        <input type="checkbox" checked={book.monitored} onChange={() => toggleBook(book)} />
+                        <span className="small muted">Monitor</span>
+                      </label>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </article>
+        ))}
+      </section>
+
       <section className="panel panel-flush">
         <div className="panel-head">
           <div>
@@ -307,55 +356,6 @@ export default function AuthorPage() {
             </select>
           </label>
         </div>
-      </section>
-
-      <section className="shelf-block">
-        <header className="shelf-block-head">
-          <h2>Series</h2>
-          <p className="muted small">
-            Series recorded for this author, including catalogue works you have not added.
-            Browsing them does not monitor or add them. A span such as 1–3 is one collected book, not separate volumes.
-            Edit a book when the catalogue left the series or the order blank.
-          </p>
-        </header>
-        {series.length === 0 ? (
-          <p className="muted small">No series is recorded. Titles without one are listed below, and nothing here is guessed from the title.</p>
-        ) : series.map((group) => (
-          <article key={group.name} className="series-card">
-            <div className="series-card-head">
-              <h3>{group.name}</h3>
-              <button
-                type="button"
-                className="btn btn-xs"
-                disabled={seriesBusy !== null}
-                onClick={() => monitorSeries(group.name, group.books)}
-              >
-                {seriesBusy === group.name ? 'Working…' : group.books.every((book) => book.monitored) ? 'Unmonitor series' : 'Monitor series'}
-              </button>
-            </div>
-            <div className="series-volumes">
-              {group.books.map((book) => {
-                const onShelfBook = book.hasFile || book.monitored;
-                return (
-                  <article key={book.id} className="volume-card">
-                    <Link to={`/book/${book.id}`} className="volume-link">
-                      <Cover bookId={book.id} url={book.cover_url} title={book.title} size="md" />
-                      <span className="volume-index">{seriesPositionLabel(book.series_index)}</span>
-                      <span className="volume-title">{book.title}</span>
-                    </Link>
-                    <div className="volume-meta">
-                      <span className={onShelfBook ? 'chip' : 'chip chip-quiet'}>{onShelfBook ? 'On your shelf' : 'Catalogue'}</span>
-                      <label className="monitor-check">
-                        <input type="checkbox" checked={book.monitored} onChange={() => toggleBook(book)} />
-                        <span className="small muted">Monitor</span>
-                      </label>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </article>
-        ))}
       </section>
 
       <AuthorBooks

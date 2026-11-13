@@ -2,6 +2,8 @@
 
 **Book manager and automation — a Sonarr/Readarr-style app for ebooks.**
 
+Shelfarr is released under the [MIT License](LICENSE). Copyright 2026 DaPrKid.
+
 Shelfarr watches authors, tracks which books you own, finds releases for the ones you are
 missing and moves finished downloads into a tidy library folder. It ships as a single
 Docker container with a built-in downloader and a public-domain indexer, so it works
@@ -303,8 +305,11 @@ docker run -d --name shelfarr --restart unless-stopped \
   ghcr.io/daprkid/the-library:latest
 ```
 
+Shelfarr listens on `0.0.0.0` and `PORT` (default 8787). The healthcheck calls
+`http://127.0.0.1:$PORT/api/health`, so it does not depend on the container hostname.
 In Unraid, set **Network Type** to `container:Gluetun`, clear the port mapping on Shelfarr and
-publish `8787:8787` on the Gluetun container instead. With Compose the equivalent is
+publish `8787:8787` on the Gluetun container instead. Do not publish the port on Shelfarr
+while it shares Gluetun's network. With Compose the equivalent is
 `network_mode: "service:gluetun"` on the Shelfarr service. Then keep in mind:
 
 - **Reaching the UI** — `http://<server-ip>:8787` works once Gluetun publishes 8787. Docker

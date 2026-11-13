@@ -8,6 +8,11 @@ import {
 } from './db.js';
 import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
 import { resolveCover, coverChoice } from './covers.js';
+import { scheduleEnrichment } from './enrich.js';
+import { listWorkEditions } from './editionlist.js';
+import { listTags, createTag, deleteTag, tagsFor, setTags, tagIdsForBook, indexersForTags } from './tags.js';
+import { listMetadataProfiles, createMetadataProfile, deleteMetadataProfile, metadataRejection, profileForBook } from './metaprofiles.js';
+import { testCalibre, calibreConfig } from './calibre.js';
 import { cleanProse } from './prose.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
 import { searchAll, testIndexer, isFormatAllowed, cleanQuery, clearQuarantine } from './indexers.js';
@@ -28,7 +33,7 @@ import {
   parseImportList, previewImportList, applyImportList, existingLibrary,
   listImportSources, createImportSource, deleteImportSource, syncImportSource,
 } from './importlists.js';
-import { listCandidates, applyManualImport, adoptAsNew, importTargets } from './manual.js';
+import { listCandidates, applyManualImport, adoptAsNew, importTargets, rematchBook } from './manual.js';
 import { readEpubCover } from './epub.js';
 import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './editions.js';
 import { grabRelease } from './grab.js';
@@ -82,6 +87,8 @@ function bookRow(book) {
     file: files[0] || null,
     files,
     hasFile: files.length > 0,
+    enrichment_status: book.enrichment_status || 'ready',
+    tags: tagsFor('book', book.id),
   };
 }
 
@@ -259,6 +266,12 @@ api.get('/books', (req, res) => {
   res.json(rows.map(bookRow));
 });
 
+api.get('/books/editions', wrap(async (req, res) => {
+  const work = String(req.query.work || '').trim();
+  if (!work) return res.json([]);
+  res.json(await listWorkEditions(work));
+}));
+
 api.get('/books/lookup', wrap(async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (!q) return res.json([]);
@@ -281,6 +294,7 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
     foreignId, title, authorKey, authorName, releaseDate = null,
     coverUrl = '', overview = '', monitored = true, searchNow = false,
     mediaType = 'ebook', qualityProfileId = null, rootFolderId = null,
+    edition = null,
   } = req.body || {};
   if (!foreignId || !title) return res.status(400).json({ error: 'foreignId and title are required' });
 
@@ -318,56 +332,69 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
   const bookId = Number(info.lastInsertRowid);
   logEvent('bookAdded', title, `Added to ${author.name}`, bookId);
 
-  // A single-book add has gaps: the search result carries no description, and an
-  // author created on the way has no bibliography. Fill both from Open Library so
-  // the book page is not empty and the author page is not stranded with one title.
-  let booksAdded = 0;
-  const work = await getWorkDetails(foreignId);
-  if (work) {
-    if (work.overview && !overview) run('UPDATE books SET overview = ? WHERE id = ?', work.overview, bookId);
-    if (work.coverUrl && !coverUrl) run('UPDATE books SET cover_url = ? WHERE id = ?', work.coverUrl, bookId);
-    run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1 WHERE id = ?',
-      work.series, work.seriesIndex, work.seriesRef, bookId);
+  // The printing chosen in the add dialog is applied now. Description, series
+  // and the author biography are filled in after this response.
+  const chosen = edition && typeof edition === 'object' ? edition : null;
+  if (chosen) {
+    run(`UPDATE books SET edition_key = ?, publisher = ?, page_count = ?, isbn = ?, language = ?,
+        cover_url = COALESCE(NULLIF(?, ''), cover_url), narrator = ?, duration = ?,
+        release_date = COALESCE(?, release_date), cover_checked = 1 WHERE id = ?`,
+    chosen.sourceKey || null, chosen.publisher || null, chosen.pages || chosen.pageCount || null,
+    chosen.isbn || null, chosen.language || null, chosen.coverUrl || '',
+    chosen.narrator || null, chosen.duration || null, chosen.publishDate || chosen.year || null, bookId);
   }
+  run("UPDATE books SET enrichment_status = 'pending' WHERE id = ?", bookId);
 
-  // A search result carries the work-level cover; ask the printings for a real
-  // jacket before the book reaches the shelf.
-  await resolveCover(bookId).catch(() => {});
-  // A chosen book is the whole selection. The author's other works stay off
-  // this shelf until someone opens the author and loads the catalogue.
   if (authorCreated) {
     run("UPDATE authors SET monitored = 0, monitor_policy = 'none' WHERE id = ?", author.id);
-    const details = await getAuthorInfo(author.foreign_id).catch(() => null);
-    if (details) {
-      run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
-        details.description || '', details.imageUrl || '', author.id);
-    }
-    await fillAuthorFromWikipedia(author.id, author.name);
   }
-
-  // The book is committed before any search so a failed grab never loses the add.
-  let queued = null;
-  let warning = null;
+  scheduleEnrichment(bookId);
   if (searchNow) {
-    try {
-      const settings = getSettings();
-      const created = get('SELECT * FROM books WHERE id = ?', bookId);
-      const { releases, errors } = await searchAll(indexerRows(), cleanQuery(title), {
-        profile: profileFor({ book: created }),
-        settings,
-        mediaType: created?.media_type || 'ebook',
-        releaseProfiles: releaseProfilesFor({ book: created, author }),
-      });
-      const allowed = releases;
-      if (allowed.length) queued = await grabRelease(bookId, allowed[0], null);
-      else if (errors.length) warning = `Book added, but the search failed: ${errors[0].indexer}: ${errors[0].error}`;
-      else warning = 'Book added, but no releases were found yet — it is in Wanted.';
-    } catch (err) {
-      warning = `Book added, but the release search failed: ${err.message}`;
-    }
+    setTimeout(() => {
+      searchBookNow(bookId).catch((err) => console.error('[add]', err.message));
+    }, 0);
   }
 
-  res.status(201).json({ id: bookId, authorId: author.id, authorCreated, booksAdded, monitored: !!monitored, queued, warning });
+  res.status(201).json({
+    id: bookId, authorId: author.id, authorCreated, booksAdded: 0,
+    monitored: !!monitored, queued: null, warning: null, pending: true,
+  });
+}));
+
+async function searchBookNow(bookId) {
+  const created = get(`${bookWithFile} WHERE b.id = ?`, bookId);
+  if (!created) return;
+  const author = get('SELECT * FROM authors WHERE id = ?', created.author_id);
+  const meta = profileForBook(created, author);
+  const reason = metadataRejection(meta, created);
+  if (reason) {
+    run('UPDATE books SET last_search_reason = ? WHERE id = ?', reason, bookId);
+    return;
+  }
+  const settings = getSettings();
+  const tagged = indexersForTags(indexerRows().map((row) => ({ ...row, tagIds: tagsFor('indexer', row.id).map((tag) => tag.id) })), tagIdsForBook(created));
+  const { releases, errors } = await searchAll(tagged, cleanQuery(created.title), {
+    profile: profileFor({ book: created }),
+    settings,
+    mediaType: created.media_type || 'ebook',
+    releaseProfiles: releaseProfilesFor({ book: created, author }),
+  });
+  if (releases.length) await grabRelease(bookId, releases[0], null);
+  else if (errors.length) run('UPDATE books SET last_search_reason = ? WHERE id = ?', errors[0].error, bookId);
+}
+
+api.get('/books/:id/series', (req, res) => {
+  const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+  const name = String(book.series || '').trim();
+  if (!name) return res.json({ series: '', books: [] });
+  const rows = all(`${bookWithFile} WHERE b.author_id = ? AND b.series = ? ORDER BY b.series_index, b.title`, book.author_id, name);
+  res.json({ series: name, books: rows.map(bookRow) });
+});
+
+api.post('/books/:id/rematch', adminOnly, wrap(async (req, res) => {
+  const updated = await rematchBook(req.params.id, req.body || {});
+  res.json(bookRow(get(`${bookWithFile} WHERE b.id = ?`, updated.id)));
 }));
 
 api.get('/books/:id', wrap(async (req, res) => {
@@ -375,7 +402,7 @@ api.get('/books/:id', wrap(async (req, res) => {
   if (!book) return res.status(404).json({ error: 'Book not found' });
   // The first look at a book whose cover was never chosen (or was queued again
   // after the designated-edition rule) resolves it before the page draws.
-  if (!book.metadata_locked && book.cover_checked !== 2 && book.cover_checked !== 1) {
+  if (book.enrichment_status !== 'pending' && !book.metadata_locked && book.cover_checked !== 2 && book.cover_checked !== 1) {
     await resolveCover(book.id).catch(() => {});
   }
   const fresh = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
@@ -969,6 +996,33 @@ api.post('/manual-import', adminOnly, wrap(async (req, res) => {
   res.json(await applyManualImport({ path: req.body?.path, bookId: req.body?.bookId }));
 }));
 
+api.post('/books/:id/tags', adminOnly, wrap(async (req, res) => {
+  res.json(setTags('book', req.params.id, req.body?.tagIds || []));
+}));
+
+api.get('/tags', (_req, res) => res.json(listTags()));
+api.post('/tags', adminOnly, wrap(async (req, res) => {
+  res.status(201).json(createTag(req.body?.name));
+}));
+api.delete('/tags/:id', adminOnly, wrap(async (req, res) => {
+  res.json(deleteTag(req.params.id));
+}));
+api.put('/tags/:entity/:id', adminOnly, wrap(async (req, res) => {
+  res.json(setTags(req.params.entity, req.params.id, req.body?.tagIds || []));
+}));
+
+api.get('/metadata-profiles', (_req, res) => res.json(listMetadataProfiles()));
+api.post('/metadata-profiles', adminOnly, wrap(async (req, res) => {
+  res.status(201).json(createMetadataProfile(req.body || {}));
+}));
+api.delete('/metadata-profiles/:id', adminOnly, wrap(async (req, res) => {
+  res.json(deleteMetadataProfile(req.params.id));
+}));
+
+api.post('/calibre/test', adminOnly, wrap(async (_req, res) => {
+  res.json(await testCalibre());
+}));
+
 api.post('/manual-import/new', adminOnly, wrap(async (req, res) => {
   res.status(201).json(await adoptAsNew({
     path: req.body?.path, title: req.body?.title, authorName: req.body?.authorName,
@@ -1029,6 +1083,8 @@ function getSettingsView() {
     ...settings,
     smtpPass: settings.smtpPass ? '********' : '',
     prowlarrApiKey: settings.prowlarrApiKey ? '********' : '',
+    calibrePassword: settings.calibrePassword ? '********' : '',
+    calibre: { ...calibreConfig(settings), password: settings.calibrePassword ? '********' : '' },
     dataFolder: paths.data,
   };
 }
@@ -1045,12 +1101,14 @@ api.put('/settings', adminOnly, (req, res) => {
     'notifyWebhook', 'notifyEmail',
     'smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'kindleEmail',
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',
-    'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey'];
+    'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey',
+    'calibreEnabled', 'calibreUrl', 'calibreUser', 'calibrePassword', 'calibreLibrary'];
   const patch = {};
   for (const key of allowed) if (req.body[key] !== undefined) patch[key] = req.body[key];
   // The masked values the UI sends back must not replace the stored secrets.
   if (patch.smtpPass === '********') delete patch.smtpPass;
   if (patch.prowlarrApiKey === '********') delete patch.prowlarrApiKey;
+  if (patch.calibrePassword === '********') delete patch.calibrePassword;
   setSettings(patch);
   res.json(getSettingsView());
 });

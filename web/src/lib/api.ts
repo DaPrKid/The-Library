@@ -61,12 +61,31 @@ export interface Book {
   root_folder_id?: number | null;
   release_profile_id?: number | null;
   edition_key?: string | null;
+  enrichment_status?: 'pending' | 'ready' | 'failed' | string;
+  narrator?: string | null;
+  duration?: string | null;
+  tags?: { id: number; name: string }[];
   // Why the last automatic search grabbed nothing, when it did not.
   last_search_reason?: string | null;
   file_path?: string;
   file_size?: number;
   file_format?: string;
   file_added_at?: string;
+}
+
+export interface EditionChoice {
+  sourceKey: string;
+  title: string;
+  publisher: string;
+  year: string;
+  publishDate?: string;
+  pages: number | null;
+  language: string;
+  isbn: string;
+  coverUrl: string;
+  format?: string;
+  narrator?: string;
+  duration?: string;
 }
 
 export interface BookLookup {
@@ -196,6 +215,20 @@ export interface QualityProfile {
   cutoff: string;
   upgrade_allowed: boolean;
   is_default: boolean;
+  media_type?: 'ebook' | 'audiobook';
+}
+
+export interface MetadataProfile {
+  id: number;
+  name: string;
+  min_pages: number;
+  min_popularity: number;
+  languages: string;
+  skip_missing_date: boolean;
+  skip_missing_isbn: boolean;
+  skip_parts: boolean;
+  allowed_formats: string;
+  media_type: string;
 }
 
 export interface RootFolder {
@@ -248,6 +281,7 @@ export interface ManualCandidate {
   format: string;
   size: number;
   guess: { title: string; author: string };
+  identity?: { title: string; author: string; source: string; confidence: number; unmatched?: boolean };
   source?: 'library' | 'downloads';
   root?: string;
   mediaType?: string;
@@ -320,6 +354,11 @@ export interface Settings {
   prowlarrUrl: string;
   prowlarrApiKey: string;
   dataFolder?: string;
+  calibreEnabled?: string;
+  calibreUrl?: string;
+  calibreUser?: string;
+  calibrePassword?: string;
+  calibreLibrary?: string;
 }
 
 export interface ProwlarrStatus {
@@ -570,11 +609,25 @@ export const api = {
   books: (params: { filter?: string; authorId?: number } = {}) => request<Book[]>(`/books${qs(params)}`),
   book: (id: number | string) => request<Book>(`/books/${id}`),
   lookupBooks: (q: string) => request<BookLookup[]>(`/books/lookup${qs({ q })}`),
+  workEditions: (work: string) => request<EditionChoice[]>(`/books/editions${qs({ work })}`),
+  bookSeries: (id: number) => request<{ series: string; books: Book[] }>(`/books/${id}/series`),
+  rematchBook: (id: number, body: Record<string, unknown>) => request<Book>(`/books/${id}/rematch`, { method: 'POST', body: JSON.stringify(body) }),
+  tags: () => request<{ id: number; name: string }[]>('/tags'),
+  createTag: (name: string) => request<{ id: number; name: string }>('/tags', { method: 'POST', body: JSON.stringify({ name }) }),
+  deleteTag: (id: number) => request<{ ok: boolean }>(`/tags/${id}`, { method: 'DELETE' }),
+  setEntityTags: (entity: string, id: number, tagIds: number[]) =>
+    request<{ id: number; name: string }[]>(`/tags/${entity}/${id}`, { method: 'PUT', body: JSON.stringify({ tagIds }) }),
+  metadataProfiles: () => request<MetadataProfile[]>('/metadata-profiles'),
+  createMetadataProfile: (body: Record<string, unknown>) => request<MetadataProfile>('/metadata-profiles', { method: 'POST', body: JSON.stringify(body) }),
+  deleteMetadataProfile: (id: number) => request<{ ok: boolean }>(`/metadata-profiles/${id}`, { method: 'DELETE' }),
+  testCalibre: () => request<{ ok: boolean; message: string }>('/calibre/test', { method: 'POST', body: '{}' }),
   addBook: (body: {
     foreignId: string; title: string; authorKey?: string; authorName?: string;
     releaseDate?: string | null; coverUrl?: string; monitored?: boolean; searchNow?: boolean;
     mediaType?: 'ebook' | 'audiobook';
-  }) => request<{ id: number; authorId: number; authorCreated: boolean; booksAdded: number; queued: QueueItem | null; warning?: string }>(
+    qualityProfileId?: number | null;
+    edition?: EditionChoice | null;
+  }) => request<{ id: number; authorId: number; authorCreated: boolean; booksAdded: number; queued: QueueItem | null; warning?: string; pending?: boolean }>(
     '/books', { method: 'POST', body: JSON.stringify(body) }
   ),
   updateBook: (id: number, body: Record<string, unknown>) =>

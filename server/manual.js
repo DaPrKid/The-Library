@@ -13,6 +13,8 @@ import { listRoots } from './roots.js';
 import { titleScore, normaliseName } from './queue.js';
 import { embedBookMetadata } from './embed.js';
 import { notify } from './notify.js';
+import { identifyFile } from './identify.js';
+import { pushToCalibre } from './calibre.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -106,6 +108,7 @@ export async function listCandidates() {
       const stat = await fsp.stat(file).catch(() => null);
       if (!stat) continue;
       const guess = guessFromPath(file, place.path);
+      const identity = identifyFile(file, guess);
       const shelf = place.kind === 'library'
         ? place.mediaType
         : (isAudioFile(file) ? 'audiobook' : 'ebook');
@@ -125,6 +128,7 @@ export async function listCandidates() {
         format: path.extname(file).slice(1).toLowerCase(),
         size: stat.size,
         guess,
+        identity,
         source: place.kind,
         root: place.path,
         mediaType: shelf,
@@ -212,12 +216,13 @@ export async function applyManualImport({ path: filePath, bookId }) {
   return { ok: true, bookId: book.id, path: target, format, replaced: !!previous, moved: true };
 }
 
+const unknownName = (value) => !String(value || '').trim() || /^unknown(\s+author)?$/i.test(String(value).trim());
+
 /**
- * Adds one file that is already on a shelf as its own unmonitored book.
- * Nothing is renamed, moved, or deleted. Author stays "Unknown" when the
- * filename does not say who wrote it.
+ * Adds one file that is already on a shelf under a real author. A file with
+ * no author stays in the import list; nothing is filed under Unknown.
  */
-export async function adoptAsNew({ path: filePath, title, authorName }) {
+export async function adoptAsNew({ path: filePath, title, authorName, authorKey, foreignId, edition }) {
   const source = path.resolve(String(filePath || ''));
   const shelf = libraryPlace(source);
   if (!shelf) throw fail(400, 'Only a file already inside a library folder can be added in place');
@@ -229,31 +234,69 @@ export async function adoptAsNew({ path: filePath, title, authorName }) {
   }
 
   const guessed = guessFromPath(source, shelf.path);
-  const bookTitle = String(title || guessed.title || path.basename(source)).trim();
-  const who = String(authorName || guessed.author || '').trim() || 'Unknown';
+  const identity = identifyFile(source, guessed);
+  const bookTitle = String(title || identity.title || guessed.title || path.basename(source)).trim();
+  const who = String(authorName || identity.author || guessed.author || '').trim();
+  if (unknownName(who)) {
+    throw fail(400, 'This file has no author match yet. Pick a search result, or leave it unmatched.');
+  }
   let author = get('SELECT * FROM authors WHERE lower(name) = lower(?)', who);
   if (!author) {
     const info = run(
       'INSERT INTO authors(foreign_id, name, sort_name, monitored, monitor_policy, folder, added_at) VALUES(?,?,?,0,?,?,?)',
-      `local-disk-${crypto.createHash('sha1').update(who.toLowerCase()).digest('hex').slice(0, 10)}`, who, who, 'none', shelf.path, now()
+      authorKey || `local-disk-${crypto.createHash('sha1').update(who.toLowerCase()).digest('hex').slice(0, 10)}`, who, who, 'none', shelf.path, now()
     );
     author = get('SELECT * FROM authors WHERE id = ?', Number(info.lastInsertRowid));
   }
-  const foreignId = `local-file-${crypto.createHash('sha1').update(path.relative(shelf.path, source)).digest('hex').slice(0, 12)}`;
+  const workId = foreignId || `local-file-${crypto.createHash('sha1').update(path.relative(shelf.path, source)).digest('hex').slice(0, 12)}`;
   const existing = get(
     'SELECT id FROM books WHERE author_id = ? AND foreign_id = ? AND media_type = ?',
-    author.id, foreignId, shelf.mediaType
+    author.id, workId, shelf.mediaType
   );
   if (existing) throw fail(409, 'That file was already added');
   const info = run(
     `INSERT INTO books(author_id, foreign_id, title, sort_title, monitored, status, added_at, media_type)
      VALUES(?,?,?,?,0,'available',?,?)`,
-    author.id, foreignId, bookTitle, bookTitle.toLowerCase().replace(/^(the|a|an)\s+/, ''), now(), shelf.mediaType
+    author.id, workId, bookTitle, bookTitle.toLowerCase().replace(/^(the|a|an)\s+/, ''), now(), shelf.mediaType
   );
   const book = get('SELECT * FROM books WHERE id = ?', Number(info.lastInsertRowid));
   const format = path.extname(source).slice(1).toLowerCase();
-  await recordInPlace({ ...book, title: bookTitle }, source, format);
-  return { ok: true, bookId: book.id, path: source, title: bookTitle, author: who, mediaType: shelf.mediaType, moved: false };
+  if (edition && typeof edition === 'object') {
+    run(`UPDATE books SET edition_key = ?, publisher = ?, isbn = ?, language = ?, cover_url = COALESCE(NULLIF(?, ''), cover_url),
+        page_count = ?, narrator = ? WHERE id = ?`,
+    edition.sourceKey || null, edition.publisher || null, edition.isbn || null, edition.language || null,
+    edition.coverUrl || '', edition.pages || null, edition.narrator || null, book.id);
+  }
+  await recordInPlace({ ...book, title: bookTitle, author_name: who }, source, format);
+  const fresh = get('SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id WHERE b.id = ?', book.id);
+  await pushToCalibre(fresh, { filePath: source }).catch(() => {});
+  return { ok: true, bookId: book.id, path: source, title: bookTitle, author: who, mediaType: shelf.mediaType, moved: false, confidence: identity.confidence };
+}
+
+/** Points a book at a different catalogue record and author. The file stays put. */
+export async function rematchBook(bookId, { title, authorName, authorKey, foreignId, edition } = {}) {
+  const book = get('SELECT * FROM books WHERE id = ?', Number(bookId));
+  if (!book) throw fail(404, 'Book not found');
+  const who = String(authorName || '').trim();
+  if (unknownName(who)) throw fail(400, 'Pick the author this book belongs to');
+  let author = authorKey ? get('SELECT * FROM authors WHERE foreign_id = ?', authorKey) : null;
+  if (!author) author = get('SELECT * FROM authors WHERE lower(name) = lower(?)', who);
+  if (!author) {
+    const info = run(
+      'INSERT INTO authors(foreign_id, name, sort_name, monitored, monitor_policy, folder, added_at) VALUES(?,?,?,0,?,?,?)',
+      authorKey || `local-disk-${crypto.createHash('sha1').update(who.toLowerCase()).digest('hex').slice(0, 10)}`,
+      who, who, 'none', '', now()
+    );
+    author = get('SELECT * FROM authors WHERE id = ?', Number(info.lastInsertRowid));
+  }
+  const workId = foreignId || book.foreign_id;
+  run('UPDATE books SET author_id = ?, foreign_id = ?, title = ?, sort_title = ? WHERE id = ?',
+    author.id, workId, title || book.title, String(title || book.title).toLowerCase(), book.id);
+  if (edition && typeof edition === 'object') {
+    run(`UPDATE books SET edition_key = ?, publisher = ?, isbn = ?, language = ?, cover_url = COALESCE(NULLIF(?, ''), cover_url) WHERE id = ?`,
+      edition.sourceKey || null, edition.publisher || null, edition.isbn || null, edition.language || null, edition.coverUrl || '', book.id);
+  }
+  return get('SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id WHERE b.id = ?', book.id);
 }
 
 /** Books a person can pick from in the manual import screen. */

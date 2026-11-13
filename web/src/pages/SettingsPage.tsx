@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, relativeTime } from '../lib/api';
 import type {
   DownloadClient, ImportListPreview, ImportListPreviewItem, ImportListResult, ImportSource, Indexer, NotificationTarget, NotificationType,
-  PathMapping, QualityProfile, RootFolder, Settings,
+  MetadataProfile, PathMapping, QualityProfile, RootFolder, Settings,
 } from '../lib/api';
 import { Loading, Modal, toast, useApi } from '../components/ui';
 import { MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
@@ -50,6 +50,9 @@ export default function SettingsPage() {
           <GeneralSettings />
           <QualityProfiles />
           <RootFolders />
+          <TagsSettings />
+          <MetadataProfiles />
+          <CalibreSettings />
           <ReleaseProfiles />
           <ImportLists />
         </>
@@ -1335,6 +1338,111 @@ function ImportLists() {
           {rows.length > 100 && <p className="muted small">Showing the first 100 of {rows.length} rows.</p>}
         </div>
       )}
+    </section>
+  );
+}
+
+function TagsSettings() {
+  const tags = useApi(() => api.tags(), []);
+  const [name, setName] = useState('');
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    try {
+      await api.createTag(name.trim());
+      setName('');
+      tags.reload();
+      toast('Tag added', 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+  return (
+    <section className="panel">
+      <h2>Tags</h2>
+      <p className="muted small">Assign tags to authors and books. An indexer, download client, notification or release profile that has tags applies only to books sharing one of them.</p>
+      <form className="search-row" onSubmit={create}>
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="New tag" />
+        <button className="btn btn-primary" type="submit">Add tag</button>
+      </form>
+      <div className="import-file-meta">
+        {(tags.data || []).map((tag) => (
+          <button key={tag.id} className="btn btn-sm" type="button" onClick={async () => { await api.deleteTag(tag.id); tags.reload(); }}>{tag.name} ×</button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function MetadataProfiles() {
+  const profiles = useApi(() => api.metadataProfiles(), []);
+  const [name, setName] = useState('English books');
+  const [minPages, setMinPages] = useState('0');
+  const [languages, setLanguages] = useState('en');
+  const [skipIsbn, setSkipIsbn] = useState(false);
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    try {
+      await api.createMetadataProfile({ name, minPages: Number(minPages) || 0, languages, skipMissingIsbn: skipIsbn, skipParts: true });
+      profiles.reload();
+      toast('Metadata profile added', 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+  return (
+    <section className="panel">
+      <h2>Metadata profiles</h2>
+      <p className="muted small">Skip books that are too short, in the wrong language, missing an ISBN or release date, or only a part of a set.</p>
+      <ul className="muted small">
+        {(profiles.data || []).map((profile: MetadataProfile) => (
+          <li key={profile.id}>{profile.name} · {profile.languages || 'any language'} · {profile.min_pages || 0} pages
+            <button className="btn btn-xs" type="button" onClick={async () => { await api.deleteMetadataProfile(profile.id); profiles.reload(); }}>Remove</button>
+          </li>
+        ))}
+      </ul>
+      <form className="form-grid" onSubmit={create}>
+        <label className="field"><span>Name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
+        <label className="field"><span>Minimum pages</span><input className="input" value={minPages} onChange={(e) => setMinPages(e.target.value)} /></label>
+        <label className="field"><span>Languages</span><input className="input" value={languages} onChange={(e) => setLanguages(e.target.value)} placeholder="en, fr" /></label>
+        <label className="field checkline"><input type="checkbox" checked={skipIsbn} onChange={(e) => setSkipIsbn(e.target.checked)} /><span>Skip books with no ISBN</span></label>
+        <button className="btn btn-primary" type="submit">Add profile</button>
+      </form>
+    </section>
+  );
+}
+
+function CalibreSettings() {
+  const settings = useApi(() => api.settings(), []);
+  const [url, setUrl] = useState('');
+  const [library, setLibrary] = useState('');
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    if (!settings.data) return;
+    setUrl(settings.data.calibreUrl || '');
+    setLibrary(settings.data.calibreLibrary || '');
+    setEnabled(settings.data.calibreEnabled === 'true');
+  }, [settings.data]);
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    try {
+      await api.updateSettings({ calibreEnabled: enabled ? 'true' : 'false', calibreUrl: url, calibreLibrary: library });
+      toast('Calibre settings saved', 'success');
+      settings.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+  const test = async () => {
+    const result = await api.testCalibre();
+    toast(result.message, result.ok ? 'success' : 'error');
+  };
+  return (
+    <section className="panel">
+      <h2>Calibre</h2>
+      <p className="muted small">Off by default. When enabled, imported books can be sent to a Calibre Content Server or a mounted calibredb library.</p>
+      <form className="form-grid" onSubmit={save}>
+        <label className="field checkline"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /><span>Enable Calibre</span></label>
+        <label className="field"><span>Content Server URL</span><input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://127.0.0.1:8080" /></label>
+        <label className="field"><span>calibredb library path</span><input className="input" value={library} onChange={(e) => setLibrary(e.target.value)} placeholder="/entertainment/calibre" /></label>
+        <div className="form-actions">
+          <button className="btn" type="button" onClick={test}>Test connection</button>
+          <button className="btn btn-primary" type="submit">Save</button>
+        </div>
+      </form>
     </section>
   );
 }

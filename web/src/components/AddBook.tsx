@@ -1,114 +1,171 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, yearOf } from '../lib/api';
-import type { BookLookup } from '../lib/api';
+import type { BookLookup, EditionChoice, QualityProfile } from '../lib/api';
 import { Cover, Loading, Modal, toast } from './ui';
 
-/** Add one book from Open Library, creating its author if needed. */
+const SEARCH_DELAY_MS = 2000;
+
+/** Add one book. Search starts two seconds after typing stops. The format,
+ * quality profile and printing are chosen before the book is created. */
 export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<BookLookup[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [adding, setAdding] = useState<string | null>(null);
-  const [monitored, setMonitored] = useState(true);
-  const [searchNow, setSearchNow] = useState(true);
-  const [mediaType, setMediaType] = useState<'ebook' | 'audiobook'>('ebook');
-  const [searched, setSearched] = useState(false);
+  const [picked, setPicked] = useState<BookLookup | null>(null);
+  const [profiles, setProfiles] = useState<QualityProfile[]>([]);
+  const request = useRef(0);
 
-  const search = async (event?: React.FormEvent) => {
-    event?.preventDefault();
-    if (!query.trim()) return;
-    setLoading(true);
-    setError(null);
-    try {
-      setResults(await api.lookupBooks(query.trim()));
-      setSearched(true);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
+  useEffect(() => {
+    api.qualityProfiles().then(setProfiles).catch(() => setProfiles([]));
+  }, []);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setResults([]);
       setLoading(false);
+      return;
     }
-  };
-
-  const add = async (book: BookLookup) => {
-    setAdding(book.foreignId);
-    try {
-      const res = await api.addBook({
-        foreignId: book.foreignId,
-        title: book.title,
-        authorKey: book.authorKey,
-        authorName: book.authorName,
-        releaseDate: book.releaseDate,
-        coverUrl: book.coverUrl,
-        monitored,
-        searchNow,
-        mediaType,
-      });
-      if (res.warning) toast(res.warning, 'error');
-      else if (res.queued) toast(`Added “${book.title}” and grabbed ${String(res.queued.format || 'epub').toUpperCase()}`, 'success');
-      else toast(`Added “${book.title}”`, 'success');
-      onAdded();
-      onClose();
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    } finally {
-      setAdding(null);
-    }
-  };
+    const id = ++request.current;
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const found = await api.lookupBooks(q);
+        if (id === request.current) setResults(found);
+      } catch (err) {
+        if (id === request.current) setError((err as Error).message);
+      } finally {
+        if (id === request.current) setLoading(false);
+      }
+    }, SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [query]);
 
   return (
-    <Modal title="Add book" onClose={onClose}>
-      <form className="search-row" onSubmit={search}>
-        <input className="input" autoFocus placeholder="Search books — e.g. The Time Machine"
+    <Modal title="Add book" onClose={onClose} wide>
+      <form className="search-row" onSubmit={(event) => event.preventDefault()}>
+        <input className="input" autoFocus placeholder="Search books or audiobooks"
           value={query} onChange={(e) => setQuery(e.target.value)} />
-        <button className="btn btn-primary" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Search'}</button>
       </form>
-      <p className="muted small">Metadata comes from Open Library. If the author is not in your library yet they are added with this book only.</p>
-
+      <p className="muted small">Search starts about two seconds after you stop typing. Pick a result, then choose the format, profile and printing.</p>
       {error && <div className="alert alert-error">{error}</div>}
       {loading && <Loading label="Looking up books…" />}
-      {!loading && searched && results.length === 0 && <p className="muted">No books matched that search.</p>}
-
+      {!loading && query.trim().length >= 2 && results.length === 0 && <p className="muted">No books matched that search.</p>}
       <div className="lookup-list">
         {results.map((book) => (
-          <div key={book.foreignId} className="lookup-item">
+          <button key={book.foreignId} type="button" className="lookup-item" onClick={() => setPicked(book)}>
             <div className="lookup-item-main">
               <Cover url={book.coverUrl} title={book.title} size="sm" />
               <div className="lookup-info">
                 <div className="lookup-name">{book.title}</div>
                 <div className="muted small">
-                  {book.authorName || 'Unknown author'}{book.releaseDate ? ` · ${yearOf(book.releaseDate)}` : ''}
+                  {book.authorName || 'Author not listed'}{book.releaseDate ? ` · ${yearOf(book.releaseDate)}` : ''}
                 </div>
               </div>
             </div>
-            {(mediaType === 'audiobook' ? book.audiobookAdded : book.alreadyAdded) ? (
-              <span className="chip chip-muted">In library</span>
-            ) : (
-              <button className="btn btn-sm btn-primary" disabled={adding === book.foreignId} onClick={() => add(book)}>
-                {adding === book.foreignId ? 'Adding…' : 'Add'}
-              </button>
-            )}
-          </div>
+          </button>
         ))}
       </div>
+      {picked && (
+        <ConfirmAdd book={picked} profiles={profiles} onClose={() => setPicked(null)} onAdded={() => { onAdded(); onClose(); }} />
+      )}
+    </Modal>
+  );
+}
 
-      <label className="field">
-        <span>Add it as</span>
+function ConfirmAdd({ book, profiles, onClose, onAdded }: {
+  book: BookLookup;
+  profiles: QualityProfile[];
+  onClose: () => void;
+  onAdded: () => void;
+}) {
+  const [mediaType, setMediaType] = useState<'ebook' | 'audiobook'>('ebook');
+  const [profileId, setProfileId] = useState<number | ''>('');
+  const [editions, setEditions] = useState<EditionChoice[]>([]);
+  const [editionKey, setEditionKey] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let cancel = false;
+    api.workEditions(book.foreignId).then((rows) => {
+      if (cancel) return;
+      setEditions(rows);
+      setEditionKey(rows[0]?.sourceKey || '');
+    }).catch(() => { if (!cancel) setEditions([]); })
+      .finally(() => { if (!cancel) setLoading(false); });
+    return () => { cancel = true; };
+  }, [book.foreignId]);
+
+  const relevant = profiles.filter((profile) => (profile.media_type || 'ebook') === mediaType);
+  const chosen = editions.find((edition) => edition.sourceKey === editionKey) || null;
+  const already = mediaType === 'audiobook' ? book.audiobookAdded : book.alreadyAdded;
+
+  const confirm = async () => {
+    setSaving(true);
+    try {
+      await api.addBook({
+        foreignId: book.foreignId,
+        title: book.title,
+        authorKey: book.authorKey,
+        authorName: book.authorName,
+        releaseDate: book.releaseDate,
+        coverUrl: chosen?.coverUrl || book.coverUrl,
+        monitored: true,
+        searchNow: false,
+        mediaType,
+        qualityProfileId: profileId || null,
+        edition: chosen,
+      });
+      toast(`Adding “${book.title}”. Details will fill in on the card.`, 'success');
+      onAdded();
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal title={book.title} onClose={onClose} wide>
+      <p className="muted small">{book.authorName}{book.releaseDate ? ` · ${yearOf(book.releaseDate)}` : ''}</p>
+      <label className="field"><span>Format</span>
         <select className="input" value={mediaType} onChange={(e) => setMediaType(e.target.value as 'ebook' | 'audiobook')}>
-          <option value="ebook">Ebook</option>
+          <option value="ebook">E-book</option>
           <option value="audiobook">Audiobook</option>
         </select>
-        <small className="muted">The same work can be on both shelves. Each one is searched, named and stored on its own.</small>
       </label>
-      <label className="checkline">
-        <input type="checkbox" checked={monitored} onChange={(e) => setMonitored(e.target.checked)} />
-        Monitor this book
+      <label className="field"><span>Quality profile</span>
+        <select className="input" value={profileId} onChange={(e) => setProfileId(e.target.value ? Number(e.target.value) : '')}>
+          <option value="">Default for this format</option>
+          {relevant.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+        </select>
       </label>
-      <label className="checkline">
-        <input type="checkbox" checked={searchNow} onChange={(e) => setSearchNow(e.target.checked)} />
-        Search for a release right away
-      </label>
-      <p className="muted small">Books added without a release stay in Wanted and are picked up by automatic search.</p>
+      <h3>Editions</h3>
+      <p className="muted small">Printings can differ. The one you pick supplies the cover, publisher, pages, language and ISBN.</p>
+      {loading && <Loading label="Loading editions…" />}
+      {!loading && editions.length === 0 && <p className="muted small">Open Library listed no printings. The work record will be used.</p>}
+      <div className="lookup-list">
+        {editions.map((edition) => (
+          <label key={edition.sourceKey} className="lookup-item">
+            <input type="radio" name="edition" checked={editionKey === edition.sourceKey} onChange={() => setEditionKey(edition.sourceKey)} />
+            <div className="lookup-info">
+              <div className="lookup-name">{edition.title || book.title}</div>
+              <div className="muted small">
+                {[edition.format, edition.publisher, edition.year, edition.pages ? `${edition.pages} pages` : '', edition.language, edition.isbn, edition.narrator ? `narrator ${edition.narrator}` : '']
+                  .filter(Boolean).join(' · ') || 'No printing details'}
+              </div>
+            </div>
+          </label>
+        ))}
+      </div>
+      <div className="form-actions">
+        <button className="btn" type="button" onClick={onClose} disabled={saving}>Back</button>
+        <button className="btn btn-primary" type="button" onClick={confirm} disabled={saving || !!already}>
+          {saving ? 'Adding…' : already ? 'Already on this shelf' : 'Add book'}
+        </button>
+      </div>
     </Modal>
   );
 }

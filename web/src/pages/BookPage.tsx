@@ -11,7 +11,6 @@ export default function BookPage() {
   const { id } = useParams();
   const { data, error, loading, reload } = useApi(() => api.book(id!), [id]);
   const [searching, setSearching] = useState(false);
-  const [editing, setEditing] = useState(false);
   const [matching, setMatching] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -98,7 +97,6 @@ export default function BookPage() {
           </div>
           <div className="book-detail-actions">
             <button className="btn btn-sm" onClick={() => setSearching(true)}>Search releases</button>
-            <button className="btn btn-sm" onClick={() => setEditing(true)}>Edit details</button>
             <button className="btn btn-sm btn-ghost" onClick={() => setMatching(true)}>Fix match</button>
             <button className="btn btn-sm btn-ghost" onClick={fetchDetails} disabled={busy}>Refresh</button>
             {data.hasFile && (
@@ -143,12 +141,12 @@ export default function BookPage() {
       </div>
 
       <BookExtras book={data} onChanged={reload} />
+      <SeriesOnBook bookId={data.id} />
 
       {searching && (
         <ReleaseSearch bookId={data.id} bookTitle={data.title}
           onClose={() => { setSearching(false); reload(); }} />
       )}
-      {editing && <EditBookModal book={data} onClose={() => setEditing(false)} onSaved={reload} />}
       {matching && <MatchModal book={data} onClose={() => setMatching(false)} onMatched={reload} />}
     </div>
   );
@@ -217,95 +215,11 @@ function MatchModal({ book, onClose, onMatched }: { book: Book; onClose: () => v
   );
 }
 
-function EditBookModal({ book, onClose, onSaved }: { book: Book; onClose: () => void; onSaved: () => void }) {
-  const [form, setForm] = useState({
-    title: book.title || '',
-    series: book.series || '',
-    series_index: book.series_index || '',
-    release_date: book.release_date ? book.release_date.slice(0, 10) : '',
-    publisher: book.publisher || '',
-    page_count: book.page_count ? String(book.page_count) : '',
-    isbn: book.isbn || '',
-    language: book.language || '',
-    cover_url: book.cover_url || '',
-    overview: book.overview || '',
-    metadata_locked: !!book.metadata_locked,
-  });
-  const [saving, setSaving] = useState(false);
-
-  const set = (key: keyof typeof form) => (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-    setForm({ ...form, [key]: event.target.value });
-
-  const save = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      await api.updateBook(book.id, { ...form, page_count: form.page_count || null });
-      toast('Book updated, and its file rewritten to match', 'success');
-      onSaved();
-      onClose();
-    } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setSaving(false); }
-  };
-
-  return (
-    <Modal title="Edit details" onClose={onClose} wide
-      footer={<>
-        <button className="btn" type="button" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" form="book-edit" type="submit" disabled={saving}>
-          {saving ? 'Saving…' : 'Save'}
-        </button>
-      </>}>
-      <form id="book-edit" className="form-grid" onSubmit={save}>
-        <label className="field field-full"><span>Title</span>
-          <input className="input" required value={form.title} onChange={set('title')} />
-        </label>
-        <label className="field"><span>Series</span>
-          <input className="input" value={form.series} onChange={set('series')} placeholder="optional" />
-        </label>
-        <label className="field"><span>Series number</span>
-          <input className="input" value={form.series_index} onChange={set('series_index')} placeholder="1" />
-        </label>
-        <label className="field"><span>Publication date</span>
-          <input className="input" type="date" value={form.release_date.slice(0, 10)} onChange={set('release_date')} />
-        </label>
-        <label className="field"><span>Publisher</span>
-          <input className="input" value={form.publisher} onChange={set('publisher')} />
-        </label>
-        <label className="field"><span>Pages</span>
-          <input className="input" type="number" min={1} value={form.page_count} onChange={set('page_count')} />
-        </label>
-        <label className="field"><span>ISBN</span>
-          <input className="input" value={form.isbn} onChange={set('isbn')} placeholder="978…" />
-        </label>
-        <label className="field"><span>Language</span>
-          <input className="input" value={form.language} onChange={set('language')} placeholder="en" />
-        </label>
-        <label className="field field-full"><span>Cover URL</span>
-          <input className="input" value={form.cover_url} onChange={set('cover_url')} />
-        </label>
-        <label className="field field-full"><span>Description</span>
-          <textarea className="input" rows={5} value={form.overview} onChange={set('overview')} />
-        </label>
-        <label className="field checkline field-full">
-          <input type="checkbox" checked={form.metadata_locked}
-            onChange={(e) => setForm({ ...form, metadata_locked: e.target.checked })} />
-          <span>Protect these edits from automatic refreshes</span>
-        </label>
-        <p className="muted small field-full">
-          Saving rewrites the metadata inside the book’s file, so the reader shows what the library shows.
-        </p>
-      </form>
-    </Modal>
-  );
-}
-
-/** Every file on the shelf, the book's own settings, and its printable editions. */
 function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) {
   const profiles = useApi(() => api.qualityProfiles(), []);
   const releaseProfiles = useApi(() => api.releaseProfiles(), []);
-  const editions = useApi(() => api.editions(book.id), [book.id]);
-  const [pinning, setPinning] = useState('');
+  const tags = useApi(() => api.tags(), []);
+  const selected = new Set((book.tags || []).map((tag) => tag.id));
   const panels = bookDetailPanels(book);
   const files: BookFile[] = panels.showFiles
     ? (book.files?.length ? book.files : (book.file ? [book.file] : []))
@@ -317,17 +231,6 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
       toast('Book settings saved', 'success');
       onChanged();
     } catch (err) { toast((err as Error).message, 'error'); }
-  };
-
-  const pin = async (sourceKey: string) => {
-    setPinning(sourceKey);
-    try {
-      await api.pinEdition(book.id, sourceKey);
-      toast('Edition pinned', 'success');
-      editions.reload();
-      onChanged();
-    } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setPinning(''); }
   };
 
   return (
@@ -373,38 +276,53 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
           </select>
         </label>
       </div>
-
-    </section>
-
-    <section className="panel">
-      <h2>Editions</h2>
-      <p className="muted small">
-        The cover is the edition this work names, until you pin a printing. Pinning uses that printing’s own scan.
-        If none is named, choose one here instead of leaving a guessed image.
-      </p>
-      {editions.loading && <Loading />}
-      {editions.data?.warning && <p className="muted small">{editions.data.warning}</p>}
-      {(editions.data?.editions || []).slice(0, 30).map((edition) => (
-        <div key={edition.id} className="edition-row">
-          <Cover url={edition.cover_url} title={edition.title || book.title} size="sm" />
-          <div className="match-info">
-            <div className="link-strong">{edition.title || book.title}</div>
-            <div className="muted small">
-              {[edition.publisher, edition.publish_date, edition.page_count ? `${edition.page_count} pages` : '', edition.isbn, edition.language]
-                .filter(Boolean).join(' · ') || 'No printing details'}
-              {edition.cover_url ? '' : ' · no scan of this printing'}
-            </div>
-          </div>
-          <button className="btn btn-sm" disabled={pinning === edition.source_key || book.edition_key === edition.source_key}
-            onClick={() => pin(edition.source_key)}>
-            {book.edition_key === edition.source_key ? 'Pinned' : pinning === edition.source_key ? 'Pinning…' : 'Use this cover'}
-          </button>
+      {(tags.data || []).length > 0 && (
+        <div className="import-file-meta">
+          {(tags.data || []).map((tag) => (
+            <label key={tag.id} className="checkline">
+              <input type="checkbox" checked={selected.has(tag.id)} onChange={async () => {
+                const next = selected.has(tag.id)
+                  ? [...selected].filter((id) => id !== tag.id)
+                  : [...selected, tag.id];
+                await api.setEntityTags('book', book.id, next);
+                onChanged();
+              }} />
+              <span>{tag.name}</span>
+            </label>
+          ))}
         </div>
-      ))}
-      <div className="form-actions">
-        <button className="btn btn-sm btn-ghost" type="button" onClick={() => editions.reload()}>Refresh editions</button>
-      </div>
+      )}
+
     </section>
     </>
+  );
+}
+
+function SeriesOnBook({ bookId }: { bookId: number }) {
+  const series = useApi(() => api.bookSeries(bookId), [bookId]);
+  const books = series.data?.books || [];
+  return (
+    <section className="shelf-block">
+      <header className="shelf-block-head">
+        <h2>Series</h2>
+        <p className="muted small">
+          {series.data?.series
+            ? `${series.data.series}. Other books in this series, in order. Catalogue copies are not monitored.`
+            : 'This book is not in a series. Refresh loads series from Open Library and Wikidata when the work record has one.'}
+        </p>
+      </header>
+      {books.length > 0 && (
+        <div className="series-volumes">
+          {books.map((item) => (
+            <Link key={item.id} to={`/book/${item.id}`} className="volume-card">
+              <Cover bookId={item.id} url={item.cover_url} title={item.title} size="md" />
+              <span className="volume-index">{seriesPositionLabel(item.series_index)}</span>
+              <span className="volume-title">{item.title}</span>
+              <span className={item.hasFile ? 'chip' : 'chip chip-quiet'}>{item.hasFile ? 'Owned' : item.monitored ? 'Missing' : 'Catalogue'}</span>
+            </Link>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }

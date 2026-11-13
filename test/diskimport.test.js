@@ -34,15 +34,16 @@ test('flat files on both shelves are listed and adopted without moving them', as
   const cyber = listed.files.find((file) => file.relative.endsWith('.mp3'));
   assert.equal(cyber.mediaType, 'audiobook');
 
-  const added = await adoptAsNew({ path: epub });
+  await assert.rejects(() => adoptAsNew({ path: epub }), /no author match/);
+  const added = await adoptAsNew({ path: epub, authorName: 'Stephen King', title: 'Misery' });
   assert.equal(added.moved, false);
-  assert.equal(added.author, 'Unknown');
+  assert.equal(added.author, 'Stephen King');
   assert.equal(added.title, 'Misery');
   assert.equal(fs.existsSync(epub), true);
   assert.equal(get('SELECT path FROM book_files WHERE book_id = ?', added.bookId).path, epub);
   assert.equal(get('SELECT monitored FROM books WHERE id = ?', added.bookId).monitored, 0);
 
-  const audioBook = await adoptAsNew({ path: mp3, title: 'Cybersecurity All-in-One for Dummies' });
+  const audioBook = await adoptAsNew({ path: mp3, title: 'Cybersecurity All-in-One for Dummies', authorName: 'Joseph Steinberg' });
   assert.equal(audioBook.mediaType, 'audiobook');
   assert.equal(fs.statSync(mp3).size, 64);
 });

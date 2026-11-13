@@ -252,7 +252,19 @@ export async function refreshStaleAuthors({ limit = BATCH, force = false, refres
   return summary;
 }
 
+/** Ask again for series on works that were stored before a series was recorded. */
+export function requeueBlankSeries() {
+  const current = get('SELECT value FROM settings WHERE key = ?', 'series_rule')?.value;
+  if (current === 'ol-wikidata-v1') return 0;
+  const result = run(`UPDATE books SET series_checked = 0
+    WHERE (series IS NULL OR series = '') AND foreign_id NOT LIKE 'local-%' AND metadata_locked = 0`);
+  run(`INSERT INTO settings(key, value) VALUES('series_rule', 'ol-wikidata-v1')
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
+  return result.changes || 0;
+}
+
 export function startAuthorRefreshWorker() {
+  requeueBlankSeries();
   const tick = () => {
     const state = authorRefreshStatus();
     if (!state.enabled || authorRefreshRun.running) return;

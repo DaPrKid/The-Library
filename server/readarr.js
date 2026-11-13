@@ -16,6 +16,7 @@
 // `X-Api-Key` or `?apikey=`. A browser session is also accepted, which makes
 // the shim inspectable from the UI.
 import express from 'express';
+import { listTags } from './tags.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -546,15 +547,12 @@ function saveIndexers(list) {
   setSettings({ readarrIndexers: JSON.stringify(list) });
 }
 
-// Prowlarr asks for the tag list when an application is added. Shelfarr does
-// not assign tags; an empty list is the honest answer and keeps that page
-// from failing on a 404.
 readarr.get('/tag', (_req, res) => {
-  res.json([]);
+  res.json(listTags().map((tag) => ({ id: tag.id, label: tag.name })));
 });
 
 readarr.get('/tag/detail', (_req, res) => {
-  res.json([]);
+  res.json(listTags().map((tag) => ({ id: tag.id, label: tag.name })));
 });
 
 readarr.get('/indexer/schema', (_req, res) => {

@@ -168,7 +168,11 @@ export async function scanLibrary({ createMissing = false } = {}) {
         continue;
       }
 
-      const authorName = parsed.authorFolder || 'Unknown Author';
+      if (!parsed.authorFolder) {
+        result.unmatched.push({ path: parsed.relative, reason: 'No author in the file name. It was left unmatched.' });
+        continue;
+      }
+      const authorName = parsed.authorFolder;
       let author = get('SELECT * FROM authors WHERE lower(name) = lower(?)', authorName);
       if (!author) {
         const info = run(

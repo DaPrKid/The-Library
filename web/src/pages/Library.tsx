@@ -48,6 +48,13 @@ export default function Library() {
   }, [shelf, filter]);
 
   const refresh = () => { authors.reload(); books.reload(); };
+  const pending = (books.data || []).some((book) => book.enrichment_status === 'pending');
+  const reloadBooks = books.reload;
+  useEffect(() => {
+    if (!pending) return undefined;
+    const timer = setInterval(() => reloadBooks(), 2000);
+    return () => clearInterval(timer);
+  }, [pending, reloadBooks]);
 
   const stats = useMemo(() => ({
     books: shelf.length,
@@ -105,7 +112,9 @@ export default function Library() {
                   <Link to={`/book/${book.id}`} className="book-title" title={book.title}>{book.title}</Link>
                   <div className="muted small">{book.author_name}{book.release_date ? ` · ${yearOf(book.release_date)}` : ''}</div>
                   <div className="book-footer">
-                    <StatusBadge status={book.status} />
+                    {book.enrichment_status === 'pending'
+                      ? <span className="chip chip-warn">Updating details</span>
+                      : <StatusBadge status={book.status} />}
                     {book.hasFile ? (
                       <a className="btn btn-xs" href={`/api/books/${book.id}/file`}>Download</a>
                     ) : (
@@ -132,11 +141,17 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
   const { data, error, loading, reload } = useApi(() => api.manualImport(), []);
   const [choice, setChoice] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
+  const [found, setFound] = useState<Record<string, { foreignId: string; title: string; authorName: string; authorKey: string }[]>>({});
 
-  const adopt = async (file: ManualCandidate) => {
+  const adopt = async (file: ManualCandidate, picked?: { title: string; authorName: string; authorKey?: string; foreignId?: string }) => {
+    const author = picked?.authorName || file.identity?.author || file.guess.author;
+    if (!author) {
+      toast('No author match yet. Search and pick a result, or leave the file unmatched.', 'error');
+      return;
+    }
     setBusy(file.path);
     try {
-      const result = await api.adoptOnDisk(file.path, file.guess.title, file.guess.author);
+      const result = await api.adoptOnDisk(file.path, picked?.title || file.identity?.title || file.guess.title, author);
       toast(`Added “${result.title}” by ${result.author}. The file stayed where it was.`, 'success');
       reload();
       onDone();
@@ -171,17 +186,31 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
       <article key={file.path} className="import-file">
         <div className="import-file-name">{file.relative}</div>
         <div className="import-file-meta">
+          {file.identity && (
+            <span>
+              {file.identity.unmatched ? 'Unmatched' : `Proposed ${file.identity.author}`}
+              {` · ${Math.round((file.identity.confidence || 0) * 100)}% from ${file.identity.source}`}
+            </span>
+          )}
           <span>{file.mediaType === 'audiobook' ? 'Audiobook' : 'Ebook'}</span>
           <span>{file.format.toUpperCase()}</span>
           <span>{formatBytes(file.size)}</span>
           <span>{file.guess.title ? `“${file.guess.title}”` : 'Title unknown'}</span>
-          <span>{file.guess.author || 'Author unknown'}</span>
+          <span>{file.identity?.author || file.guess.author || 'No author yet'}</span>
           {file.ambiguous && <span>More than one book fits</span>}
         </div>
         <div className="import-file-actions">
-          {file.source === 'library' ? (
+          {file.source === 'library' && (file.identity?.author || file.guess.author) ? (
             <button className="btn btn-sm" disabled={busy === file.path} onClick={() => adopt(file)}>
-              Add as new
+              Add under {file.identity?.author || file.guess.author}
+            </button>
+          ) : file.source === 'library' ? (
+            <button className="btn btn-sm" disabled={busy === file.path} onClick={async () => {
+              const q = `${file.identity?.title || file.guess.title} ${file.identity?.author || ''}`.trim();
+              const rows = await api.lookupBooks(q).catch(() => []);
+              setFound({ ...found, [file.path]: rows.slice(0, 5).map((row) => ({ foreignId: row.foreignId, title: row.title, authorName: row.authorName, authorKey: row.authorKey })) });
+            }}>
+              Search metadata
             </button>
           ) : (
             <span className="chip chip-quiet">Download — matching may move it</span>
@@ -197,6 +226,12 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
             {busy === file.path ? 'Working…' : 'Match'}
           </button>
         </div>
+        {(found[file.path] || []).map((hit) => (
+          <button key={hit.foreignId} className="btn btn-sm" type="button" disabled={busy === file.path}
+            onClick={() => adopt(file, hit)}>
+            Use {hit.title} — {hit.authorName}
+          </button>
+        ))}
       </article>
     );
   };

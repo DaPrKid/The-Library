@@ -254,6 +254,12 @@ ensureColumn('books', 'root_folder_id', 'root_folder_id INTEGER');
 ensureColumn('books', 'release_profile_id', 'release_profile_id INTEGER');
 ensureColumn('books', 'media_type', "media_type TEXT NOT NULL DEFAULT 'ebook'");
 ensureColumn('books', 'edition_key', 'edition_key TEXT');
+ensureColumn('books', 'enrichment_status', "enrichment_status TEXT NOT NULL DEFAULT 'ready'");
+ensureColumn('books', 'narrator', 'narrator TEXT');
+ensureColumn('books', 'duration', 'duration TEXT');
+ensureColumn('books', 'popularity', 'popularity REAL');
+ensureColumn('books', 'metadata_profile_id', 'metadata_profile_id INTEGER');
+ensureColumn('authors', 'metadata_profile_id', 'metadata_profile_id INTEGER');
 
 // Failed-download handling. `failed_grabs` caps how many bad releases are tried
 // before automatic search stops; `redownload_at` asks for that search early.
@@ -311,6 +317,31 @@ CREATE TABLE IF NOT EXISTS notification_targets (
   events TEXT NOT NULL DEFAULT '*',
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tags (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS tag_links (
+  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  entity TEXT NOT NULL,
+  entity_id INTEGER NOT NULL,
+  PRIMARY KEY (tag_id, entity, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS metadata_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  min_pages INTEGER NOT NULL DEFAULT 0,
+  min_popularity REAL NOT NULL DEFAULT 0,
+  languages TEXT NOT NULL DEFAULT '',
+  skip_missing_date INTEGER NOT NULL DEFAULT 0,
+  skip_missing_isbn INTEGER NOT NULL DEFAULT 0,
+  skip_parts INTEGER NOT NULL DEFAULT 0,
+  allowed_formats TEXT NOT NULL DEFAULT '',
+  media_type TEXT NOT NULL DEFAULT 'ebook'
 );
 
 CREATE TABLE IF NOT EXISTS book_editions (
@@ -530,6 +561,11 @@ const DEFAULTS = {
   lastBackupAt: '',
   prowlarrUrl: '',
   prowlarrApiKey: '',
+  calibreEnabled: 'false',
+  calibreUrl: '',
+  calibreUser: '',
+  calibrePassword: '',
+  calibreLibrary: '',
   // Failed downloads from the built-in client, SABnzbd and NZBGet. Torrents are
   // not blocklisted automatically; Readarr does not do that either.
   failedDownloadBlocklist: 'true',

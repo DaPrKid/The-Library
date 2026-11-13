@@ -70,8 +70,12 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-}
 
     volumes:
-      # Database, settings, sessions and backups.
+      # Database, settings, sessions and backups. Keep this off the media share.
       - ${DATA_PATH:-./data}:/data
+      # One media share for library roots and downloads, so a finished download
+      # can be hardlinked. Point ebook and audiobook roots at folders inside it
+      # from Settings → Root folders (for example /entertainment/Books).
+      # - ${ENTERTAINMENT_PATH:-/mnt/user/Entertainment}:/entertainment
       # Ebook root: imported books land in {Author}/{Title} ({Year}).
       - ${BOOKS_PATH:-./books}:/books
       # Audiobook root. A separate mount so audio does not land in the ebook library.
