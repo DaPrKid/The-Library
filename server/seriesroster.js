@@ -64,6 +64,16 @@ const yearOf = (value) => {
   return match ? Number(match[0]) : 0;
 };
 
+/** Use a search hit's year when the shelf row never stored one. */
+export function withHitYears(books = [], hits = []) {
+  return (books || []).map((book) => {
+    if (yearOf(book?.release_date)) return book;
+    const bare = normTitle(String(book?.title || '').replace(/\s*[\[(]\s*\d+\s*\/\s*\d+\s*[\])]\s*$/, ''));
+    const hit = (hits || []).find((item) => normTitle(item?.title) === bare);
+    return hit?.releaseDate ? { ...book, release_date: hit.releaseDate } : book;
+  });
+};
+
 /**
  * A numbered series with a hole (5 then 7) can still gain the missing volume
  * from another catalogue row whose publication year sits between its neighbours.

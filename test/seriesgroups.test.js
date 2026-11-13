@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { groupSeries, seriesPositionLabel } from '../web/src/lib/seriesGroups.js';
+import { groupSeries, isCollectedVolume, seriesPositionLabel, volumeTitle } from '../web/src/lib/seriesGroups.js';
 import { bookDetailPanels } from '../web/src/lib/bookPanels.js';
 
 const book = (title, series, seriesIndex, extra = {}) => ({
@@ -21,7 +21,6 @@ test('a collected omnibus stays one volume and is not split into three', () => {
     'The Fellowship of the Ring',
     'The Two Towers',
     'The Return of the King',
-    'The Lord of the Rings',
   ]);
   assert.deepEqual(grouped.ungrouped.map((item) => item.title), [
     'The Hobbit',
@@ -39,6 +38,26 @@ test('a missing series number is labeled unknown and sorts after known volumes',
   ]);
   assert.equal(grouped.series[0].books[0].title, 'First');
   assert.equal(seriesPositionLabel(grouped.series[0].books[1].series_index), 'Order unknown');
+});
+
+test('series lists keep single volumes and drop collected editions', () => {
+  const grouped = groupSeries([
+    book('The Book of Lost Tales [1/2]', 'The History of Middle-earth', '1'),
+    book('The Book of Lost Tales [2/2]', 'The History of Middle-earth', '2'),
+    book('The Lays of Beleriand', 'The History of Middle-earth', '3'),
+    book('The Complete History of Middle-earth', 'The History of Middle-earth', '1-13'),
+    book('The history of Middle-Earth III', 'The History of Middle-earth', '10-12'),
+    book('The History of the Lord of the Rings', 'The History of Middle-earth', '6-9'),
+    book('The Lord of the Rings', 'The Lord of the Rings', '1-3'),
+  ]);
+  assert.deepEqual(grouped.series[0].books.map((item) => volumeTitle(item.title)), [
+    'The Book of Lost Tales',
+    'The Book of Lost Tales',
+    'The Lays of Beleriand',
+  ]);
+  assert.equal(isCollectedVolume(book('Partial', 'The History of Middle-earth', '6-9')), true);
+  assert.equal(volumeTitle('The Book of Lost Tales [1/2]'), 'The Book of Lost Tales');
+  assert.equal(volumeTitle('The Book of Lost Tales (2/2)'), 'The Book of Lost Tales');
 });
 
 test('file information is omitted until a file exists, and settings stay', () => {

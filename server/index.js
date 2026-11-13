@@ -8,6 +8,7 @@ import { authPages } from './login.js';
 import { opds } from './opds.js';
 import { readarr } from './readarr.js';
 import { countUsers, deleteExpiredSessions, paths, shutdownDatabase } from './db.js';
+import { migrateLegacyPaths } from './legacy-paths.js';
 import { persistenceWarning } from './persistence.js';
 import { startQueueWorker } from './queue.js';
 import { startAutoSearchWorker } from './autosearch.js';
@@ -76,6 +77,8 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`Shelfarr listening on http://${HOST}:${PORT}`);
   console.log(`Library:   ${paths.library}`);
   console.log(`Downloads: ${paths.downloads}`);
+  const moved = migrateLegacyPaths();
+  if (moved.length) console.log(`[paths] ${moved.join('; ')}`);
   const storage = persistenceWarning();
   if (storage) console.warn(`Shelfarr: ${storage}`);
 

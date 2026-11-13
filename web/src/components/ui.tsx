@@ -146,6 +146,7 @@ export function Cover({ url, bookId, title, size = 'md' }: {
   const [stage, setStage] = useState(0);
   const [seen, setSeen] = useState(planKey);
   const [ready, setReady] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
   if (seen !== planKey) {
     const step = coverStep(plan, stage, { previousPlan: seen.split('\n').filter(Boolean) });
     setSeen(planKey);
@@ -153,7 +154,12 @@ export function Cover({ url, bookId, title, size = 'md' }: {
     if (step.index !== stage) setStage(step.index);
   }
   const src = plan[stage];
-  useEffect(() => { setReady(false); }, [src]);
+  // A cached image can finish before this effect, and then onLoad never fires
+  // again. complete + naturalWidth catches that instead of leaving NO COVER up.
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) setReady(true);
+  }, [src]);
   const placeholder = (
     <div className={`cover cover-${size} cover-fallback`} role="img" aria-label={`No cover for ${title}`}>No cover</div>
   );
@@ -163,10 +169,13 @@ export function Cover({ url, bookId, title, size = 'md' }: {
       {placeholder}
       <img
         key={src}
+        ref={imgRef}
         className={`cover cover-${size} cover-photo${ready ? '' : ' is-pending'}`}
         src={src}
         alt={`Cover of ${title}`}
-        onLoad={() => setReady(true)}
+        onLoad={(event) => {
+          if (event.currentTarget.naturalWidth > 0) setReady(true);
+        }}
         onError={() => {
           setReady(false);
           setStage((current) => coverStep(plan, current, { failed: true }).index);

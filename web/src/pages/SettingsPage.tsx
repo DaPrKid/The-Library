@@ -9,7 +9,7 @@ import { TagPicker } from '../components/TagPicker';
 import { MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<'general' | 'calibre' | 'maintenance' | 'notifications' | 'indexers' | 'clients' | 'users'>('general');
+  const [tab, setTab] = useState<'media' | 'profiles' | 'indexers' | 'clients' | 'calibre' | 'notifications' | 'tags' | 'general' | 'system'>('media');
   const me = useApi(() => api.me(), []);
 
   if (me.data && me.data.user.role !== 'admin') {
@@ -37,43 +37,95 @@ export default function SettingsPage() {
         </div>
       </header>
 
+      <PathNotice />
       <div className="tabs">
-        <button className={tab === 'general' ? 'tab active' : 'tab'} onClick={() => setTab('general')}>General</button>
-        <button className={tab === 'calibre' ? 'tab active' : 'tab'} onClick={() => setTab('calibre')}>Calibre</button>
-        <button className={tab === 'maintenance' ? 'tab active' : 'tab'} onClick={() => setTab('maintenance')}>Maintenance</button>
-        <button className={tab === 'notifications' ? 'tab active' : 'tab'} onClick={() => setTab('notifications')}>Notifications</button>
+        <button className={tab === 'media' ? 'tab active' : 'tab'} onClick={() => setTab('media')}>Media Management</button>
+        <button className={tab === 'profiles' ? 'tab active' : 'tab'} onClick={() => setTab('profiles')}>Profiles</button>
         <button className={tab === 'indexers' ? 'tab active' : 'tab'} onClick={() => setTab('indexers')}>Indexers</button>
-        <button className={tab === 'clients' ? 'tab active' : 'tab'} onClick={() => setTab('clients')}>Download clients</button>
-        <button className={tab === 'users' ? 'tab active' : 'tab'} onClick={() => setTab('users')}>Accounts</button>
+        <button className={tab === 'clients' ? 'tab active' : 'tab'} onClick={() => setTab('clients')}>Download Clients</button>
+        <button className={tab === 'calibre' ? 'tab active' : 'tab'} onClick={() => setTab('calibre')}>Calibre</button>
+        <button className={tab === 'notifications' ? 'tab active' : 'tab'} onClick={() => setTab('notifications')}>Notifications</button>
+        <button className={tab === 'tags' ? 'tab active' : 'tab'} onClick={() => setTab('tags')}>Tags</button>
+        <button className={tab === 'general' ? 'tab active' : 'tab'} onClick={() => setTab('general')}>General</button>
+        <button className={tab === 'system' ? 'tab active' : 'tab'} onClick={() => setTab('system')}>System</button>
       </div>
 
-      {tab === 'general' && (
+      {tab === 'media' && (
         <>
-          <GeneralSettings />
-          <QualityProfiles />
           <RootFolders />
-          <TagsSettings />
+          <GeneralSettings part="media" />
+          <PermissionsNote />
+        </>
+      )}
+      {tab === 'profiles' && (
+        <>
+          <GeneralSettings part="profiles" />
+          <QualityProfiles />
           <MetadataProfiles />
           <ReleaseProfiles />
+        </>
+      )}
+      {tab === 'indexers' && (
+        <>
+          <IndexerSettings />
           <ImportLists />
         </>
       )}
+      {tab === 'clients' && (
+        <>
+          <GeneralSettings part="downloads" />
+          <ClientSettings />
+          <PathMappings />
+        </>
+      )}
       {tab === 'calibre' && <CalibreSettings />}
-      {tab === 'maintenance' && <MaintenanceSettings />}
       {tab === 'notifications' && (
         <>
           <NotificationSettings />
           <NotificationTargets />
         </>
       )}
-      {tab === 'indexers' && <IndexerSettings />}
-      {tab === 'clients' && <ClientSettings />}
-      {tab === 'users' && <UserSettings />}
+      {tab === 'tags' && <TagsSettings />}
+      {tab === 'general' && (
+        <>
+          <GeneralSettings part="general" />
+          <UserSettings />
+        </>
+      )}
+      {tab === 'system' && <MaintenanceSettings />}
     </div>
   );
 }
 
-function GeneralSettings() {
+function PathNotice() {
+  const settings = useApi(() => api.settings(), []);
+  if (!settings.data?.pathNotice || settings.data.pathNoticeSeen === 'true') return null;
+  return (
+    <div className="alert">
+      <p>{settings.data.pathNotice}</p>
+      <button className="btn btn-sm" type="button" onClick={async () => {
+        await api.updateSettings({ pathNoticeSeen: 'true' });
+        settings.reload();
+      }}>Dismiss</button>
+    </div>
+  );
+}
+
+function PermissionsNote() {
+  const health = useApi(() => api.health(), []);
+  const folder = health.data?.persistence?.data;
+  return (
+    <section className="panel">
+      <h2>Permissions</h2>
+      <p className="muted small">
+        Covers and file metadata are written by the user running this container.
+        {folder ? ` ${folder.path} is ${folder.writable ? 'writable' : 'not writable'}.` : ''}
+      </p>
+    </section>
+  );
+}
+
+function GeneralSettings({ part }: { part: 'media' | 'profiles' | 'downloads' | 'general' }) {
   const { data, error, loading } = useApi(() => api.settings(), []);
   const [form, setForm] = useState<Settings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -163,18 +215,19 @@ function GeneralSettings() {
 
   return (
     <form className="settings-form" onSubmit={save}>
+      {part === 'downloads' && (
       <section className="panel">
-        <h2>Library</h2>
-        <label className="field">
-          <span>Root folder</span>
-          <input className="input" value={form.rootFolder} onChange={set('rootFolder')} />
-          <small className="muted">Where imported books are stored. Inside Docker this is usually <code>/books</code>.</small>
-        </label>
+        <h2>Downloads folder</h2>
         <label className="field">
           <span>Downloads folder</span>
           <input className="input" value={form.downloadsFolder} onChange={set('downloadsFolder')} />
-          <small className="muted">Scratch space for in-progress downloads (usually <code>/downloads</code>).</small>
+          <small className="muted">Where clients put files before they are imported. Nothing already in the library is moved.</small>
         </label>
+      </section>
+      )}
+      {part === 'media' && (
+      <section className="panel">
+        <h2>Naming and import</h2>
         <label className="field">
           <span>Import mode</span>
           <select className="input" value={form.importMode} onChange={(e) => setForm({ ...form, importMode: e.target.value })}>
@@ -193,6 +246,16 @@ function GeneralSettings() {
           <input className="input" value={form.namingTemplate} onChange={set('namingTemplate')} />
           <small className="muted">Tokens: <code>{'{Author}'}</code> <code>{'{Title}'}</code> <code>{'{Year}'}</code> <code>{'{Format}'}</code>. Use <code>/</code> for subfolders.</small>
         </label>
+        <label className="field checkline">
+          <input type="checkbox" checked={form.writeMetadata !== 'false'} onChange={(e) => setForm({ ...form, writeMetadata: e.target.checked ? 'true' : 'false' })} />
+          <span>Write metadata to files</span>
+        </label>
+        <small className="muted">EPUB, MP3 and M4B tags are written after a match. Calibre is optional and does not have to be on.</small>
+      </section>
+      )}
+      {part === 'profiles' && (
+      <section className="panel">
+        <h2>Preferred formats</h2>
         <label className="field">
           <span>Preferred formats</span>
           <input className="input" value={form.preferredFormat} onChange={set('preferredFormat')} />
@@ -207,7 +270,10 @@ function GeneralSettings() {
           </small>
         </label>
       </section>
+      )}
 
+      {part === 'general' && (
+      <>
       <section className="panel">
         <h2>Automation</h2>
         <label className="field">
@@ -346,6 +412,8 @@ function GeneralSettings() {
           </>
         )}
       </section>
+      </>
+      )}
 
       <div className="form-actions">
         <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
@@ -1425,13 +1493,11 @@ function CalibreSettings() {
   const [url, setUrl] = useState('');
   const [library, setLibrary] = useState('');
   const [enabled, setEnabled] = useState(false);
-  const [writeMetadata, setWriteMetadata] = useState(true);
   useEffect(() => {
     if (!settings.data) return;
     setUrl(settings.data.calibreUrl || '');
     setLibrary(settings.data.calibreLibrary || '');
     setEnabled(settings.data.calibreEnabled === 'true');
-    setWriteMetadata(settings.data.writeMetadata !== 'false');
   }, [settings.data]);
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -1440,7 +1506,6 @@ function CalibreSettings() {
         calibreEnabled: enabled ? 'true' : 'false',
         calibreUrl: url,
         calibreLibrary: library,
-        writeMetadata: writeMetadata ? 'true' : 'false',
       });
       toast('Calibre settings saved', 'success');
       settings.reload();
@@ -1453,9 +1518,8 @@ function CalibreSettings() {
   return (
     <section className="panel">
       <h2>Calibre</h2>
-      <p className="muted small">Optional. Shelfarr writes metadata into the book file either way. Turn Calibre on only if you also want a copy pushed to a Calibre content server or a calibredb library.</p>
+      <p className="muted small">Optional. File metadata is written from Media Management whether or not Calibre is on. Turn this on only to also push a copy to a Calibre content server or a calibredb library.</p>
       <form className="form-grid" onSubmit={save}>
-        <label className="field checkline"><input type="checkbox" checked={writeMetadata} onChange={(e) => setWriteMetadata(e.target.checked)} /><span>Write metadata to files</span></label>
         <label className="field checkline"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /><span>Enable Calibre</span></label>
         <label className="field"><span>Content Server URL</span><input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://127.0.0.1:8080" /></label>
         <label className="field"><span>calibredb library path</span><input className="input" value={library} onChange={(e) => setLibrary(e.target.value)} placeholder="/entertainment/calibre" /></label>

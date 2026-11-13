@@ -5,11 +5,11 @@ import type { Book, BookFile, MatchCandidate } from '../lib/api';
 import { Cover, Loading, Modal, Prose, StatusBadge, Toggle, toast, useApi } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { bookDetailPanels } from '../lib/bookPanels.js';
-import { bySeriesPosition, seriesHeading, seriesPositionLabel } from '../lib/seriesGroups.js';
+import { bySeriesPosition, isCollectedVolume, seriesHeading, seriesPositionLabel, volumeTitle } from '../lib/seriesGroups.js';
 
 export default function BookPage() {
   const { id } = useParams();
-  const { data, error, loading, reload } = useApi(() => api.book(id!), [id]);
+  const { data, error, loading, reload, setData } = useApi(() => api.book(id!), [id]);
   const [searching, setSearching] = useState(false);
   const [matching, setMatching] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -27,9 +27,9 @@ export default function BookPage() {
     if (!data) return;
     setBusy(true);
     try {
-      await api.refreshBook(data.id);
-      toast('Details refreshed', 'success');
-      reload();
+      const updated = await api.refreshBook(data.id);
+      setData(updated);
+      toast(updated.refreshWarning || 'Details refreshed', updated.refreshWarning ? 'info' : 'success');
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(false); }
   };
@@ -67,8 +67,14 @@ export default function BookPage() {
     finally { setBusy(false); }
   };
 
-  if (loading) return <div className="page"><Loading /></div>;
-  if (error) return <div className="page"><div className="alert alert-error">{error}</div></div>;
+  useEffect(() => {
+    if (!data || data.enrichment_status !== 'pending') return undefined;
+    const timer = setInterval(() => reload(), 2000);
+    return () => clearInterval(timer);
+  }, [data?.enrichment_status, data?.id, reload]);
+
+  if (loading && !data) return <div className="page"><Loading /></div>;
+  if (error && !data) return <div className="page"><div className="alert alert-error">{error}</div></div>;
   if (!data) return null;
 
   const status = data.hasFile ? 'available' : data.status;
@@ -311,7 +317,7 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
 
 function SeriesOnBook({ bookId }: { bookId: number }) {
   const series = useApi(() => api.bookSeries(bookId), [bookId]);
-  const books = [...(series.data?.books || [])].sort(bySeriesPosition);
+  const books = [...(series.data?.books || [])].filter((item) => !isCollectedVolume(item)).sort(bySeriesPosition);
   const heading = series.data?.series
     ? seriesHeading(series.data.series, series.data.seriesBy, '')
     : '';
@@ -332,7 +338,7 @@ function SeriesOnBook({ bookId }: { bookId: number }) {
               <Link to={`/book/${item.id}`} className="volume-link">
                 <Cover bookId={item.id} url={item.cover_url} title={item.title} size="md" />
                 <span className="volume-index">{seriesPositionLabel(item.series_index)}</span>
-                <span className="volume-title">{item.title}</span>
+                <span className="volume-title">{volumeTitle(item.title)}</span>
               </Link>
               <span className={item.hasFile ? 'chip' : 'chip chip-quiet'}>{item.hasFile ? 'Owned' : item.monitored ? 'Missing' : 'Not in library'}</span>
               {!item.hasFile && (

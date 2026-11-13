@@ -42,6 +42,19 @@ function prefer(current, candidate) {
 
 /** Series the catalogue recorded. Duplicate titles inside one series collapse.
  * The long numbered series comes before companion series. */
+/** Collected editions, omnibuses and partial ranges are not volumes to read in order. */
+export function isCollectedVolume(book) {
+  const index = String(book?.series_index || '').trim();
+  if (/\d\s*[-–—]\s*\d/.test(index) || /partial/i.test(index)) return true;
+  const title = String(book?.title || '');
+  return /collected|omnibus|box\s*set|complete history|compilation|\(\s*series\s*\)/i.test(title);
+}
+
+/** "[1/2]" and "(2/2)" are part markers, not part of the title. */
+export function volumeTitle(title) {
+  return String(title || '').replace(/\s*[\[(]\s*\d+\s*\/\s*\d+\s*[\])]\s*$/g, '').replace(/\s+/g, ' ').trim();
+}
+
 export function seriesHeading(name, byline, authorName) {
   const fold = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
   const pen = String(byline || '').trim();
@@ -52,7 +65,7 @@ export function seriesHeading(name, byline, authorName) {
 export function groupSeries(books = []) {
   const seriesMap = new Map();
   const ungrouped = [];
-  for (const book of books) {
+  for (const book of (books || []).filter((item) => !isCollectedVolume(item))) {
     const name = String(book?.series || '').trim();
     if (!name) {
       ungrouped.push(book);

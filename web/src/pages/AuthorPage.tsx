@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book } from '../lib/api';
 import { Cover, Loading, Prose, StatusBadge, Toggle, toast, useApi } from '../components/ui';
-import { groupSeries, seriesHeading, seriesPositionLabel } from '../lib/seriesGroups.js';
+import { groupSeries, seriesHeading, seriesPositionLabel, volumeTitle } from '../lib/seriesGroups.js';
 import { ReleaseSearch } from '../components/AddAuthor';
 
 const seriesNameOf = (book: Book) => (book.series || '').trim();
@@ -296,7 +296,7 @@ export default function AuthorPage() {
                     <Link to={`/book/${book.id}`} className="volume-link">
                       <Cover bookId={book.id} url={book.cover_url} title={book.title} size="md" />
                       <span className="volume-index">{seriesPositionLabel(book.series_index)}</span>
-                      <span className="volume-title">{book.title}</span>
+                      <span className="volume-title">{volumeTitle(book.title)}</span>
                     </Link>
                     <div className="volume-meta">
                       <span className={onShelfBook ? 'chip' : 'chip chip-quiet'}>{onShelfBook ? 'On your shelf' : 'Catalogue'}</span>

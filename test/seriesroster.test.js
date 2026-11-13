@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { dedupeBooks, orderSeriesGroups, penNameByline, pickGapVolume, seriesHeading } from '../server/seriesroster.js';
+import { dedupeBooks, orderSeriesGroups, penNameByline, pickGapVolume, seriesHeading, withHitYears } from '../server/seriesroster.js';
 import { groupSeries, seriesHeading as shelfHeading } from '../web/src/lib/seriesGroups.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shelfarr-series-'));
@@ -55,6 +55,22 @@ test('a complete series stays in order, with companions and a pen name after', (
     { title: "Harry Potter and the Philosopher's Stone", authorName: 'J. K. Rowling' },
   ], ['Robert Galbraith'], "Harry Potter and the Philosopher's Stone"), '');
   assert.equal(seriesHeading('Harry Potter', 'J. K. Rowling', 'J. K. Rowling'), 'Harry Potter');
+});
+
+test('a missing History of Middle-earth volume is placed by the years Open Library knows', () => {
+  const books = withHitYears([
+    { title: 'The Lays of Beleriand', series_index: '3', release_date: '' },
+    { title: 'The Lost Road and Other Writings', series_index: '5', release_date: '' },
+  ], [
+    { title: 'The Lays of Beleriand', releaseDate: '1985-01-01' },
+    { title: 'The Lost Road and Other Writings', releaseDate: '1987-01-01' },
+  ]);
+  const pick = pickGapVolume(books, [
+    { title: 'The Shaping of Middle-earth', foreignId: 'OL4W', releaseDate: '1986-01-01', language: ['eng'] },
+    { title: 'The Complete History of Middle-earth', foreignId: 'OLX', releaseDate: '1986-01-01', language: ['eng'] },
+  ], 4);
+  assert.equal(pick.title, 'The Shaping of Middle-earth');
+  assert.equal(pick.seriesIndex, '4');
 });
 
 test('a publication year between neighbours fills the missing Strike volume', () => {

@@ -8,6 +8,8 @@ import {
 } from './db.js';
 import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
 import { resolveCover, coverChoice } from './covers.js';
+import { readCachedCover, storeCover } from './covercache.js';
+import { keepMetadata } from './keep.js';
 import { ensureAuthorSeries } from './seriesexpand.js';
 import { catalogueRepairNeeded, pickSearchHit } from './repair.js';
 import { scheduleEnrichment } from './enrich.js';
@@ -411,11 +413,12 @@ api.get('/books/:id', wrap(async (req, res) => {
   if (!book) return res.status(404).json({ error: 'Book not found' });
   // The first look at a book whose cover was never chosen (or was queued again
   // after the designated-edition rule) resolves it before the page draws.
+  // Stored fields are returned immediately. A cover that still needs a lookup
+  // is fetched afterwards, so a slow VPN cannot blank the page.
   if (book.enrichment_status !== 'pending' && !book.metadata_locked && book.cover_checked !== 2 && book.cover_checked !== 1) {
-    await resolveCover(book.id).catch(() => {});
+    setTimeout(() => resolveCover(book.id).catch(() => {}), 0);
   }
-  const fresh = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
-  res.json(bookRow(fresh));
+  res.json(bookRow(book));
 }));
 
 /** Fill in a book's description and cover from its Open Library work record. */
@@ -448,7 +451,11 @@ api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
       if (info && !clash) run('UPDATE books SET foreign_id = ? WHERE id = ?', key, book.id);
     }
   }
-  if (!info) return res.status(502).json({ error: 'Could not read this book from Open Library' });
+  if (!info) {
+    const stored = get(`${bookWithFile} WHERE b.id = ?`, book.id);
+    return res.json({ ...bookRow(stored), refreshWarning: 'The catalogue did not answer. Stored details were kept.' });
+  }
+  const kept = keepMetadata(book, info, { locked: !!book.metadata_locked });
 
   const pinnedCover = book.edition_key
     ? (get('SELECT cover_url FROM book_editions WHERE book_id = ? AND source_key = ?', book.id, book.edition_key)?.cover_url || '')
@@ -461,30 +468,16 @@ api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
     designatedCover: info.coverUrl || '',
     current: book.cover_url || '',
   });
-  if (book.metadata_locked) {
-    // Edited by hand: a refresh may fill blanks, never overwrite a decision.
-    run(`UPDATE books SET overview = COALESCE(NULLIF(overview, ''), ?),
-           cover_url = COALESCE(NULLIF(cover_url, ''), ?), release_date = COALESCE(release_date, ?),
-           series = COALESCE(NULLIF(series, ''), ?), series_index = COALESCE(NULLIF(series_index, ''), ?),
-           series_checked = 1 WHERE id = ?`,
-      info.overview || '', info.coverUrl || '', info.releaseDate,
-      info.series || '', info.seriesIndex || '', book.id);
-  } else {
-    // A cover chosen by hand is kept; one Shelfarr picked follows the printing it
-    // describes, so a language correction also corrects the cover.
-    const byHand = book.cover_checked === 2;
-    const cover = byHand ? (book.cover_url || picked) : (picked || book.cover_url || '');
-    run('UPDATE books SET overview = ?, cover_url = ?, release_date = ?, series_checked = 1, cover_checked = ? WHERE id = ?',
-      info.overview || book.overview || '', cover, book.release_date || info.releaseDate,
-      byHand ? 2 : (pinnedCover || info.coverUrl ? 1 : book.cover_checked || 0), book.id);
-    if (info.series) {
-      run('UPDATE books SET series = ?, series_index = ?, series_ref = ? WHERE id = ?',
-        info.series, info.seriesIndex, info.seriesRef, book.id);
-    }
-    if (repair && info.title) {
-      run('UPDATE books SET title = ?, sort_title = ? WHERE id = ?',
-        info.title, info.title.toLowerCase().replace(/^(the|a|an)\s+/, ''), book.id);
-    }
+  const byHand = book.cover_checked === 2 || book.metadata_locked;
+  const cover = byHand ? keepMetadata(book, {}).cover_url : (picked || kept.cover_url);
+  run(`UPDATE books SET overview = ?, cover_url = ?, release_date = ?, series = ?, series_index = ?,
+      series_ref = ?, publisher = ?, isbn = ?, series_checked = 1, cover_checked = ? WHERE id = ?`,
+    kept.overview, cover, kept.release_date, kept.series, kept.series_index, kept.series_ref,
+    kept.publisher, kept.isbn,
+    byHand ? 2 : (cover ? 1 : book.cover_checked || 0), book.id);
+  if (repair && info.title) {
+    run('UPDATE books SET title = ?, sort_title = ? WHERE id = ?',
+      kept.title, kept.title.toLowerCase().replace(/^(the|a|an)\s+/, ''), book.id);
   }
   // A pinned printing already recorded its publisher and ISBN. Filling those
   // from a different edition would undo the pin. With no pin, the designated
@@ -649,34 +642,27 @@ api.delete('/books/:id/file', adminOnly, (req, res) => {
 api.get('/books/:id/cover', wrap(async (req, res) => {
   const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
   if (!book) return res.status(404).end();
+  const send = (bytes, type) => {
+    res.setHeader('content-type', type);
+    res.setHeader('cache-control', 'private, max-age=86400');
+    res.end(bytes);
+  };
   const files = all('SELECT * FROM book_files WHERE book_id = ? ORDER BY id', book.id);
   for (const file of files) {
     if (String(file.format).toLowerCase() !== 'epub' || !fs.existsSync(file.path)) continue;
     const cover = readEpubCover(file.path);
     if (!cover) continue;
-    res.setHeader('content-type', cover.mime);
-    res.setHeader('cache-control', 'private, no-cache');
-    return res.end(cover.bytes);
+    return send(cover.bytes, cover.mime);
   }
   const remote = String(book.cover_url || '');
   if (!/^https?:\/\//i.test(remote)) return res.status(404).end();
+  const cached = readCachedCover(remote);
+  if (cached) return send(cached.bytes, cached.type);
   try {
-    const response = await fetch(remote, { signal: AbortSignal.timeout(8000) });
-    if (!response.ok) return res.status(404).end();
-    const type = response.headers.get('content-type') || 'image/jpeg';
-    if (!type.startsWith('image/')) return res.status(404).end();
-    const bytes = Buffer.from(await response.arrayBuffer());
-    const dir = path.join(paths.data, 'covers');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, `${book.id}`), bytes);
-    res.setHeader('content-type', type);
-    res.setHeader('cache-control', 'private, max-age=86400');
-    return res.end(bytes);
+    const stored = await storeCover(remote);
+    return send(stored.bytes, stored.type);
   } catch {
-    const cached = path.join(paths.data, 'covers', String(book.id));
-    if (!fs.existsSync(cached)) return res.status(404).end();
-    res.setHeader('content-type', 'image/jpeg');
-    return res.end(fs.readFileSync(cached));
+    return res.status(404).end();
   }
 }));
 
@@ -1149,7 +1135,7 @@ api.put('/settings', adminOnly, (req, res) => {
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',
     'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey',
     'calibreEnabled', 'calibreUrl', 'calibreUser', 'calibrePassword', 'calibreLibrary',
-    'writeMetadata'];
+    'writeMetadata', 'pathNoticeSeen'];
   const patch = {};
   for (const key of allowed) if (req.body[key] !== undefined) patch[key] = req.body[key];
   // The masked values the UI sends back must not replace the stored secrets.
@@ -1416,13 +1402,14 @@ api.post('/books/:id/match', adminOnly, wrap(async (req, res) => {
   const info = await getWorkDetails(foreignId);
   if (!info) return res.status(502).json({ error: 'Open Library did not return that work' });
 
+  const kept = keepMetadata(book, info);
   run(`UPDATE books SET foreign_id = ?, title = ?, sort_title = ?, overview = ?, cover_url = ?,
          release_date = ?, series = ?, series_index = ?, series_ref = ?, series_checked = 1,
          cover_checked = ?, edition_key = NULL WHERE id = ?`,
-    foreignId, info.title || book.title, sortTitleOf(info.title || book.title),
-    info.overview || book.overview || '', info.coverUrl || '',
-    info.releaseDate || book.release_date, info.series || '', info.seriesIndex || '', info.seriesRef || '',
-    info.coverUrl ? 1 : 0, book.id);
+    foreignId, kept.title, sortTitleOf(kept.title),
+    kept.overview, kept.cover_url,
+    kept.release_date, kept.series, kept.series_index, kept.series_ref,
+    kept.cover_url ? 1 : 0, book.id);
   applyEdition(book.id, {
     publisher: info.publisher,
     pageCount: info.pageCount,

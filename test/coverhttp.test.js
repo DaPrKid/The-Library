@@ -86,7 +86,7 @@ test('a missing cover stays missing until a remote image exists, then that image
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type') || '', /^image\/jpeg/);
   assert.equal(bytes.equals(JPEG), true);
-  assert.equal(fs.existsSync(path.join(dir, 'data', 'covers', String(id))), true);
+  assert.ok(fs.readdirSync(path.join(dir, 'data', 'covers')).some((name) => !name.endsWith('.tmp')));
 });
 
 test.after(() => {

@@ -5,7 +5,7 @@
 import { all, get, run, now } from './db.js';
 import { getWorkDetails, searchBooks } from './metadata.js';
 import { normTitle, wikidataPenNames, wikidataSeriesRoster } from './sources.js';
-import { dedupeBooks, penNameByline, pickGapVolume } from './seriesroster.js';
+import { dedupeBooks, penNameByline, pickGapVolume, withHitYears } from './seriesroster.js';
 
 const OPEN_LIBRARY = 'https://openlibrary.org';
 const done = new Set();
@@ -179,7 +179,7 @@ export async function fillIndexGaps(authorId) {
       if (!query) continue;
       hits.push(...await searchBooks(query, { limit: 40 }).catch(() => []));
     }
-    const working = [...list];
+    const working = withHitYears(list, hits);
     for (const gap of gaps) {
       const pick = pickGapVolume(working, hits, gap);
       if (!pick?.title) continue;

@@ -69,7 +69,12 @@ export async function resolveCover(bookId, { workDetails = getWorkDetails, findC
   };
 
   // A file matched by hand has no Open Library work. ISBN, then a title search.
+  // A cover already stored is left in place; a failed lookup must not clear it.
   if (!workKeyOf(book.foreign_id)) {
+    if (previous) {
+      run('UPDATE books SET cover_checked = 1 WHERE id = ?', book.id);
+      return { changed: false, coverUrl: previous, previous, reason: 'kept' };
+    }
     const coverUrl = (await isbnCover()) || (await findCover(book.title, authorName, book.series_by)) || '';
     if (coverUrl) {
       run('UPDATE books SET cover_url = ?, cover_checked = 1 WHERE id = ?', coverUrl, book.id);
@@ -96,8 +101,9 @@ export async function resolveCover(bookId, { workDetails = getWorkDetails, findC
     coverUrl = (await isbnCover()) || (await findCover(book.title, authorName, book.series_by)) || details?.workCoverUrl || '';
   }
   const changed = !!coverUrl && coverUrl !== previous;
-  run('UPDATE books SET cover_url = ?, cover_checked = 1 WHERE id = ?', coverUrl, book.id);
-  return { changed, coverUrl, previous, reason: changed ? 'updated' : 'kept' };
+  if (coverUrl) run('UPDATE books SET cover_url = ?, cover_checked = 1 WHERE id = ?', coverUrl, book.id);
+  else run('UPDATE books SET cover_checked = 1 WHERE id = ?', book.id);
+  return { changed, coverUrl: coverUrl || previous, previous, reason: changed ? 'updated' : 'kept' };
 }
 
 /**

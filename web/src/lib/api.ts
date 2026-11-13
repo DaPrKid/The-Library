@@ -68,6 +68,7 @@ export interface Book {
   tags?: { id: number; name: string }[];
   // Why the last automatic search grabbed nothing, when it did not.
   last_search_reason?: string | null;
+  refreshWarning?: string;
   file_path?: string;
   file_size?: number;
   file_format?: string;
@@ -372,6 +373,8 @@ export interface Settings {
   calibrePassword?: string;
   calibreLibrary?: string;
   writeMetadata?: string;
+  pathNotice?: string;
+  pathNoticeSeen?: string;
 }
 
 export interface ProwlarrStatus {
@@ -602,7 +605,12 @@ const qs = (params: Record<string, string | number | undefined>) => {
 };
 
 export const api = {
-  health: () => request<{ name: string; version: string; counts: Record<string, number> }>('/health'),
+  health: () => request<{
+    name: string;
+    version: string;
+    counts: Record<string, number>;
+    persistence?: { data?: { path?: string; writable?: boolean } };
+  }>('/health'),
   me: () => request<{ user: { id: number; email: string; username: string; role: string } }>('/auth/me'),
 
   authors: () => request<Author[]>('/authors'),

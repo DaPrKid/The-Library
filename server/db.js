@@ -569,6 +569,8 @@ const DEFAULTS = {
   calibreLibrary: '',
   // Write title, author, series and cover into the file after a match.
   writeMetadata: 'true',
+  pathNotice: '',
+  pathNoticeSeen: '',
   // Failed downloads from the built-in client, SABnzbd and NZBGet. Torrents are
   // not blocklisted automatically; Readarr does not do that either.
   failedDownloadBlocklist: 'true',
