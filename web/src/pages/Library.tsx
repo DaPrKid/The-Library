@@ -141,22 +141,36 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
   const { data, error, loading, reload } = useApi(() => api.manualImport(), []);
   const [choice, setChoice] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
+  const [skipped, setSkipped] = useState<Record<string, boolean>>({});
   const [found, setFound] = useState<Record<string, { foreignId: string; title: string; authorName: string; authorKey: string }[]>>({});
 
-  const adopt = async (file: ManualCandidate, picked?: { title: string; authorName: string; authorKey?: string; foreignId?: string }) => {
-    const author = picked?.authorName || file.identity?.author || file.guess.author;
+  const accept = async (file: ManualCandidate, picked?: { title: string; authorName: string; authorKey?: string; foreignId?: string }) => {
+    const proposal = file.proposal;
+    const author = picked?.authorName || proposal?.authorName || '';
     if (!author) {
-      toast('No author match yet. Search and pick a result, or leave the file unmatched.', 'error');
+      toast('No catalogue match yet. Choose another, or skip this file.', 'error');
       return;
     }
     setBusy(file.path);
     try {
-      const result = await api.adoptOnDisk(file.path, picked?.title || file.identity?.title || file.guess.title, author);
+      const result = await api.adoptOnDisk({
+        path: file.path,
+        title: picked?.title || proposal?.title || file.identity?.title,
+        authorName: author,
+        authorKey: picked?.authorKey || proposal?.authorKey,
+        foreignId: picked?.foreignId || proposal?.foreignId,
+        edition: picked ? null : proposal?.edition,
+      });
       toast(`Added “${result.title}” by ${result.author}. The file stayed where it was.`, 'success');
       reload();
       onDone();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(''); }
+  };
+
+  const acceptHigh = async (list: ManualCandidate[]) => {
+    const ready = list.filter((file) => file.proposal?.high && !skipped[file.path]);
+    for (const file of ready) await accept(file);
   };
 
   const attach = async (file: ManualCandidate) => {
@@ -172,9 +186,10 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
     finally { setBusy(''); }
   };
 
-  const files = data?.files || [];
+  const files = (data?.files || []).filter((file) => !skipped[file.path]);
   const onShelf = files.filter((file) => file.source !== 'downloads');
   const incoming = files.filter((file) => file.source === 'downloads');
+  const high = files.filter((file) => file.proposal?.high);
 
   const row = (file: ManualCandidate) => {
     const options = (file.ambiguous ? (data?.books || []) : file.suggestions).map((entry) => (
@@ -185,36 +200,39 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
     return (
       <article key={file.path} className="import-file">
         <div className="import-file-name">{file.relative}</div>
+        {file.proposal ? (
+          <div className="edition-choice">
+            <Cover url={file.proposal.coverUrl} title={file.proposal.title} size="sm" />
+            <div className="lookup-info">
+              <div className="lookup-name">{file.proposal.title}</div>
+              <div className="muted small">
+                {file.proposal.authorName}
+                {file.proposal.edition?.publisher ? ` · ${file.proposal.edition.publisher}` : ''}
+                {file.proposal.edition?.year ? ` · ${file.proposal.edition.year}` : ''}
+                {` · ${Math.round(file.proposal.confidence * 100)}% from ${file.identity?.source || 'filename'}`}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <p className="muted small">No catalogue match. {file.identity?.title || file.guess.title} stays unmatched.</p>
+        )}
         <div className="import-file-meta">
-          {file.identity && (
-            <span>
-              {file.identity.unmatched ? 'Unmatched' : `Proposed ${file.identity.author}`}
-              {` · ${Math.round((file.identity.confidence || 0) * 100)}% from ${file.identity.source}`}
-            </span>
-          )}
           <span>{file.mediaType === 'audiobook' ? 'Audiobook' : 'Ebook'}</span>
           <span>{file.format.toUpperCase()}</span>
           <span>{formatBytes(file.size)}</span>
-          <span>{file.guess.title ? `“${file.guess.title}”` : 'Title unknown'}</span>
-          <span>{file.identity?.author || file.guess.author || 'No author yet'}</span>
-          {file.ambiguous && <span>More than one book fits</span>}
         </div>
         <div className="import-file-actions">
-          {file.source === 'library' && (file.identity?.author || file.guess.author) ? (
-            <button className="btn btn-sm" disabled={busy === file.path} onClick={() => adopt(file)}>
-              Add under {file.identity?.author || file.guess.author}
-            </button>
-          ) : file.source === 'library' ? (
-            <button className="btn btn-sm" disabled={busy === file.path} onClick={async () => {
-              const q = `${file.identity?.title || file.guess.title} ${file.identity?.author || ''}`.trim();
-              const rows = await api.lookupBooks(q).catch(() => []);
-              setFound({ ...found, [file.path]: rows.slice(0, 5).map((row) => ({ foreignId: row.foreignId, title: row.title, authorName: row.authorName, authorKey: row.authorKey })) });
-            }}>
-              Search metadata
-            </button>
-          ) : (
-            <span className="chip chip-quiet">Download — matching may move it</span>
-          )}
+          <button className="btn btn-sm btn-primary" type="button" disabled={busy === file.path || !file.proposal} onClick={() => accept(file)}>
+            {busy === file.path ? 'Working…' : 'Accept'}
+          </button>
+          <button className="btn btn-sm" type="button" disabled={busy === file.path} onClick={async () => {
+            const q = `${file.identity?.title || file.guess.title} ${file.identity?.author || file.proposal?.authorName || ''}`.trim();
+            const rows = await api.lookupBooks(q).catch(() => []);
+            setFound({ ...found, [file.path]: rows.slice(0, 5).map((row) => ({ foreignId: row.foreignId, title: row.title, authorName: row.authorName, authorKey: row.authorKey })) });
+          }}>
+            Choose another
+          </button>
+          <button className="btn btn-sm" type="button" onClick={() => setSkipped({ ...skipped, [file.path]: true })}>Skip</button>
           <div className="import-select">
             <select className="input" value={choice[file.path] ?? ''}
               onChange={(e) => setChoice({ ...choice, [file.path]: e.target.value })}>
@@ -222,13 +240,11 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
               {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
             </select>
           </div>
-          <button className="btn btn-sm btn-primary" disabled={busy === file.path} onClick={() => attach(file)}>
-            {busy === file.path ? 'Working…' : 'Match'}
-          </button>
+          <button className="btn btn-sm" disabled={busy === file.path} onClick={() => attach(file)}>Match</button>
         </div>
         {(found[file.path] || []).map((hit) => (
           <button key={hit.foreignId} className="btn btn-sm" type="button" disabled={busy === file.path}
-            onClick={() => adopt(file, hit)}>
+            onClick={() => accept(file, hit)}>
             Use {hit.title} — {hit.authorName}
           </button>
         ))}
@@ -240,11 +256,13 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
     <Modal title="Files on disk" onClose={onClose} wide
       footer={<button className="btn" type="button" onClick={onClose}>Close</button>}>
       <p className="muted small">
-        On the shelves: the file stays where it is. Nothing is renamed or deleted, and a flat name such as Misery.epub keeps that title until you match it.
+        Each file is identified from its tags, then searched. Accept keeps a shelf file where it is. Skip leaves it unmatched. Nothing is deleted.
       </p>
-      <p className="muted small">
-        In downloads: matching can move the file onto the shelf. If the title or author cannot be read from the name, choose the book or add it as new.
-      </p>
+      {high.length > 0 && (
+        <button className="btn btn-primary" type="button" disabled={!!busy} onClick={() => acceptHigh(high)}>
+          Accept all high-confidence matches ({high.length})
+        </button>
+      )}
       {loading && <Loading />}
       {error && <div className="alert alert-error">{error}</div>}
       {!loading && files.length === 0 && (

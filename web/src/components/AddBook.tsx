@@ -4,6 +4,17 @@ import type { BookLookup, EditionChoice, QualityProfile } from '../lib/api';
 import { Cover, Loading, Modal, toast } from './ui';
 
 const SEARCH_DELAY_MS = 2000;
+const AUDIO = /audio|audiobook|mp3|m4b|spoken|cd\b|cassette/i;
+
+function editionScore(edition: EditionChoice, language: string, mediaType: string) {
+  const lang = (edition.language || '').toLowerCase();
+  const want = language === 'all' ? '' : language;
+  const languageRank = !lang ? 1 : (want && lang === want ? 2 : want ? 0 : 1);
+  const isAudio = AUDIO.test(`${edition.format || ''} ${edition.title || ''}`);
+  const formatRank = mediaType === 'audiobook' ? (isAudio ? 2 : 0) : (isAudio ? 0 : 1);
+  const complete = (edition.isbn ? 2 : 0) + (edition.publisher ? 1 : 0) + (edition.pages ? 1 : 0) + (edition.coverUrl ? 1 : 0);
+  return languageRank * 100 + formatRank * 10 + complete;
+}
 
 /** Add one book. Search starts two seconds after typing stops. The format,
  * quality profile and printing are chosen before the book is created. */
@@ -85,19 +96,29 @@ function ConfirmAdd({ book, profiles, onClose, onAdded }: {
   const [profileId, setProfileId] = useState<number | ''>('');
   const [editions, setEditions] = useState<EditionChoice[]>([]);
   const [editionKey, setEditionKey] = useState('');
+  const [language, setLanguage] = useState('en');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let cancel = false;
     api.workEditions(book.foreignId).then((rows) => {
-      if (cancel) return;
-      setEditions(rows);
-      setEditionKey(rows[0]?.sourceKey || '');
+      if (!cancel) setEditions(rows);
     }).catch(() => { if (!cancel) setEditions([]); })
       .finally(() => { if (!cancel) setLoading(false); });
     return () => { cancel = true; };
   }, [book.foreignId]);
+
+  const visible = editions.filter((edition) => language === 'all' || !edition.language || edition.language === language);
+  const ranked = [...visible].sort((a, b) => editionScore(b, language, mediaType) - editionScore(a, language, mediaType));
+  useEffect(() => {
+    const preferred = language === 'all'
+      ? ranked[0]
+      : ranked.find((edition) => !edition.language || edition.language === language);
+    setEditionKey(preferred?.sourceKey || '');
+    // ranked is derived from editions, language and mediaType.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [language, mediaType, editions]);
 
   const relevant = profiles.filter((profile) => (profile.media_type || 'ebook') === mediaType);
   const chosen = editions.find((edition) => edition.sourceKey === editionKey) || null;
@@ -142,14 +163,23 @@ function ConfirmAdd({ book, profiles, onClose, onAdded }: {
           {relevant.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
         </select>
       </label>
-      <h3>Editions</h3>
-      <p className="muted small">Printings can differ. The one you pick supplies the cover, publisher, pages, language and ISBN.</p>
+      <div className="search-row">
+        <h3>Editions</h3>
+        <label className="field"><span>Language</span>
+          <select className="input" value={language} onChange={(e) => setLanguage(e.target.value)}>
+            <option value="en">English</option>
+            <option value="all">All</option>
+          </select>
+        </label>
+      </div>
+      <p className="muted small">English printings for this format are listed first. The selected one supplies the cover and the details.</p>
       {loading && <Loading label="Loading editions…" />}
-      {!loading && editions.length === 0 && <p className="muted small">Open Library listed no printings. The work record will be used.</p>}
+      {!loading && ranked.length === 0 && <p className="muted small">No printings in this language. Choose All to see the rest.</p>}
       <div className="lookup-list">
-        {editions.map((edition) => (
-          <label key={edition.sourceKey} className="lookup-item">
+        {ranked.map((edition) => (
+          <label key={edition.sourceKey} className="edition-choice">
             <input type="radio" name="edition" checked={editionKey === edition.sourceKey} onChange={() => setEditionKey(edition.sourceKey)} />
+            <Cover url={edition.coverUrl} title={edition.title || book.title} size="sm" />
             <div className="lookup-info">
               <div className="lookup-name">{edition.title || book.title}</div>
               <div className="muted small">

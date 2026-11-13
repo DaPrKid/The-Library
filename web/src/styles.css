@@ -234,7 +234,8 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   background: linear-gradient(150deg, #222c36, #182028); border: 1px solid var(--border-soft);
 }
 .cover-md.cover-fallback { aspect-ratio: 2 / 3; font-size: 28px; }
-.cover-sm.cover-fallback { font-size: 13px; }
+.cover-sm.cover-fallback { font-size: 8px; line-height: 1.15; overflow: hidden; padding: 3px; }
+.edition-choice .cover { flex: 0 0 auto; }
 
 .author-avatar { width: 46px; height: 46px; border-radius: 50%; object-fit: cover; flex: 0 0 46px; background: var(--panel-2); }
 .author-avatar-lg { width: 78px; height: 78px; flex-basis: 78px; }
@@ -401,6 +402,13 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 9px 11px; background: var(--panel); border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
 }
+.edition-choice {
+  display: flex; align-items: center; justify-content: flex-start; gap: 10px;
+  width: 100%; text-align: left; padding: 8px 10px;
+  background: var(--panel); border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
+}
+.edition-choice .lookup-info { flex: 1 1 auto; min-width: 0; text-align: left; }
+.edition-choice .lookup-name, .edition-choice .muted { text-align: left; }
 .lookup-name { font-weight: 600; }
 .lookup-item-main { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .lookup-item-main .lookup-info { min-width: 0; }

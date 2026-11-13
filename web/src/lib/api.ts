@@ -281,7 +281,17 @@ export interface ManualCandidate {
   format: string;
   size: number;
   guess: { title: string; author: string };
-  identity?: { title: string; author: string; source: string; confidence: number; unmatched?: boolean };
+  identity?: { title: string; author: string; source: string; confidence: number; unmatched?: boolean; isbn?: string };
+  proposal?: {
+    foreignId: string;
+    title: string;
+    authorName: string;
+    authorKey: string;
+    coverUrl: string;
+    confidence: number;
+    high: boolean;
+    edition?: EditionChoice | null;
+  } | null;
   source?: 'library' | 'downloads';
   root?: string;
   mediaType?: string;
@@ -617,6 +627,7 @@ export const api = {
   deleteTag: (id: number) => request<{ ok: boolean }>(`/tags/${id}`, { method: 'DELETE' }),
   setEntityTags: (entity: string, id: number, tagIds: number[]) =>
     request<{ id: number; name: string }[]>(`/tags/${entity}/${id}`, { method: 'PUT', body: JSON.stringify({ tagIds }) }),
+  entityTags: (entity: string, id: number) => request<{ id: number; name: string }[]>(`/tags/${entity}/${id}`),
   metadataProfiles: () => request<MetadataProfile[]>('/metadata-profiles'),
   createMetadataProfile: (body: Record<string, unknown>) => request<MetadataProfile>('/metadata-profiles', { method: 'POST', body: JSON.stringify(body) }),
   deleteMetadataProfile: (id: number) => request<{ ok: boolean }>(`/metadata-profiles/${id}`, { method: 'DELETE' }),
@@ -770,9 +781,9 @@ export const api = {
     request<{ ok: boolean; path: string; format: string; replaced: boolean }>('/manual-import', {
       method: 'POST', body: JSON.stringify({ path, bookId }),
     }),
-  adoptOnDisk: (path: string, title?: string, authorName?: string) =>
+  adoptOnDisk: (body: { path: string; title?: string; authorName?: string; authorKey?: string; foreignId?: string; edition?: EditionChoice | null }) =>
     request<{ ok: boolean; bookId: number; title: string; author: string }>('/manual-import/new', {
-      method: 'POST', body: JSON.stringify({ path, title, authorName }),
+      method: 'POST', body: JSON.stringify(body),
     }),
 
   editions: (id: number, refresh = false) =>

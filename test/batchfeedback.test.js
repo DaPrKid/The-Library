@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { zipSync, strToU8 } from 'fflate';
 import { readEpubIdentity, readId3Identity, identifyFile } from '../server/identify.js';
-import { summariseEdition } from '../server/editionlist.js';
+import { summariseEdition, rankEditions, pickEdition } from '../server/editionlist.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shelfarr-batch-'));
 process.env.DATA_DIR = path.join(dir, 'data');
@@ -74,6 +74,19 @@ test('a tagged indexer is hidden from a book that does not share the tag', async
   assert.deepEqual(indexersForTags(indexers, [tag.id]).map((row) => row.name), ['open', 'audio']);
 });
 
+test('English ebook printings sort ahead of a foreign one and are the default', () => {
+  const editions = [
+    summariseEdition({ key: '/books/OL1M', title: 'Hobit ali Tja in spet nazaj', languages: [{ key: '/languages/slv' }], publishers: ['Mladinska'], publish_date: '2011', number_of_pages: 380, isbn_13: ['9789611111111'], covers: [1] }),
+    summariseEdition({ key: '/books/OL2M', title: 'The Hobbit', languages: [{ key: '/languages/eng' }], publishers: ['Harper'], publish_date: '1997', number_of_pages: 320, isbn_13: ['9780261102217'], covers: [2], physical_format: 'Paperback' }),
+    summariseEdition({ key: '/books/OL3M', title: 'The Hobbit', languages: [{ key: '/languages/eng' }], physical_format: 'Audiobook', covers: [3] }),
+  ];
+  const ranked = rankEditions(editions, { language: 'en', mediaType: 'ebook' });
+  assert.equal(ranked[0].sourceKey, 'OL2M');
+  assert.equal(pickEdition(editions, { language: 'en', mediaType: 'ebook' }).sourceKey, 'OL2M');
+  assert.equal(pickEdition([editions[0]], { language: 'en', mediaType: 'ebook' }), null);
+  assert.equal(rankEditions(editions, { language: 'en', mediaType: 'audiobook' })[0].sourceKey, 'OL3M');
+});
+
 test('an edition summary keeps the printing the add dialog shows', () => {
   const edition = summariseEdition({
     key: '/books/OL3404981M',
@@ -92,6 +105,23 @@ test('an edition summary keeps the printing the add dialog shows', () => {
   assert.equal(edition.pages, 1178);
   assert.equal(edition.language, 'en');
   assert.match(edition.coverUrl, /8314542/);
+});
+
+test('a tagged file is proposed from the catalogue, not left as a filename guess', async () => {
+  const { proposeMatch } = await import('../server/propose.js');
+  const proposal = await proposeMatch(
+    { title: 'Misery', author: 'Stephen King', source: 'epub', confidence: 0.92 },
+    {
+      search: async () => [{ foreignId: 'OL1W', title: 'Misery', authorName: 'Stephen King', authorKey: 'OL1A', coverUrl: '', releaseDate: null, overview: '' }],
+      editions: async () => [{ sourceKey: 'OL9M', title: 'Misery', publisher: 'Viking', year: '1987', language: 'en', isbn: '9780670813025', coverUrl: 'https://covers.openlibrary.org/b/id/1-L.jpg', pages: 310, publishDate: '1987', format: 'Hardcover', narrator: '', duration: '' }],
+    },
+  );
+  assert.equal(proposal.title, 'Misery');
+  assert.equal(proposal.authorName, 'Stephen King');
+  assert.equal(proposal.high, true);
+  assert.equal(proposal.edition.publisher, 'Viking');
+  const none = await proposeMatch({ title: '', author: '' }, { search: async () => [], editions: async () => [] });
+  assert.equal(none, null);
 });
 
 test('Calibre stays off until it is explicitly enabled', async () => {

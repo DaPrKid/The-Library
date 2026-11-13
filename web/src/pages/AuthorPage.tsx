@@ -271,11 +271,7 @@ export default function AuthorPage() {
       <section className="shelf-block">
         <header className="shelf-block-head">
           <h2>Series</h2>
-          <p className="muted small">
-            Series recorded for this author, including catalogue works you have not added.
-            Browsing them does not monitor or add them. A span such as 1–3 is one collected book, not separate volumes.
-            Edit a book when the catalogue left the series or the order blank.
-          </p>
+          <p className="muted small">Series from the catalogue, in reading order. Catalogue copies stay off your shelf until you monitor them.</p>
         </header>
         {series.length === 0 ? (
           <p className="muted small">No series is recorded yet. Refresh asks Open Library and Wikidata. Titles are not grouped by guessing from the name. Books without a series stay in the lists below.</p>

@@ -5,6 +5,7 @@ import type {
   MetadataProfile, PathMapping, QualityProfile, RootFolder, Settings,
 } from '../lib/api';
 import { Loading, Modal, toast, useApi } from '../components/ui';
+import { TagPicker } from '../components/TagPicker';
 import { MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
 
 export default function SettingsPage() {
@@ -481,6 +482,7 @@ function ProwlarrCard({ onSynced }: { onSynced: () => void }) {
 
 function IndexerModal({ indexer, onClose, onSaved }: { indexer: Indexer; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState<Indexer>(indexer);
+  const [tagIds, setTagIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
   const clients = useApi(() => api.clients(), []);
 
@@ -488,8 +490,8 @@ function IndexerModal({ indexer, onClose, onSaved }: { indexer: Indexer; onClose
     event.preventDefault();
     setSaving(true);
     try {
-      if (form.id) await api.updateIndexer(form.id, form);
-      else await api.createIndexer(form);
+      const saved = form.id ? await api.updateIndexer(form.id, form) : await api.createIndexer(form);
+      if (saved.id) await api.setEntityTags('indexer', saved.id, tagIds);
       toast('Indexer saved', 'success');
       onSaved();
       onClose();
@@ -565,6 +567,7 @@ function IndexerModal({ indexer, onClose, onSaved }: { indexer: Indexer; onClose
         )}
         <label className="field checkline"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
           <span>Enabled</span></label>
+        <TagPicker entity="indexer" id={form.id} value={tagIds} onChange={setTagIds} />
       </form>
     </Modal>
   );
@@ -634,6 +637,7 @@ function ClientSettings() {
 
 function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState<DownloadClient>(client);
+  const [tagIds, setTagIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
   const isRemote = form.type !== 'builtin';
   // Picking a type fills in its usual port instead of leaving the previous one.
@@ -648,8 +652,8 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
     event.preventDefault();
     setSaving(true);
     try {
-      if (form.id) await api.updateClient(form.id, form);
-      else await api.createClient(form);
+      const saved = form.id ? await api.updateClient(form.id, form) : await api.createClient(form);
+      if (saved.id) await api.setEntityTags('client', saved.id, tagIds);
       toast('Download client saved', 'success');
       onSaved();
       onClose();
@@ -707,6 +711,7 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
         </label>
         <label className="field checkline"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
           <span>Enabled</span></label>
+        <TagPicker entity="client" id={form.id} value={tagIds} onChange={setTagIds} />
       </form>
     </Modal>
   );
@@ -874,6 +879,7 @@ function RootFolders() {
 function ReleaseProfiles() {
   const { data, error, loading, reload } = useApi(() => api.releaseProfiles(), []);
   const [form, setForm] = useState({ name: '', required: '', excluded: '', preferred: '' });
+  const [tagIds, setTagIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
 
   const terms = (value: string) => value.split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
@@ -882,12 +888,13 @@ function ReleaseProfiles() {
     event.preventDefault();
     setSaving(true);
     try {
-      await api.createReleaseProfile({
+      const saved = await api.createReleaseProfile({
         name: form.name,
         required: terms(form.required),
         excluded: terms(form.excluded),
         preferred: terms(form.preferred),
       });
+      if (saved.id) await api.setEntityTags('release_profile', saved.id, tagIds);
       setForm({ name: '', required: '', excluded: '', preferred: '' });
       toast('Release profile saved', 'success');
       reload();
@@ -967,6 +974,7 @@ function ReleaseProfiles() {
           <input className="input" value={form.preferred} placeholder="retail:25, illustrated"
             onChange={(e) => setForm({ ...form, preferred: e.target.value })} />
         </label>
+        <TagPicker entity="release_profile" value={tagIds} onChange={setTagIds} />
         <div className="form-actions field-full">
           <button className="btn btn-primary" type="submit" disabled={saving}>
             {saving ? 'Saving…' : 'Add profile'}
@@ -982,6 +990,7 @@ function NotificationTargets() {
   const targets = useApi(() => api.notificationTargets(), []);
   const types = useApi(() => api.notificationTypes(), []);
   const [form, setForm] = useState({ name: '', type: 'gotify', url: '', token: '', events: '*', enabled: true });
+  const [tagIds, setTagIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
 
   const chosen = (types.data || []).find((entry: NotificationType) => entry.type === form.type);
@@ -990,8 +999,10 @@ function NotificationTargets() {
     event.preventDefault();
     setSaving(true);
     try {
-      await api.createNotificationTarget(form);
+      const saved = await api.createNotificationTarget(form);
+      if (saved.id) await api.setEntityTags('notification', saved.id, tagIds);
       setForm({ name: '', type: 'gotify', url: '', token: '', events: '*', enabled: true });
+      setTagIds([]);
       toast('Notification added', 'success');
       targets.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
@@ -1060,6 +1071,7 @@ function NotificationTargets() {
           <input className="input" value={form.events} onChange={(e) => setForm({ ...form, events: e.target.value })} placeholder="* or imported,downloadFailed" />
         </label>
         <p className="muted small field-full">{chosen?.hint}</p>
+        <TagPicker entity="notification" value={tagIds} onChange={setTagIds} />
         <div className="form-actions">
           <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : '+ Add notification'}</button>
         </div>

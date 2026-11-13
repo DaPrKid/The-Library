@@ -34,6 +34,7 @@ import {
   listImportSources, createImportSource, deleteImportSource, syncImportSource,
 } from './importlists.js';
 import { listCandidates, applyManualImport, adoptAsNew, importTargets, rematchBook } from './manual.js';
+import { proposeMatch } from './propose.js';
 import { readEpubCover } from './epub.js';
 import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './editions.js';
 import { grabRelease } from './grab.js';
@@ -989,8 +990,16 @@ api.post('/notification-targets/test', adminOnly, wrap(async (req, res) => {
 // ---------------- manual import ----------------
 api.get('/manual-import', wrap(async (_req, res) => {
   const { root, files } = await listCandidates();
-  res.json({ root, files, books: importTargets() });
+  const proposed = await Promise.all(files.map(async (file) => {
+    const proposal = await proposeMatch(file.identity || file.guess, { mediaType: file.mediaType }).catch(() => null);
+    return { ...file, proposal };
+  }));
+  res.json({ root, files: proposed, books: importTargets() });
 }));
+
+api.get('/tags/:entity/:id', (req, res) => {
+  res.json(tagsFor(req.params.entity, req.params.id));
+});
 
 api.post('/manual-import', adminOnly, wrap(async (req, res) => {
   res.json(await applyManualImport({ path: req.body?.path, bookId: req.body?.bookId }));
