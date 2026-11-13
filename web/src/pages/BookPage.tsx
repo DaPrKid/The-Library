@@ -328,19 +328,20 @@ function SeriesOnBook({ bookId }: { bookId: number }) {
       {books.length > 0 && (
         <div className="series-volumes">
           {books.map((item) => (
-            <Link key={item.id} to={`/book/${item.id}`} className="volume-card">
-              <Cover bookId={item.id} url={item.cover_url} title={item.title} size="md" />
-              <span className="volume-index">{seriesPositionLabel(item.series_index)}</span>
-              <span className="volume-title">{item.title}</span>
+            <article key={item.id} className="volume-card">
+              <Link to={`/book/${item.id}`} className="volume-link">
+                <Cover bookId={item.id} url={item.cover_url} title={item.title} size="md" />
+                <span className="volume-index">{seriesPositionLabel(item.series_index)}</span>
+                <span className="volume-title">{item.title}</span>
+              </Link>
               <span className={item.hasFile ? 'chip' : 'chip chip-quiet'}>{item.hasFile ? 'Owned' : item.monitored ? 'Missing' : 'Not in library'}</span>
               {!item.hasFile && (
-                <button className="btn btn-xs" type="button" onClick={async (event) => {
-                  event.preventDefault();
+                <button className="btn btn-xs" type="button" onClick={async () => {
                   await api.updateBook(item.id, { monitored: !item.monitored });
                   series.reload();
                 }}>{item.monitored ? 'Unmonitor' : 'Add'}</button>
               )}
-            </Link>
+            </article>
           ))}
         </div>
       )}

@@ -42,8 +42,8 @@ export async function searchAuthors(query) {
   }).filter((a) => a.foreignId && a.name);
 }
 
-export async function searchBooks(query) {
-  const url = `${OPEN_LIBRARY}/search.json?q=${encodeURIComponent(query)}&limit=15&fields=key,title,author_name,author_key,first_publish_year,cover_i,subject,edition_count`;
+export async function searchBooks(query, { limit = 15 } = {}) {
+  const url = `${OPEN_LIBRARY}/search.json?q=${encodeURIComponent(query)}&limit=${Math.min(40, Math.max(1, limit))}&fields=key,title,author_name,author_key,first_publish_year,cover_i,language,subject,edition_count`;
   const data = await fetchJson(url);
   return (data.docs || []).map((d) => ({
     foreignId: (d.key || '').replace(/^\/works\//, ''),
@@ -51,6 +51,7 @@ export async function searchBooks(query) {
     authorKey: d.author_key?.[0] || '',
     authorName: clean(d.author_name?.[0] || ''),      releaseDate: d.first_publish_year ? `${d.first_publish_year}-01-01` : null,
     coverUrl: d.cover_i ? `${COVERS}/b/id/${d.cover_i}-L.jpg` : '',
+    language: Array.isArray(d.language) ? d.language : [],
     overview: '',
   })).filter((b) => b.foreignId && b.title);
 }

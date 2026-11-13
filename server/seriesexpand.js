@@ -5,7 +5,7 @@
 import { all, get, run, now } from './db.js';
 import { getWorkDetails, searchBooks } from './metadata.js';
 import { normTitle, wikidataPenNames, wikidataSeriesRoster } from './sources.js';
-import { dedupeBooks, penNameByline } from './seriesroster.js';
+import { dedupeBooks, penNameByline, pickGapVolume } from './seriesroster.js';
 
 const OPEN_LIBRARY = 'https://openlibrary.org';
 const done = new Set();
@@ -150,6 +150,55 @@ export function assignDateOrder(authorId) {
   return updated;
 }
 
+/** Put a catalogue volume into a numbered hole when its year falls between the neighbours. */
+export async function fillIndexGaps(authorId) {
+  const author = get('SELECT name FROM authors WHERE id = ?', authorId);
+  if (!author) return 0;
+  const books = all(`SELECT title, series, series_index, series_by, release_date FROM books
+    WHERE author_id = ? AND series IS NOT NULL AND series != ''`, authorId);
+  const groups = new Map();
+  for (const book of books) {
+    const list = groups.get(book.series) || [];
+    list.push(book);
+    groups.set(book.series, list);
+  }
+  let added = 0;
+  for (const [series, list] of groups) {
+    const indexes = list
+      .map((book) => Number.parseInt(String(book.series_index || ''), 10))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    if (indexes.length < 2) continue;
+    const gaps = [];
+    for (let n = Math.min(...indexes); n <= Math.max(...indexes); n += 1) {
+      if (!indexes.includes(n)) gaps.push(n);
+    }
+    if (!gaps.length) continue;
+    const byline = list.find((book) => book.series_by)?.series_by || '';
+    const hits = [];
+    for (const query of [byline, `${series} ${byline || author.name}`]) {
+      if (!query) continue;
+      hits.push(...await searchBooks(query, { limit: 40 }).catch(() => []));
+    }
+    const working = [...list];
+    for (const gap of gaps) {
+      const pick = pickGapVolume(working, hits, gap);
+      if (!pick?.title) continue;
+      const created = upsertSeriesMember(authorId, {
+        foreignId: pick.foreignId || `gap-${normTitle(series)}-${gap}`,
+        title: pick.title,
+        series,
+        seriesIndex: pick.seriesIndex,
+        seriesBy: byline,
+        coverUrl: pick.coverUrl || '',
+        releaseDate: pick.releaseDate || null,
+      });
+      working.push({ title: pick.title, series_index: pick.seriesIndex, release_date: pick.releaseDate, series_by: byline });
+      if (created) added += 1;
+    }
+  }
+  return added;
+}
+
 /** A series published under a pseudonym is labeled with that name. */
 async function labelPenNameSeries(authorId, authorName) {
   const pens = await wikidataPenNames(authorName);
@@ -208,6 +257,7 @@ export async function ensureAuthorSeries(authorId, { force = false } = {}) {
   }
   collapseAuthorDuplicates(key);
   assignDateOrder(key);
+  await fillIndexGaps(key).catch(() => 0);
   await labelPenNameSeries(key, author.name).catch(() => {});
   return { expanded, added: expanded + fromWikidata, fromWikidata };
 }

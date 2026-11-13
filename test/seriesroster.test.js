@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { dedupeBooks, orderSeriesGroups, penNameByline, seriesHeading } from '../server/seriesroster.js';
+import { dedupeBooks, orderSeriesGroups, penNameByline, pickGapVolume, seriesHeading } from '../server/seriesroster.js';
 import { groupSeries, seriesHeading as shelfHeading } from '../web/src/lib/seriesGroups.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shelfarr-series-'));
@@ -55,6 +55,24 @@ test('a complete series stays in order, with companions and a pen name after', (
     { title: "Harry Potter and the Philosopher's Stone", authorName: 'J. K. Rowling' },
   ], ['Robert Galbraith'], "Harry Potter and the Philosopher's Stone"), '');
   assert.equal(seriesHeading('Harry Potter', 'J. K. Rowling', 'J. K. Rowling'), 'Harry Potter');
+});
+
+test('a publication year between neighbours fills the missing Strike volume', () => {
+  const books = [
+    { title: 'Troubled Blood', series_index: '5', release_date: '2020-09-15' },
+    { title: 'The Running Grave', series_index: '7', release_date: '2023-09-26' },
+  ];
+  const pick = pickGapVolume(books, [
+    { title: 'Sangre Turbia', foreignId: 'OL35349703W', releaseDate: '2021-01-01', coverUrl: '', language: ['spa'] },
+    { title: 'Ink Black Heart', foreignId: 'OL37953261W', releaseDate: '2022-01-01', coverUrl: '', language: ['eng'] },
+    { title: 'The Ink Black Heart', foreignId: 'OL28965062W', releaseDate: '2023-01-01', coverUrl: 'https://covers.openlibrary.org/b/id/15123655-L.jpg', language: ['eng'] },
+    { title: 'Iraq', foreignId: 'OL7006348W', releaseDate: '2004-01-01', coverUrl: '', language: ['eng'] },
+  ], 6);
+  assert.equal(pick.title, 'The Ink Black Heart');
+  assert.equal(pick.seriesIndex, '6');
+  assert.equal(pick.coverUrl, 'https://covers.openlibrary.org/b/id/15123655-L.jpg');
+  assert.equal(pick.releaseDate, '2022-01-01');
+  assert.equal(pickGapVolume([...books, { title: 'The Ink Black Heart', series_index: '6', release_date: '2022-01-01' }], [], 6), null);
 });
 
 test('the shelf shows one Silkworm and labels the pen-name series', () => {

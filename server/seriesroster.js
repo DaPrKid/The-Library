@@ -59,6 +59,65 @@ export function orderSeriesGroups(groups = []) {
   });
 }
 
+const yearOf = (value) => {
+  const match = String(value || '').match(/\d{4}/);
+  return match ? Number(match[0]) : 0;
+};
+
+/**
+ * A numbered series with a hole (5 then 7) can still gain the missing volume
+ * from another catalogue row whose publication year sits between its neighbours.
+ * Records that share a title keep the earliest year and any cover.
+ */
+export function pickGapVolume(books = [], hits = [], gap) {
+  const indexOf = (book) => {
+    const n = Number.parseInt(String(book?.series_index ?? ''), 10);
+    return Number.isInteger(n) ? n : null;
+  };
+  if ((books || []).some((book) => indexOf(book) === gap)) return null;
+  const prev = yearOf((books || []).find((book) => indexOf(book) === gap - 1)?.release_date);
+  const next = yearOf((books || []).find((book) => indexOf(book) === gap + 1)?.release_date);
+  if (!prev && !next) return null;
+  const taken = new Set((books || []).map((book) => normTitle(book.title)));
+  const merged = new Map();
+  for (const hit of hits || []) {
+    const key = normTitle(hit?.title);
+    const year = yearOf(hit?.releaseDate);
+    const langs = Array.isArray(hit?.language) ? hit.language : [];
+    const english = langs.includes('eng');
+    if (!key || taken.has(key) || !year) continue;
+    if (langs.length && !english) continue;
+    const current = merged.get(key);
+    if (!current) {
+      merged.set(key, {
+        title: hit.title, foreignId: hit.foreignId || '', coverUrl: hit.coverUrl || '', year, english,
+      });
+      continue;
+    }
+    const title = String(hit.title || '').length > String(current.title).length ? hit.title : current.title;
+    const coverUrl = current.coverUrl || hit.coverUrl || '';
+    merged.set(key, {
+      title,
+      coverUrl,
+      english: current.english || english,
+      foreignId: !current.coverUrl && hit.coverUrl ? (hit.foreignId || current.foreignId) : current.foreignId,
+      year: Math.min(current.year, year),
+    });
+  }
+  const fit = [...merged.values()]
+    .filter((item) => (!prev || item.year > prev) && (!next || item.year < next))
+    .sort((a, b) => (a.english === b.english ? 0 : a.english ? -1 : 1) || a.year - b.year);
+  if (!fit.length) return null;
+  const pick = fit[0];
+  return {
+    title: pick.title,
+    foreignId: pick.foreignId,
+    coverUrl: pick.coverUrl,
+    releaseDate: `${pick.year}-01-01`,
+    seriesIndex: String(gap),
+  };
+}
+
 /** The pen name on a search hit for this volume, when it is one of the author's pseudonyms. */
 export function penNameByline(hits, penNames, title) {
   const wanted = normTitle(title);

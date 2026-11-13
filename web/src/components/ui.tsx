@@ -145,24 +145,35 @@ export function Cover({ url, bookId, title, size = 'md' }: {
   const planKey = plan.join('\n');
   const [stage, setStage] = useState(0);
   const [seen, setSeen] = useState(planKey);
+  const [ready, setReady] = useState(false);
   if (seen !== planKey) {
     const step = coverStep(plan, stage, { previousPlan: seen.split('\n').filter(Boolean) });
     setSeen(planKey);
+    setReady(false);
     if (step.index !== stage) setStage(step.index);
   }
   const src = plan[stage];
-  if (src) {
-    return (
+  useEffect(() => { setReady(false); }, [src]);
+  const placeholder = (
+    <div className={`cover cover-${size} cover-fallback`} role="img" aria-label={`No cover for ${title}`}>No cover</div>
+  );
+  if (!src) return placeholder;
+  return (
+    <div className={`cover-frame cover-${size}`}>
+      {placeholder}
       <img
         key={src}
-        className={`cover cover-${size}`}
+        className={`cover cover-${size} cover-photo${ready ? '' : ' is-pending'}`}
         src={src}
         alt={`Cover of ${title}`}
-        onError={() => setStage((current) => coverStep(plan, current, { failed: true }).index)}
+        onLoad={() => setReady(true)}
+        onError={() => {
+          setReady(false);
+          setStage((current) => coverStep(plan, current, { failed: true }).index);
+        }}
       />
-    );
-  }
-  return <div className={`cover cover-${size} cover-fallback`} role="img" aria-label={`No cover for ${title}`}>No cover</div>;
+    </div>
+  );
 }
 
 export function Spinner() {
