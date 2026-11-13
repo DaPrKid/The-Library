@@ -12,7 +12,7 @@ process.env.EMBED_METADATA = '0';
 
 const { run, get, now } = await import('../server/db.js');
 const { pickEditionCover } = await import('../server/metadata.js');
-const { resolveCover, repairCovers } = await import('../server/covers.js');
+const { resolveCover, repairCovers, coverForLanguage } = await import('../server/covers.js');
 
 const cover = (id) => `https://covers.openlibrary.org/b/id/${id}-L.jpg`;
 
@@ -27,6 +27,29 @@ const addBook = (foreignId, coverUrl = '', locked = false) => Number(run(
   authorId, foreignId, 'The Return of the King', 'return of the king', '1955-01-01', '', coverUrl,
   1, 'wanted', now(), locked ? 1 : 0
 ).lastInsertRowid);
+
+test('a known foreign jacket is not used for an English book', () => {
+  assert.equal(coverForLanguage('https://covers.example/pt.jpg', 'pt', 'en'), '');
+  assert.equal(coverForLanguage('https://covers.example/en.jpg', 'en', 'en'), 'https://covers.example/en.jpg');
+  assert.equal(coverForLanguage('https://covers.example/unknown.jpg', '', 'en'), 'https://covers.example/unknown.jpg');
+});
+
+test('an English jacket wins over a Portuguese one for the same work', () => {
+  const editions = [
+    { title: 'Dia da Ceifa', covers: [11], languages: [{ key: '/languages/por' }], publishers: ['Presença'], publish_date: '2026' },
+    { title: 'Threshing Day', covers: [22], languages: [{ key: '/languages/eng' }], publishers: ['Red Tower'], publish_date: '2023' },
+  ];
+  assert.equal(pickEditionCover(editions, 'en', 'Threshing Day'), cover(22));
+  assert.equal(pickEditionCover(editions, '', 'Threshing Day'), cover(22));
+});
+
+test('an untitled language still prefers the edition named like the book', () => {
+  const editions = [
+    { title: 'Dia da Ceifa', covers: [11], publish_date: '2026' },
+    { title: 'Threshing Day (Wing and Claw Collection)', covers: [22], publish_date: '2026' },
+  ];
+  assert.equal(pickEditionCover(editions, 'en', 'Threshing Day'), cover(22));
+});
 
 test('a cover comes from a printing in the book’s own language', () => {
   const editions = [

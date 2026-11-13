@@ -216,7 +216,7 @@ export function MaintenanceSettings() {
           <>
             <dl className="detail-list">
               <div><dt>Version</dt><dd>{info.version}</dd></div>
-              <div><dt>Library</dt><dd>{info.library.books} books · {info.library.files} files · {info.library.authors} authors</dd></div>
+              <div><dt>Library</dt><dd>{info.library.books} on the shelf{info.library.catalogue ? ` · ${info.library.catalogue} catalogue only` : ''} · {info.library.files} files · {info.library.authors} authors</dd></div>
               <div><dt>Database</dt><dd>{formatBytes(info.database.size)} at {info.database.path}</dd></div>
               {info.persistence && (
                 <div>

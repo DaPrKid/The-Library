@@ -54,7 +54,6 @@ export default function SettingsPage() {
         <>
           <RootFolders />
           <GeneralSettings part="media" />
-          <PermissionsNote />
         </>
       )}
       {tab === 'profiles' && (
@@ -415,9 +414,9 @@ function GeneralSettings({ part }: { part: 'media' | 'profiles' | 'downloads' | 
       </>
       )}
 
-      <div className="form-actions">
+      {part === 'media' && <PermissionsNote />}
+      <div className="form-actions settings-savebar">
         <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
-        {form.dataFolder && <span className="muted small">Database: {form.dataFolder}/shelfarr.db</span>}
       </div>
     </form>
   );

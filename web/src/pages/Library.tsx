@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, formatBytes, yearOf } from '../lib/api';
+import { api, formatBytes } from '../lib/api';
+import { cardLine } from '../lib/cardLine.js';
 import type { Author, Book, ManualCandidate } from '../lib/api';
 import { AddAuthor } from '../components/AddAuthor';
 import { AddBook } from '../components/AddBook';
@@ -110,7 +111,7 @@ export default function Library() {
                 </Link>
                 <div className="book-meta">
                   <Link to={`/book/${book.id}`} className="book-title" title={book.title}>{book.title}</Link>
-                  <div className="muted small">{book.author_name}{book.release_date ? ` · ${yearOf(book.release_date)}` : ''}</div>
+                  <div className="muted small">{cardLine(book)}</div>
                   <div className="book-footer">
                     {book.enrichment_status === 'pending'
                       ? <span className="chip chip-warn">Updating details</span>

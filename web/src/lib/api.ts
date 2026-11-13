@@ -499,7 +499,7 @@ export interface SystemStatus {
   version: string;
   database: { path: string; size: number };
   disk: { free: number; total: number } | null;
-  library: { authors: number; books: number; files: number; blocklisted: number };
+  library: { authors: number; books: number; catalogue?: number; files: number; blocklisted: number };
   queue: { active: number; failed: number; stuck: number };
   recentProblems: { event_type: string; title: string; message: string; created_at: string }[];
   backfill: BackfillState;
@@ -864,4 +864,5 @@ export function relativeTime(value?: string | null): string {
   return `${days}d ago`;
 }
 
-export const yearOf = (date?: string | null) => (date ? date.slice(0, 4) : '');
+export const yearOf = (date?: string | null) => (date ? String(date).slice(0, 4) : '');
+export { cardLine } from './cardLine.js';

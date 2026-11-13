@@ -256,32 +256,42 @@ const editionLanguage = (edition) => {
  * with no language yet is one Shelfarr has not placed. Returns null when no
  * printing has a scan.
  */
-export function bestCoveredEdition(editions = [], language = '') {
+const looseTitle = (value) => String(value || '').toLowerCase().replace(/^(the|a|an)\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+export function bestCoveredEdition(editions = [], language = '', title = '') {
   const want = String(language || '').trim().slice(0, 2).toLowerCase() || 'en';
+  const wantedTitle = looseTitle(title);
   const ranked = [];
   for (const edition of editions) {
     const coverId = editionCoverId(edition);
     if (!coverId) continue;
     const lang = editionLanguage(edition);
+    const named = looseTitle(edition.title);
     ranked.push({
       edition,
       // A printing with no language recorded is a guess, and one known to be in
       // another language is worse than no guess at all.
       language: !lang ? 1 : (lang === want ? 2 : 0),
+      // "Dia da Ceifa" must not beat "Threshing Day" when the book is the English title.
+      title: wantedTitle && (named === wantedTitle || named.startsWith(`${wantedTitle} `)) ? 1 : 0,
       complete: (edition.isbn_13?.length || edition.isbn_10?.length ? 1 : 0)
         + (edition.publishers?.length ? 1 : 0)
         + (edition.number_of_pages ? 1 : 0),
       year: Number(String(edition.publish_date || '').match(/\d{4}/)?.[0]) || 0,
     });
   }
-  ranked.sort((a, b) => b.language - a.language || b.complete - a.complete
+  ranked.sort((a, b) => b.language - a.language || b.title - a.title || b.complete - a.complete
     || b.year - a.year || editionCoverId(a.edition) - editionCoverId(b.edition));
-  return ranked[0]?.edition || null;
+  const best = ranked[0];
+  if (!best) return null;
+  // A known foreign jacket loses when any printing in the requested language has a scan.
+  if (best.language === 0 && ranked.some((item) => item.language === 2)) return ranked.find((item) => item.language === 2).edition;
+  return best.edition;
 }
 
 /** That printing's cover, at Open Library's large size; '' when it has none. */
-export function pickEditionCover(editions = [], language = '') {
-  const edition = bestCoveredEdition(editions, language);
+export function pickEditionCover(editions = [], language = '', title = '') {
+  const edition = bestCoveredEdition(editions, language, title);
   const coverId = edition ? editionCoverId(edition) : null;
   return coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '';
 }
@@ -291,7 +301,7 @@ export function pickEditionCover(editions = [], language = '') {
  * is, its ISBN and language. Open Library keeps these on `/editions`, so the
  * best-covered printing is picked and merged, and its scan becomes the cover.
  */
-export async function getWorkEdition(workKey, { language = '' } = {}) {
+export async function getWorkEdition(workKey, { language = '', title = '' } = {}) {
   const key = String(workKey || '').replace(/^\/works\//, '');
   if (!key || /^local-/.test(key)) return null;
   const data = await fetchJson(`${OPEN_LIBRARY}/works/${key}/editions.json?limit=100`).catch(() => null);
@@ -307,7 +317,7 @@ export async function getWorkEdition(workKey, { language = '' } = {}) {
     + ((edition.isbn_13?.length || edition.isbn_10?.length) ? 2 : 0)
     + (edition.languages?.length ? 1 : 0)
     + (edition.publish_date ? 1 : 0);
-  const best = bestCoveredEdition(editions, language)
+  const best = bestCoveredEdition(editions, language, title)
     || [...editions].sort((a, b) => score(b) - score(a))[0];
 
   const isbn = best.isbn_13?.[0] || best.isbn_10?.[0] || '';
@@ -318,7 +328,7 @@ export async function getWorkEdition(workKey, { language = '' } = {}) {
     isbn: clean(String(isbn)),
     language: LANGUAGE_CODES[languageKey] || clean(languageKey).slice(0, 2),
     publishDate: normalizeDate(clean(best.publish_date || '')),
-    coverUrl: pickEditionCover(editions, language),
+    coverUrl: pickEditionCover(editions, language, title),
   };
 }
 

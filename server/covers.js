@@ -4,7 +4,7 @@
 // "best" edition is not used. A book with no designated edition keeps whatever
 // cover it already has and is not assigned a new one.
 import { all, get, run } from './db.js';
-import { getWorkDetails, searchBooks } from './metadata.js';
+import { getWorkDetails, getWorkEdition, searchBooks } from './metadata.js';
 import { openLibraryIsbnCover, googleIsbnCover } from './editionlist.js';
 import { pickSearchHit } from './repair.js';
 
@@ -15,19 +15,35 @@ const BUDGET_MS = Number(process.env.COVER_BUDGET_MS || 60000);
 const CHECK_MS = Number(process.env.COVER_CHECK_MS || 1_800_000);
 const START_DELAY_MS = Number(process.env.COVER_START_DELAY_MS || 60000);
 
-async function searchCover(title, author, seriesBy = '') {
+/** A jacket in another language is not used when this shelf asked for a language. */
+export function coverForLanguage(coverUrl, language, want = 'en') {
+  if (!coverUrl) return '';
+  const lang = String(language || '').trim().toLowerCase().slice(0, 2);
+  const preferred = String(want || 'en').trim().toLowerCase().slice(0, 2) || 'en';
+  if (lang && lang !== preferred) return '';
+  return coverUrl;
+}
+
+async function searchCover(title, author, seriesBy = '', language = 'en') {
   const wanted = String(title || '').trim();
   if (!wanted) return '';
+  const want = language || 'en';
   const hits = await searchBooks(`${wanted} ${author || ''}`.trim()).catch(() => []);
-  const hit = pickSearchHit({ title: wanted, author_name: author, series_by: seriesBy }, hits.filter((item) => item.coverUrl));
-  if (hit?.coverUrl) return hit.coverUrl;
+  const hit = pickSearchHit({ title: wanted, author_name: author, series_by: seriesBy }, hits);
+  if (hit?.foreignId) {
+    const edition = await getWorkEdition(hit.foreignId, { language: want, title: wanted }).catch(() => null);
+    const chosen = coverForLanguage(edition?.coverUrl, edition?.language, want);
+    if (chosen) return chosen;
+  }
   try {
-    const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(`intitle:${wanted}${author ? ` inauthor:${author}` : ''}`)}&maxResults=1`;
+    const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(`intitle:${wanted}${author ? ` inauthor:${author}` : ''}`)}&langRestrict=${encodeURIComponent(want)}&maxResults=1`;
     const res = await fetch(url, { signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'Shelfarr/1.0' } });
     if (!res.ok) return '';
     const data = await res.json();
-    const thumb = data.items?.[0]?.volumeInfo?.imageLinks?.thumbnail || '';
-    return String(thumb).replace(/^http:/, 'https:');
+    const info = data.items?.[0]?.volumeInfo;
+    const bookLanguage = String(info?.language || '').toLowerCase().slice(0, 2);
+    const thumb = info?.imageLinks?.thumbnail || '';
+    return coverForLanguage(String(thumb).replace(/^http:/, 'https:'), bookLanguage, want);
   } catch {
     return '';
   }
@@ -75,7 +91,7 @@ export async function resolveCover(bookId, { workDetails = getWorkDetails, findC
       run('UPDATE books SET cover_checked = 1 WHERE id = ?', book.id);
       return { changed: false, coverUrl: previous, previous, reason: 'kept' };
     }
-    const coverUrl = (await isbnCover()) || (await findCover(book.title, authorName, book.series_by)) || '';
+    const coverUrl = (await isbnCover()) || (await findCover(book.title, authorName, book.series_by, book.language || 'en')) || '';
     if (coverUrl) {
       run('UPDATE books SET cover_url = ?, cover_checked = 1 WHERE id = ?', coverUrl, book.id);
       return { changed: coverUrl !== previous, coverUrl, previous, reason: 'updated' };
@@ -98,7 +114,10 @@ export async function resolveCover(bookId, { workDetails = getWorkDetails, findC
     current: previous,
   });
   if (!coverUrl) {
-    coverUrl = (await isbnCover()) || (await findCover(book.title, authorName, book.series_by)) || details?.workCoverUrl || '';
+    coverUrl = (await isbnCover())
+      || (await findCover(book.title, authorName, book.series_by, book.language || 'en'))
+      || coverForLanguage(details?.workCoverUrl, '', book.language || 'en')
+      || '';
   }
   const changed = !!coverUrl && coverUrl !== previous;
   if (coverUrl) run('UPDATE books SET cover_url = ?, cover_checked = 1 WHERE id = ?', coverUrl, book.id);

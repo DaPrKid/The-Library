@@ -97,6 +97,17 @@ function bookRow(book) {
   };
 }
 
+/** Books on the shelf: a file is in the library, or the book is monitored. Catalogue-only rows are not included. */
+export function shelfBookCount() {
+  return Number(get(`SELECT COUNT(*) AS n FROM books b
+    WHERE b.monitored = 1 OR EXISTS (SELECT 1 FROM book_files f WHERE f.book_id = b.id)`).n || 0);
+}
+
+export function catalogueBookCount() {
+  return Number(get(`SELECT COUNT(*) AS n FROM books b
+    WHERE b.monitored = 0 AND NOT EXISTS (SELECT 1 FROM book_files f WHERE f.book_id = b.id)`).n || 0);
+}
+
 const bookWithFile = `
   SELECT b.*, a.name AS author_name,
     f.path AS file_path, f.size AS file_size, f.format AS file_format, f.added_at AS file_added_at
@@ -112,7 +123,8 @@ api.get('/health', (_req, res) => {
     persistence: persistenceReport(),
     counts: {
       authors: get('SELECT COUNT(*) AS n FROM authors').n,
-      books: get('SELECT COUNT(*) AS n FROM books').n,
+      books: shelfBookCount(),
+      catalogue: catalogueBookCount(),
       files: get('SELECT COUNT(*) AS n FROM book_files').n,
       queued: get("SELECT COUNT(*) AS n FROM queue WHERE status IN ('queued','downloading')").n,
     },
@@ -1198,7 +1210,8 @@ api.get('/system/status', (_req, res) => {
     disk,
     library: {
       authors: get('SELECT COUNT(*) AS n FROM authors').n,
-      books: get('SELECT COUNT(*) AS n FROM books').n,
+      books: shelfBookCount(),
+      catalogue: catalogueBookCount(),
       files: get('SELECT COUNT(*) AS n FROM book_files').n,
       blocklisted: get('SELECT COUNT(*) AS n FROM blocklist').n,
     },
