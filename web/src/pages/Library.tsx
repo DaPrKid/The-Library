@@ -5,6 +5,7 @@ import { cardLine } from '../lib/cardLine.js';
 import type { Author, Book, ManualCandidate } from '../lib/api';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { Cover, Empty, Loading, Modal, StatusBadge, toast } from '../components/ui';
+import { Action, ActionBar } from '../components/ActionBar';
 import { useApi } from '../components/ui';
 
 export default function Library() {
@@ -120,92 +121,94 @@ export default function Library() {
 
   return (
     <div className="page">
-      <div className="library-toolbar">
+      <div className="command-row">
         <div className="segment" role="group" aria-label="Shelf">
           <button type="button" className={media === 'audiobook' ? 'is-on' : ''} onClick={() => setMedia('audiobook')}>Audiobooks</button>
           <button type="button" className={media === 'ebook' ? 'is-on' : ''} onClick={() => setMedia('ebook')}>eBooks</button>
           <button type="button" className={media === 'all' ? 'is-on' : ''} onClick={() => setMedia('all')}>All</button>
         </div>
-        <button className="tool" type="button" disabled={!!working} onClick={() => runJob('update', async () => {
-          const res = await api.runAuthorRefresh();
-          return res.skipped || `Checked ${res.checked} author(s)`;
-        })}>Update all</button>
-        <button className="tool" type="button" disabled={!!working} onClick={() => runJob('rss', async () => {
-          const res = await api.runRssSync();
-          return res.skipped || `RSS checked ${res.checked}, grabbed ${res.grabbed}`;
-        })}>RSS sync</button>
-        <button className="tool" type="button" disabled={!!working} onClick={() => runJob('search', async () => {
-          const res = await api.runAutoSearch(8);
-          return res.skipped || `Searched ${res.searched}, grabbed ${res.grabbed}`;
-        })}>Search all</button>
-        <div className="filter-menu">
-          <button className="tool" type="button" onClick={() => setMenu(menu === 'index' ? null : 'index')}>Book index</button>
-          {menu === 'index' && (
-            <div className="popover letter-index" role="menu">
-              {letters.length === 0 && <span className="muted small">No books</span>}
-              {letters.map((letter) => (
-                <a key={letter} href={`#letter-${letter}`} onClick={() => setMenu(null)}>{letter}</a>
-              ))}
+        <ActionBar
+          extra={<>
+            <div className="filter-menu">
+              <Action label="Index" icon="index" pressed={menu === 'index'} onClick={() => setMenu(menu === 'index' ? null : 'index')} />
+              {menu === 'index' && (
+                <div className="popover letter-index" role="menu">
+                  {letters.length === 0 && <span className="muted small">No books</span>}
+                  {letters.map((letter) => <a key={letter} href={`#letter-${letter}`} onClick={() => setMenu(null)}>{letter}</a>)}
+                </div>
+              )}
             </div>
-          )}
-        </div>
-        <button className={selecting ? 'tool is-on' : 'tool'} type="button" onClick={() => {
-          setSelecting((on) => !on);
-          setSelected(selecting ? [] : shelf.map((book) => book.id));
-        }}>{selecting ? 'Clear selection' : 'Select all'}</button>
-        <div className="filter-menu">
-          <button className="tool" type="button" onClick={() => setMenu(menu === 'options' ? null : 'options')}>Options</button>
-          {menu === 'options' && (
-            <div className="popover" role="menu">
-              {(['sm', 'md', 'lg'] as const).map((size) => (
-                <button key={size} type="button" className={posterSize === size ? 'popover-item is-selected' : 'popover-item'}
-                  onClick={() => { setPosterSize(size); setMenu(null); }}>Poster {size}</button>
-              ))}
+            <div className="filter-menu">
+              <Action label="View" icon="view" pressed={menu === 'view'} onClick={() => setMenu(menu === 'view' ? null : 'view')} />
+              {menu === 'view' && (
+                <div className="popover" role="menu">
+                  {(['posters', 'table', 'overview'] as const).map((id) => (
+                    <button key={id} type="button" className={view === id ? 'popover-item is-selected' : 'popover-item'}
+                      onClick={() => { setView(id); setMenu(null); }}>{id}</button>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
-        </div>
-        <div className="filter-menu">
-          <button className="tool" type="button" onClick={() => setMenu(menu === 'view' ? null : 'view')}>View</button>
-          {menu === 'view' && (
-            <div className="popover" role="menu">
-              {(['posters', 'table', 'overview'] as const).map((id) => (
-                <button key={id} type="button" className={view === id ? 'popover-item is-selected' : 'popover-item'}
-                  onClick={() => { setView(id); setMenu(null); }}>{id}</button>
-              ))}
+            <div className="filter-menu">
+              <Action label="Options" icon="options" pressed={menu === 'options'} onClick={() => setMenu(menu === 'options' ? null : 'options')} />
+              {menu === 'options' && (
+                <div className="popover" role="menu">
+                  {(['sm', 'md', 'lg'] as const).map((size) => (
+                    <button key={size} type="button" className={posterSize === size ? 'popover-item is-selected' : 'popover-item'}
+                      onClick={() => { setPosterSize(size); setMenu(null); }}>Poster {size}</button>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
-        </div>
-        <div className="filter-menu">
-          <button className="tool" type="button" onClick={() => setMenu(menu === 'sort' ? null : 'sort')}>Sort</button>
-          {menu === 'sort' && (
-            <div className="popover" role="menu">
-              {(['title', 'author', 'date', 'size'] as const).map((id) => (
-                <button key={id} type="button" className={sortKey === id ? 'popover-item is-selected' : 'popover-item'}
-                  onClick={() => { setSortKey(id); setMenu(null); }}>{id}</button>
-              ))}
+            <div className="filter-menu">
+              <Action label="Sort" icon="sort" pressed={menu === 'sort'} onClick={() => setMenu(menu === 'sort' ? null : 'sort')} />
+              {menu === 'sort' && (
+                <div className="popover" role="menu">
+                  {(['title', 'author', 'date', 'size'] as const).map((id) => (
+                    <button key={id} type="button" className={sortKey === id ? 'popover-item is-selected' : 'popover-item'}
+                      onClick={() => { setSortKey(id); setMenu(null); }}>{id}</button>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
-        </div>
-        <div className="filter-menu">
-          <button className={filterOpen ? 'btn icon-btn active' : 'btn icon-btn'} type="button" aria-label="Filter library" title="Filter" aria-expanded={filterOpen}
-            onClick={() => setFilterOpen((open) => !open)}>
-            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M1.5 2.5h13l-5 6.1V13l-3 1.3V8.6l-5-6.1z" /></svg>
+            <Action label="Files" icon="files" onClick={() => setImporting(true)} />
+          </>}
+        >
+          <Action label="Update" icon="refresh" disabled={!!working} onClick={() => runJob('update', async () => {
+            const res = await api.runAuthorRefresh();
+            return res.skipped || `Checked ${res.checked} author(s)`;
+          })} />
+          <Action label="RSS" icon="rss" disabled={!!working} onClick={() => runJob('rss', async () => {
+            const res = await api.runRssSync();
+            return res.skipped || `RSS checked ${res.checked}, grabbed ${res.grabbed}`;
+          })} />
+          <Action label="Search" icon="search" disabled={!!working} onClick={() => runJob('search', async () => {
+            const res = await api.runAutoSearch(8);
+            return res.skipped || `Searched ${res.searched}, grabbed ${res.grabbed}`;
+          })} />
+          <span className="action-divider" />
+          <Action label={selecting ? 'Clear' : 'Select'} icon="select" pressed={selecting} onClick={() => {
+            setSelecting((on) => !on);
+            setSelected(selecting ? [] : shelf.map((book) => book.id));
+          }} />
+          <span className="action-divider" />
+          <div className="filter-menu">
+            <Action label="Filter" icon="filter" pressed={filterOpen || shelfFilter !== 'all'} onClick={() => setFilterOpen((open) => !open)} />
             {shelfFilter !== 'all' && <span className="filter-dot" />}
-          </button>
-          {filterOpen && (
-            <div className="popover" role="menu" aria-label="Shelf filter">
-              {([
-                ['all', 'All on shelf'],
-                ['available', 'Available'],
-                ['missing', 'Missing'],
-              ] as const).map(([id, label]) => (
-                <button key={id} type="button" role="menuitem" className={shelfFilter === id ? 'popover-item is-selected' : 'popover-item'}
-                  onClick={() => { setShelfFilter(id); setFilterOpen(false); }}>{label}</button>
-              ))}
-            </div>
-          )}
-        </div>
-        <button className="tool" type="button" onClick={() => setImporting(true)}>Files on disk</button>
+            {filterOpen && (
+              <div className="popover" role="menu" aria-label="Shelf filter">
+                {([
+                  ['all', 'All on shelf'],
+                  ['available', 'Available'],
+                  ['missing', 'Missing'],
+                ] as const).map(([id, label]) => (
+                  <button key={id} type="button" role="menuitem" className={shelfFilter === id ? 'popover-item is-selected' : 'popover-item'}
+                    onClick={() => { setShelfFilter(id); setFilterOpen(false); }}>{label}</button>
+                ))}
+              </div>
+            )}
+          </div>
+        </ActionBar>
       </div>
 
       <div className="tabs">

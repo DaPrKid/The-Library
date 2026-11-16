@@ -60,11 +60,12 @@ export function HeaderSearch() {
   }, []);
 
   const q = value.trim().toLowerCase();
-  const shelfBooks = books.filter((book) => (book.hasFile || book.monitored)
-    && `${book.title} ${book.author_name}`.toLowerCase().includes(q)).slice(0, 6);
+  const keyOf = (title?: string, author?: string) => `${(title || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}|${(author || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
+  const shelfBooks = books.filter((book) => `${book.title} ${book.author_name}`.toLowerCase().includes(q)).slice(0, 6);
   const shelfAuthors = authors.filter((author) => author.name.toLowerCase().includes(q)).slice(0, 4);
-  const owned = new Set(books.map((book) => book.foreign_id).filter(Boolean));
-  const addNew = catalogue.filter((hit) => !owned.has(hit.foreignId)).slice(0, 6);
+  const ownedIds = new Set(books.map((book) => book.foreign_id).filter(Boolean));
+  const ownedKeys = new Set(books.map((book) => keyOf(book.title, book.author_name)));
+  const addNew = catalogue.filter((hit) => !ownedIds.has(hit.foreignId) && !ownedKeys.has(keyOf(hit.title, hit.authorName))).slice(0, 6);
   const show = open && q.length >= 2;
 
   return (

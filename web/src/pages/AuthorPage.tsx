@@ -4,7 +4,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ManualImport } from './Library';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book } from '../lib/api';
-import { Cover, Loading, Prose, StatusBadge, Toggle, toast, useApi } from '../components/ui';
+import { Cover, Loading, Prose, StatusBadge, toast, useApi } from '../components/ui';
+import { Action, ActionBar, Icon, Stars } from '../components/ActionBar';
 import { groupSeries, seriesHeading, seriesPositionLabel, volumeTitle } from '../lib/seriesGroups.js';
 import { ReleaseSearch } from '../components/AddAuthor';
 
@@ -304,16 +305,22 @@ export default function AuthorPage() {
   return (
     <div className="page">
       <nav className="breadcrumb"><Link to="/">Library</Link> <span>/</span> <span>{data.name}</span></nav>
-      <div className="entity-toolbar">
-        <button className="tool" type="button" disabled={busy} onClick={refreshBibliography}>Refresh & scan</button>
-        <button className="tool" type="button" disabled={busy} onClick={searchMonitored}>Search monitored</button>
-        <button className="tool" type="button" disabled={busy} onClick={previewRename}>Preview rename</button>
-        <button className="tool" type="button" onClick={() => setImporting(true)}>Manual import</button>
-        <button className="tool" type="button" disabled={busy} onClick={toggleAuthor}>{data.monitored ? 'Monitored' : 'Not monitored'}</button>
-        <button className="tool" type="button" onClick={() => setEditing(true)}>Edit</button>
-        <button className="tool" type="button" disabled={busy} onClick={removeAuthor}>Delete</button>
-        <button className={bulk ? 'tool is-on' : 'tool'} type="button" onClick={() => setBulk((on) => !on)}>Book editor</button>
-        <button className="tool" type="button" onClick={() => setCollapsed({})}>Expand all</button>
+      <div className="command-row">
+        <ActionBar
+          extra={<>
+            <Action label="Rename" icon="rename" disabled={busy} onClick={previewRename} />
+            <Action label="Import" icon="import" onClick={() => setImporting(true)} />
+            <Action label="Editor" icon="book" pressed={bulk} onClick={() => setBulk((on) => !on)} />
+            <Action label="Expand" icon="expand" onClick={() => setCollapsed({})} />
+          </>}
+        >
+          <Action label="Refresh" icon="refresh" disabled={busy} onClick={refreshBibliography} />
+          <Action label="Search" icon="search" disabled={busy} onClick={searchMonitored} />
+          <span className="action-divider" />
+          <Action label={data.monitored ? 'Monitored' : 'Monitor'} icon="monitor" pressed={data.monitored} disabled={busy} onClick={toggleAuthor} />
+          <Action label="Edit" icon="edit" onClick={() => setEditing(true)} />
+          <Action label="Delete" icon="trash" disabled={busy} onClick={removeAuthor} />
+        </ActionBar>
         <span className="nav-arrows">
           <button type="button" className="btn icon-btn" aria-label="Previous author" disabled={!previous} onClick={() => previous && navigate(`/author/${previous.id}`)}>←</button>
           <button type="button" className="btn icon-btn" aria-label="Library" onClick={() => navigate('/')}>↑</button>
@@ -321,14 +328,16 @@ export default function AuthorPage() {
         </span>
       </div>
 
-      <header className="entity-hero">
+      <header className="hero-card">
+        {data.image_url && <div className="hero-backdrop" style={{ backgroundImage: `url(${data.image_url})` }} />}
+        <div className="hero-shade" />
         {data.image_url ? <img className="author-avatar author-avatar-lg" src={data.image_url} alt="" /> :
           <div className="author-avatar author-avatar-lg author-avatar-fallback">{initials}</div>}
-        <div>
+        <div className="hero-copy">
           <h1>{data.name}</h1>
           <div className="chip-row">
             <span className="chip">{rootPath}</span>
-            <span className="chip">{formatBytes(bytes)}</span>
+            {bytes > 0 && <span className="chip">{formatBytes(bytes)}</span>}
             <span className="chip">{media === 'audiobook' ? 'Audiobook' : 'E-book'}</span>
             <span className="chip">{data.monitored ? 'Monitored' : 'Not monitored'}</span>
             <span className="chip">{data.monitored ? 'Active' : 'Paused'}</span>
@@ -396,11 +405,11 @@ export default function AuthorPage() {
                   <td><Link to={`/book/${book.id}`}>{book.title}</Link></td>
                   <td className="muted">{book.release_date ? formatDate(book.release_date) : '—'}</td>
                   {showCols.pages && <td className="muted">{book.page_count || '—'}</td>}
-                  {showCols.rating && <td className="muted">{book.popularity ? book.popularity.toFixed(1) : '—'}</td>}
+                  {showCols.rating && <td><Stars value={book.popularity} /></td>}
                   <td>{book.hasFile ? <span className="chip">{(book.file_format || 'file').toUpperCase()}</span> : book.monitored ? <span className="status-pill miss">Missing</span> : <span className="status-pill warn">Not monitored</span>}</td>
                   <td className="cell-actions">
-                    <button className="btn btn-xs" type="button" aria-label={`Search ${book.title}`} onClick={() => setSearching(book)}>Search</button>
-                    <Link className="btn btn-xs" to={`/book/${book.id}`}>Details</Link>
+                    <button className="icon-action" type="button" title={`Search ${book.title}`} aria-label={`Search ${book.title}`} onClick={() => setSearching(book)}><Icon name="search" /></button>
+                    <Link className="icon-action" to={`/book/${book.id}`} title="Open details" aria-label="Open details"><Icon name="book" /></Link>
                   </td>
                 </tr>
               ))}

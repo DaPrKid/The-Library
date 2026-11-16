@@ -3,7 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ManualImport } from './Library';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book, BookFile, MatchCandidate } from '../lib/api';
-import { Cover, Loading, Modal, Prose, StatusBadge, Toggle, toast, useApi } from '../components/ui';
+import { Cover, Loading, Modal, Prose, StatusBadge, toast, useApi } from '../components/ui';
+import { Action, ActionBar } from '../components/ActionBar';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { bookDetailPanels } from '../lib/bookPanels.js';
 import { bySeriesPosition, isCollectedVolume, seriesHeading, seriesPositionLabel, volumeTitle } from '../lib/seriesGroups.js';
@@ -102,32 +103,39 @@ export default function BookPage() {
         <span>{data.title}</span>
       </nav>
 
-      <div className="entity-toolbar">
-        <button className="tool" type="button" onClick={() => setTab('search')}>Search</button>
-        <button className="tool" type="button" onClick={toggleMonitor}>{data.monitored ? 'Monitored' : 'Not monitored'}</button>
-        <button className="tool" type="button" onClick={() => setEditing((open) => !open)}>Edit</button>
-        <button className="tool" type="button" disabled={busy} onClick={async () => {
-          if (!confirm(`Remove “${data.title}” from the library?`)) return;
-          await api.deleteBook(data.id, false);
-          navigate(`/author/${data.author_id}`);
-        }}>Delete</button>
-        {data.hasFile && <button className="tool" type="button" disabled={busy} onClick={async () => {
-          const result = await api.organizeBook(data.id, true);
-          setPreview(`${result.from} → ${result.to}`);
-        }}>Preview rename</button>}
-        <button className="tool" type="button" onClick={() => setImporting(true)}>Manual import</button>
-        <button className="tool" type="button" disabled={busy} onClick={fetchDetails}>Refresh</button>
-        {data.hasFile && <button className="tool" type="button" disabled={busy} onClick={organize}>Rename file</button>}
-        {data.hasFile && <button className="tool" type="button" disabled={busy} onClick={async () => {
-          setBusy(true);
-          try {
-            const result = await api.embedBook(data.id);
-            toast(result.embedded ? 'Metadata written to the file' : (result.reason || 'Nothing was written'), result.embedded ? 'success' : 'error');
-            reload();
-          } catch (err) { toast((err as Error).message, 'error'); }
-          finally { setBusy(false); }
-        }}>Write metadata</button>}
-        {canSend && <button className="tool" type="button" disabled={busy} onClick={sendToKindle}>Send to Kindle</button>}
+      <div className="command-row">
+        <ActionBar
+          extra={<>
+            <Action label="Rename" icon="rename" disabled={busy || !data.hasFile} onClick={async () => {
+              if (!data.hasFile) { toast('No file to rename yet', 'info'); return; }
+              const result = await api.organizeBook(data.id, true);
+              setPreview(`${result.from} → ${result.to}`);
+            }} />
+            <Action label="Import" icon="import" onClick={() => setImporting(true)} />
+            {data.hasFile && <Action label="Move" icon="files" disabled={busy} onClick={organize} />}
+            {data.hasFile && <Action label="Tags" icon="tag" disabled={busy} onClick={async () => {
+              setBusy(true);
+              try {
+                const result = await api.embedBook(data.id);
+                toast(result.embedded ? 'Metadata written to the file' : (result.reason || 'Nothing was written'), result.embedded ? 'success' : 'error');
+                reload();
+              } catch (err) { toast((err as Error).message, 'error'); }
+              finally { setBusy(false); }
+            }} />}
+            {canSend && <Action label="Kindle" icon="book" disabled={busy} onClick={sendToKindle} />}
+          </>}
+        >
+          <Action label="Search" icon="search" pressed={tab === 'search'} onClick={() => setTab('search')} />
+          <Action label={data.monitored ? 'Monitored' : 'Monitor'} icon="monitor" pressed={data.monitored} onClick={toggleMonitor} />
+          <Action label="Edit" icon="edit" pressed={editing} onClick={() => setEditing((open) => !open)} />
+          <Action label="Delete" icon="trash" disabled={busy} onClick={async () => {
+            if (!confirm(`Remove “${data.title}” from the library?`)) return;
+            await api.deleteBook(data.id, false);
+            navigate(`/author/${data.author_id}`);
+          }} />
+          <span className="action-divider" />
+          <Action label="Refresh" icon="refresh" disabled={busy} onClick={fetchDetails} />
+        </ActionBar>
         <span className="nav-arrows">
           <button type="button" className="btn icon-btn" aria-label="Previous book" disabled={!previous} onClick={() => previous && navigate(`/book/${previous.id}`)}>←</button>
           <button type="button" className="btn icon-btn" aria-label="Author" onClick={() => navigate(`/author/${data.author_id}`)}>↑</button>
@@ -135,9 +143,11 @@ export default function BookPage() {
         </span>
       </div>
 
-      <header className="book-detail">
+      <header className="hero-card book-detail">
+        {data.cover_url && <div className="hero-backdrop" style={{ backgroundImage: `url(${data.cover_url})` }} />}
+        <div className="hero-shade" />
         <Cover bookId={data.id} url={data.cover_url} title={data.title} size="lg" />
-        <div className="book-detail-info">
+        <div className="book-detail-info hero-copy">
           <h1>{data.title}</h1>
           <div className="book-detail-sub">
             <Link to={`/author/${data.author_id}`} className="link-strong">{data.author_name}</Link>
