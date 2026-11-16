@@ -219,6 +219,13 @@ export interface QualityProfile {
   upgrade_allowed: boolean;
   is_default: boolean;
   media_type?: 'ebook' | 'audiobook';
+  details?: {
+    releasePriority?: string;
+    convertTo?: string;
+    minScore?: number;
+    qualities?: { name: string; enabled: boolean }[];
+    scores?: { name: string; score: number }[];
+  };
 }
 
 export interface MetadataProfile {
@@ -230,6 +237,11 @@ export interface MetadataProfile {
   skip_missing_date: boolean;
   skip_missing_isbn: boolean;
   skip_parts: boolean;
+  skip_missing_asin?: boolean;
+  skip_secondary?: boolean;
+  skip_omnibus_without_id?: boolean;
+  skip_all_omnibus?: boolean;
+  must_not_contain?: string;
   allowed_formats: string;
   media_type: string;
 }
@@ -375,6 +387,8 @@ export interface Settings {
   writeMetadata?: string;
   pathNotice?: string;
   pathNoticeSeen?: string;
+  matchMode?: string;
+  matchFilenameFallback?: string;
 }
 
 export interface ProwlarrStatus {
@@ -641,6 +655,7 @@ export const api = {
   entityTags: (entity: string, id: number) => request<{ id: number; name: string }[]>(`/tags/${entity}/${id}`),
   metadataProfiles: () => request<MetadataProfile[]>('/metadata-profiles'),
   createMetadataProfile: (body: Record<string, unknown>) => request<MetadataProfile>('/metadata-profiles', { method: 'POST', body: JSON.stringify(body) }),
+  updateMetadataProfile: (id: number, body: Record<string, unknown>) => request<MetadataProfile>(`/metadata-profiles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteMetadataProfile: (id: number) => request<{ ok: boolean }>(`/metadata-profiles/${id}`, { method: 'DELETE' }),
   testCalibre: () => request<{ ok: boolean; message: string }>('/calibre/test', { method: 'POST', body: '{}' }),
   addBook: (body: {
@@ -751,8 +766,11 @@ export const api = {
   qualityProfiles: () => request<QualityProfile[]>('/quality-profiles'),
   createProfile: (body: { name: string; formats: string[]; cutoff: string; upgradeAllowed?: boolean; isDefault?: boolean }) =>
     request<QualityProfile>('/quality-profiles', { method: 'POST', body: JSON.stringify(body) }),
-  updateProfile: (id: number, body: { name?: string; formats?: string[]; cutoff?: string; upgradeAllowed?: boolean; isDefault?: boolean }) =>
+  updateProfile: (id: number, body: { name?: string; formats?: string[]; cutoff?: string; upgradeAllowed?: boolean; isDefault?: boolean; details?: QualityProfile['details'] }) =>
     request<QualityProfile>(`/quality-profiles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  customFormats: () => request<{ id: number; name: string; media_type: string; conditions: { type: string; pattern: string }[] }[]>('/custom-formats'),
+  createCustomFormat: (body: { name: string; mediaType?: string; conditions?: { type: string; pattern: string }[] }) =>
+    request<{ id: number; name: string }>('/custom-formats', { method: 'POST', body: JSON.stringify(body) }),
   deleteProfile: (id: number) => request<{ ok: boolean }>(`/quality-profiles/${id}`, { method: 'DELETE' }),
 
   releaseProfiles: () => request<ReleaseProfile[]>('/release-profiles'),

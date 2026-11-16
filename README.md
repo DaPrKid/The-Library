@@ -392,15 +392,26 @@ runtime.
 
 ### Prowlarr
 
-Prowlarr can own the indexer definitions: put its URL and API key in
-**Settings → Indexers → Prowlarr** and press **Save & sync indexers**. Each indexer in Prowlarr
-becomes a row here, keeping its own priority, health and quarantine, and every search is sent
-to Prowlarr's `/api/v1/search` rather than to the indexer directly. The download link Prowlarr
-returns carries the API key in its query string, so qBittorrent, NZBGet and the built-in
-downloader can fetch it without extra configuration. Re-syncing updates names and categories
-instead of duplicating rows, and an indexer deleted or disabled in Prowlarr is disabled here
-too. `PROWLARR_TIMEOUT` (seconds × 1000, default `30000`) bounds how long a Prowlarr call may
-take.
+Prowlarr can push its indexers into Shelfarr the same way it pushes them into Readarr.
+
+1. In Shelfarr, open **Settings → General** and copy the API key.
+2. In Prowlarr, open **Settings → Apps → Add** and choose the application type **Readarr**.
+   Shelfarr answers the Readarr API that Prowlarr already speaks. There is no separate
+   Shelfarr application type to pick.
+3. **Prowlarr server** is the address Prowlarr fills in for itself. **Readarr server** is
+   Shelfarr's address, the one published by the VPN container (for example `http://HOST:8787`).
+   **API key** is the key copied from Shelfarr.
+4. Set **Sync level** to **Full Sync**. Sync categories **7000** and **7020** for books, and
+   **3030** for audiobooks.
+5. Test, then save. Prowlarr adds, updates, and deletes those indexers in Shelfarr. They
+   appear under **Settings → Indexers** with a **Prowlarr** mark and are searched as Newznab
+   or Torznab indexers.
+
+Shelfarr can also pull. Put the Prowlarr URL and API key in **Settings → Indexers → Prowlarr**
+and press **Save & sync indexers**. That path searches through Prowlarr's `/api/v1/search`, and
+the download link carries the API key so qBittorrent, NZBGet and the built-in downloader can
+fetch it. `PROWLARR_TIMEOUT` (seconds × 1000, default `30000`) bounds how long a Prowlarr call
+may take.
 
 ## How it works
 
@@ -507,11 +518,10 @@ can read the library from `/api/v1`. It answers `system/status`, `rootfolder`, `
 (`foreignBookId`, `statistics`, `bookFiles`, …). `system/status` reports itself as `Readarr`
 with Shelfarr's version, which is what makes an \*arr client accept it.
 
-Adding Shelfarr to Prowlarr as a Readarr app works too: the shim answers `indexer/schema` with
-the Newznab and Torznab definitions Prowlarr asks for, accepts its `indexer/test` probe, and
-records the indexers a sync pushes. Those records are bookkeeping only — Shelfarr searches
-Prowlarr directly (Settings → Prowlarr), so they never change which indexers a search uses.
-Every other write is refused with a 501.
+Adding Shelfarr to Prowlarr as a Readarr app uses the same surface: `indexer/schema` offers
+Newznab and Torznab, `indexer/test` accepts the probe, and each pushed indexer is stored and
+mirrored into Settings → Indexers so a later search uses it. Book and author writes stay
+refused with a 501.
 
 Authenticate with the container's `API_KEY`, the key from Settings → General, or an API token,
 as `X-Api-Key`, `?apikey=` or a bearer token. Reads accept a read-only token; the indexer sync

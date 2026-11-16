@@ -374,6 +374,21 @@ CREATE TABLE IF NOT EXISTS release_profiles (
 // A profile belongs to one shelf. Existing rows are ebooks; the audiobook
 // profile is seeded separately, after this column exists.
 ensureColumn('quality_profiles', 'media_type', "media_type TEXT NOT NULL DEFAULT 'ebook'");
+ensureColumn('quality_profiles', 'details', "details TEXT NOT NULL DEFAULT ''");
+ensureColumn('metadata_profiles', 'skip_missing_asin', 'skip_missing_asin INTEGER NOT NULL DEFAULT 0');
+ensureColumn('metadata_profiles', 'skip_secondary', 'skip_secondary INTEGER NOT NULL DEFAULT 0');
+ensureColumn('metadata_profiles', 'skip_omnibus_without_id', 'skip_omnibus_without_id INTEGER NOT NULL DEFAULT 0');
+ensureColumn('metadata_profiles', 'skip_all_omnibus', 'skip_all_omnibus INTEGER NOT NULL DEFAULT 0');
+ensureColumn('metadata_profiles', 'must_not_contain', "must_not_contain TEXT NOT NULL DEFAULT ''");
+db.exec(`
+CREATE TABLE IF NOT EXISTS custom_formats (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  media_type TEXT NOT NULL DEFAULT 'ebook',
+  conditions TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+`);
 
 // A URL Shelfarr fetches on a schedule. CSV is a Goodreads or StoryGraph export
 // hosted somewhere; rss is a feed whose items are titles.
@@ -458,6 +473,16 @@ function seedLibraryDefaults() {
       'INSERT INTO quality_profiles(name, formats, cutoff, upgrade_allowed, is_default, media_type, created_at) VALUES(?,?,?,?,?,?,?)',
       'Audiobooks', 'm4b,mp3,m4a,flac,ogg,opus', 'm4b', 1, 0, 'audiobook', now()
     );
+  }
+  if (!get("SELECT id FROM metadata_profiles WHERE name = 'Ebook Default'")) {
+    run(`INSERT INTO metadata_profiles(name, min_pages, min_popularity, languages, skip_missing_date, skip_missing_isbn,
+        skip_missing_asin, skip_parts, skip_secondary, skip_omnibus_without_id, skip_all_omnibus, must_not_contain, media_type)
+      VALUES('Ebook Default', 30, 5, 'en', 1, 1, 0, 1, 1, 1, 1, 'Sampler, Preview, Box Set, Excerpt', 'ebook')`);
+  }
+  if (!get("SELECT id FROM metadata_profiles WHERE name = 'Audiobook Default'")) {
+    run(`INSERT INTO metadata_profiles(name, min_pages, min_popularity, languages, skip_missing_date, skip_missing_isbn,
+        skip_missing_asin, skip_parts, skip_secondary, skip_omnibus_without_id, skip_all_omnibus, must_not_contain, media_type)
+      VALUES('Audiobook Default', 0, 0, 'en', 0, 0, 0, 0, 0, 0, 0, '', 'audiobook')`);
   }
   if (!get('SELECT id FROM root_folders LIMIT 1')) {
     run('INSERT INTO root_folders(path, media_type, is_default, created_at) VALUES(?,?,?,?)',
@@ -569,6 +594,8 @@ const DEFAULTS = {
   calibreLibrary: '',
   // Write title, author, series and cover into the file after a match.
   writeMetadata: 'true',
+  matchMode: 'balanced',
+  matchFilenameFallback: 'true',
   pathNotice: '',
   pathNoticeSeen: '',
   // Failed downloads from the built-in client, SABnzbd and NZBGet. Torrents are

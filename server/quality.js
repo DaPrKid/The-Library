@@ -11,12 +11,18 @@ export const FALLBACK_FORMATS = 'epub,mobi,azw3,pdf';
 export const splitFormats = (value) => String(value || '')
   .split(',').map((format) => format.trim().toLowerCase()).filter(Boolean);
 
-const shape = (row) => (row ? {
-  ...row,
-  formats: splitFormats(row.formats),
-  upgrade_allowed: !!row.upgrade_allowed,
-  is_default: !!row.is_default,
-} : null);
+const shape = (row) => {
+  if (!row) return null;
+  let details = {};
+  try { details = row.details ? JSON.parse(row.details) : {}; } catch { details = {}; }
+  return {
+    ...row,
+    formats: splitFormats(row.formats),
+    upgrade_allowed: !!row.upgrade_allowed,
+    is_default: !!row.is_default,
+    details,
+  };
+};
 
 export function listProfiles() {
   return all('SELECT * FROM quality_profiles ORDER BY is_default DESC, name COLLATE NOCASE').map(shape);
@@ -128,12 +134,14 @@ export function updateProfile(id, patch = {}) {
   const isDefault = patch.isDefault === undefined ? profile.is_default : !!patch.isDefault;
   if (isDefault) run('UPDATE quality_profiles SET is_default = 0');
 
-  run('UPDATE quality_profiles SET name = ?, formats = ?, cutoff = ?, upgrade_allowed = ?, is_default = ? WHERE id = ?',
+  const details = patch.details === undefined ? JSON.stringify(profile.details || {}) : JSON.stringify(patch.details);
+  run('UPDATE quality_profiles SET name = ?, formats = ?, cutoff = ?, upgrade_allowed = ?, is_default = ?, details = ? WHERE id = ?',
     String(patch.name ?? profile.name).trim() || profile.name,
     formats.join(','),
     cutoff,
     (patch.upgradeAllowed === undefined ? profile.upgrade_allowed : !!patch.upgradeAllowed) ? 1 : 0,
     isDefault ? 1 : 0,
+    details,
     profile.id);
   return findProfile(profile.id);
 }

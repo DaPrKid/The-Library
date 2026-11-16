@@ -7,6 +7,7 @@ import {
   updateUserPassword, createApiToken, listApiTokens, deleteApiToken, appApiKey, rotateAppApiKey,
 } from './db.js';
 import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
+import { searchCatalogue } from './catalogue.js';
 import { resolveCover, coverChoice } from './covers.js';
 import { readCachedCover, storeCover } from './covercache.js';
 import { keepMetadata } from './keep.js';
@@ -15,7 +16,7 @@ import { catalogueRepairNeeded, pickSearchHit } from './repair.js';
 import { scheduleEnrichment } from './enrich.js';
 import { listWorkEditions } from './editionlist.js';
 import { listTags, createTag, deleteTag, tagsFor, setTags, tagIdsForBook, indexersForTags } from './tags.js';
-import { listMetadataProfiles, createMetadataProfile, deleteMetadataProfile, metadataRejection, profileForBook } from './metaprofiles.js';
+import { listMetadataProfiles, createMetadataProfile, updateMetadataProfile, deleteMetadataProfile, metadataRejection, profileForBook } from './metaprofiles.js';
 import { testCalibre, calibreConfig } from './calibre.js';
 import { cleanProse } from './prose.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
@@ -292,7 +293,7 @@ api.get('/books/editions', wrap(async (req, res) => {
 api.get('/books/lookup', wrap(async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (!q) return res.json([]);
-  const results = await searchBooks(q);
+  const results = await searchCatalogue(q);
   const have = new Map();
   for (const row of all('SELECT foreign_id, media_type FROM books')) {
     if (!have.has(row.foreign_id)) have.set(row.foreign_id, new Set());
@@ -927,6 +928,29 @@ api.post('/clients/test', wrap(async (req, res) => {
 }));
 
 // ---------------- quality profiles ----------------
+api.get('/custom-formats', (_req, res) => {
+  res.json(all('SELECT * FROM custom_formats ORDER BY name COLLATE NOCASE').map((row) => ({
+    ...row,
+    conditions: JSON.parse(row.conditions || '[]'),
+  })));
+});
+
+api.post('/custom-formats', adminOnly, (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Name the custom format' });
+  const info = run(
+    'INSERT INTO custom_formats(name, media_type, conditions, created_at) VALUES(?,?,?,?)',
+    name, req.body?.mediaType === 'audiobook' ? 'audiobook' : 'ebook',
+    JSON.stringify(req.body?.conditions || []), now()
+  );
+  res.status(201).json({ id: Number(info.lastInsertRowid), name });
+});
+
+api.delete('/custom-formats/:id', adminOnly, (req, res) => {
+  run('DELETE FROM custom_formats WHERE id = ?', req.params.id);
+  res.json({ ok: true });
+});
+
 api.get('/quality-profiles', (_req, res) => {
   res.json(listProfiles());
 });
@@ -1059,6 +1083,9 @@ api.get('/metadata-profiles', (_req, res) => res.json(listMetadataProfiles()));
 api.post('/metadata-profiles', adminOnly, wrap(async (req, res) => {
   res.status(201).json(createMetadataProfile(req.body || {}));
 }));
+api.put('/metadata-profiles/:id', adminOnly, wrap(async (req, res) => {
+  res.json(updateMetadataProfile(req.params.id, req.body || {}));
+}));
 api.delete('/metadata-profiles/:id', adminOnly, wrap(async (req, res) => {
   res.json(deleteMetadataProfile(req.params.id));
 }));
@@ -1147,7 +1174,7 @@ api.put('/settings', adminOnly, (req, res) => {
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',
     'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey',
     'calibreEnabled', 'calibreUrl', 'calibreUser', 'calibrePassword', 'calibreLibrary',
-    'writeMetadata', 'pathNoticeSeen'];
+    'writeMetadata', 'pathNoticeSeen', 'matchMode', 'matchFilenameFallback'];
   const patch = {};
   for (const key of allowed) if (req.body[key] !== undefined) patch[key] = req.body[key];
   // The masked values the UI sends back must not replace the stored secrets.

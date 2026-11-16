@@ -6,6 +6,7 @@ import type {
 } from '../lib/api';
 import { Loading, Modal, toast, useApi } from '../components/ui';
 import { TagPicker } from '../components/TagPicker';
+import { MatchingSettings, MetadataProfileModal, QualityProfileModal } from './ProfileModals';
 import { MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
 
 export default function SettingsPage() {
@@ -61,6 +62,7 @@ export default function SettingsPage() {
           <GeneralSettings part="profiles" />
           <QualityProfiles />
           <MetadataProfiles />
+          <MatchingSettings />
           <ReleaseProfiles />
         </>
       )}
@@ -465,7 +467,7 @@ function IndexerSettings() {
           <tbody>
             {(data || []).map((indexer) => (
               <tr key={indexer.id}>
-                <td className="cell-strong">{indexer.name}</td>
+                <td className="cell-strong">{indexer.name}{indexer.prowlarr_id ? <span className="chip">Prowlarr</span> : null}</td>
                 <td><span className="chip">{indexer.type}</span></td>
                 <td className="muted cell-title">{indexer.url || '—'}</td>
                 <td className="muted">{indexer.priority}</td>
@@ -788,6 +790,7 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
 /** Formats a profile allows, best first, and the point where upgrades stop. */
 function QualityProfiles() {
   const { data, error, loading, reload } = useApi(() => api.qualityProfiles(), []);
+  const [editing, setEditing] = useState<QualityProfile | null>(null);
   const [form, setForm] = useState({ name: '', formats: 'epub,mobi,azw3,pdf', cutoff: 'epub', upgradeAllowed: true });
   const [saving, setSaving] = useState(false);
 
@@ -845,6 +848,7 @@ function QualityProfiles() {
               <td className="muted">{profile.upgrade_allowed ? 'allowed' : 'never'}</td>
               <td className="cell-actions">
                 {!profile.is_default && <button className="btn btn-sm btn-ghost" onClick={() => makeDefault(profile)}>Make default</button>}
+                <button className="btn btn-sm" onClick={() => setEditing(profile)}>Edit</button>
                 <button className="btn btn-sm btn-danger-ghost" onClick={() => remove(profile)}>Delete</button>
               </td>
             </tr>
@@ -869,6 +873,7 @@ function QualityProfiles() {
           <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : '+ Add profile'}</button>
         </div>
       </form>
+      {editing && <QualityProfileModal profile={editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </section>
   );
 }
@@ -1453,6 +1458,7 @@ function TagsSettings() {
 
 function MetadataProfiles() {
   const profiles = useApi(() => api.metadataProfiles(), []);
+  const [editing, setEditing] = useState<MetadataProfile | null>(null);
   const [name, setName] = useState('English books');
   const [minPages, setMinPages] = useState('0');
   const [languages, setLanguages] = useState('en');
@@ -1471,11 +1477,13 @@ function MetadataProfiles() {
       <p className="muted small">Skip books that are too short, in the wrong language, missing an ISBN or release date, or only a part of a set.</p>
       <ul className="muted small">
         {(profiles.data || []).map((profile: MetadataProfile) => (
-          <li key={profile.id}>{profile.name} · {profile.languages || 'any language'} · {profile.min_pages || 0} pages
+          <li key={profile.id}>{profile.name} · {profile.media_type} · {profile.languages || 'any language'} · {profile.min_pages || 0} pages
+            <button className="btn btn-xs" type="button" onClick={() => setEditing(profile)}>Edit</button>
             <button className="btn btn-xs" type="button" onClick={async () => { await api.deleteMetadataProfile(profile.id); profiles.reload(); }}>Remove</button>
           </li>
         ))}
       </ul>
+      {editing && <MetadataProfileModal profile={editing} onClose={() => setEditing(null)} onSaved={() => profiles.reload()} />}
       <form className="form-grid" onSubmit={create}>
         <label className="field"><span>Name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
         <label className="field"><span>Minimum pages</span><input className="input" value={minPages} onChange={(e) => setMinPages(e.target.value)} /></label>

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, formatBytes } from '../lib/api';
 import { cardLine } from '../lib/cardLine.js';
-import type { Author, Book, ManualCandidate } from '../lib/api';
+import type { Author, Book, BookLookup, ManualCandidate } from '../lib/api';
 import { AddAuthor } from '../components/AddAuthor';
 import { AddBook } from '../components/AddBook';
 import { ReleaseSearch } from '../components/AddAuthor';
@@ -22,7 +22,27 @@ export default function Library() {
   useEffect(() => {
     try { localStorage.setItem('shelfarr.libraryView', tab); } catch { /* ignore */ }
   }, [tab]);
-  const [filter, setFilter] = useState('');
+  const [params] = useSearchParams();
+  const [filter, setFilter] = useState(params.get('q') || '');
+  const [catalogue, setCatalogue] = useState<BookLookup[] | null>(null);
+  const [catalogueState, setCatalogueState] = useState('');
+  useEffect(() => { setFilter(params.get('q') || ''); }, [params]);
+  useEffect(() => {
+    const q = (params.get('q') || '').trim();
+    if (!q) { setCatalogue(null); setCatalogueState(''); return; }
+    let cancelled = false;
+    setCatalogueState('Searching the catalogue…');
+    api.lookupBooks(q).then((rows) => {
+      if (cancelled) return;
+      setCatalogue(rows);
+      setCatalogueState(rows.length ? '' : 'Nothing in the catalogue matched that search.');
+    }).catch((err: Error) => {
+      if (!cancelled) setCatalogueState(err.message);
+    });
+    return () => { cancelled = true; };
+  }, [params]);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [shelfFilter, setShelfFilter] = useState<'all' | 'available' | 'missing'>('all');
   const [adding, setAdding] = useState(false);
   const [addingBook, setAddingBook] = useState(false);
   const [searching, setSearching] = useState<Book | null>(null);
@@ -39,8 +59,12 @@ export default function Library() {
   // you chose to monitor, belong here. The rest of an author's bibliography
   // stays on their page until you ask for it.
   const shelf = useMemo(
-    () => (books.data || []).filter((b) => b.hasFile || b.monitored),
-    [books.data],
+    () => (books.data || []).filter((b) => b.hasFile || b.monitored).filter((b) => {
+      if (shelfFilter === 'available') return b.hasFile;
+      if (shelfFilter === 'missing') return b.monitored && !b.hasFile;
+      return true;
+    }),
+    [books.data, shelfFilter],
   );
 
   const filteredBooks = useMemo(() => {
@@ -71,12 +95,40 @@ export default function Library() {
           <p className="muted small">{stats.books} books · {stats.available} available · {stats.missing} missing</p>
         </div>
         <div className="page-actions">
-          <input className="input input-search" placeholder="Filter library" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <button className={filterOpen ? 'btn icon-btn active' : 'btn icon-btn'} type="button" aria-label="Filter library" title="Filter library" onClick={() => setFilterOpen((open) => !open)}>
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M2 3h12l-4.5 5.2V13l-3 1.2V8.2L2 3z" /></svg>
+          </button>
+          {filterOpen && (
+            <select className="input" aria-label="Shelf filter" value={shelfFilter} onChange={(e) => setShelfFilter(e.target.value as 'all' | 'available' | 'missing')}>
+              <option value="all">All on shelf</option>
+              <option value="available">Available</option>
+              <option value="missing">Missing</option>
+            </select>
+          )}
           <button className="btn" onClick={() => setImporting(true)}>Files on disk</button>
           <button className="btn" onClick={() => setAddingBook(true)}>+ Add book</button>
           <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add author</button>
         </div>
       </header>
+
+      {catalogue && (
+        <section className="panel">
+          <h2>Catalogue</h2>
+          {catalogueState && <p className="muted small">{catalogueState}</p>}
+          <div className="lookup-list">
+            {catalogue.slice(0, 8).map((hit) => (
+              <div key={hit.foreignId} className="lookup-item">
+                <Cover url={hit.coverUrl} title={hit.title} size="sm" />
+                <div className="lookup-info">
+                  <div className="lookup-name">{hit.title}</div>
+                  <div className="muted small">{hit.authorName}{hit.releaseDate ? ` · ${hit.releaseDate.slice(0, 4)}` : ''}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {!catalogue && catalogueState && <p className="muted small">{catalogueState}</p>}
 
       <div className="tabs">
         <button className={tab === 'authors' ? 'tab active' : 'tab'} onClick={() => setTab('authors')}>Authors</button>

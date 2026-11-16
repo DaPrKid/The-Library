@@ -7,6 +7,7 @@ import {
 } from './metadata.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
 import { ensureAuthorSeries } from './seriesexpand.js';
+import { metadataRejection, profileForBook } from './metaprofiles.js';
 import { notify } from './notify.js';
 
 const CHECK_MS = Number(process.env.AUTHOR_REFRESH_CHECK_MS || 600_000);
@@ -48,7 +49,15 @@ export async function importAuthorWorks(author, monitored) {
   if (key !== author.foreign_id) run('UPDATE authors SET foreign_id = ? WHERE id = ?', key, author.id);
   const insert = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
   let added = 0;
+  const profile = profileForBook({}, author);
   for (const work of works) {
+    const reason = metadataRejection(profile, {
+      ...work,
+      release_date: work.release_date || work.releaseDate || '',
+      page_count: work.page_count || work.pageCount || 0,
+      language: Array.isArray(work.language) ? work.language[0] : work.language,
+    });
+    if (reason) continue;
     const info = run(insert, author.id, work.foreignId, work.title, work.sortTitle, work.releaseDate,
       work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
     if (Number(info.changes) > 0) added += 1;
