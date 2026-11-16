@@ -6,6 +6,48 @@ import { Modal, toast, useApi } from '../components/ui';
 const EBOOK_QUALITIES = ['AZW3', 'EPUB', 'MOBI', 'PDF', 'Unknown Text'];
 const AUDIO_QUALITIES = ['M4B', 'MP3', 'FLAC', 'Unknown Audio'];
 
+const PRESETS = [
+  { id: 'narrators', label: 'Prefer selected narrators', match: /narrator/i, score: 50 },
+  { id: 'dramatized', label: 'Avoid dramatized / full-cast', match: /dramatized|full[-\s]?cast/i, score: -100 },
+  { id: 'retail', label: 'Prefer retail releases', match: /retail/i, score: 25 },
+];
+
+function ChipInput({ label, value, onChange, tone, placeholder }: {
+  label: string; value: string; onChange: (value: string) => void; tone: 'green' | 'red'; placeholder: string;
+}) {
+  const chips = value.split(',').map((item) => item.trim()).filter(Boolean);
+  const [draft, setDraft] = useState('');
+  const commit = (raw: string) => {
+    const next = raw.split(',').map((item) => item.trim()).filter(Boolean);
+    if (!next.length) return;
+    onChange([...chips, ...next.filter((item) => !chips.some((chip) => chip.toLowerCase() === item.toLowerCase()))].join(', '));
+    setDraft('');
+  };
+  return (
+    <label className="field"><span>{label}</span>
+      <div className={`chip-input chip-input-${tone}`}>
+        {chips.map((chip) => (
+          <span key={chip} className={`tag-chip tag-chip-${tone}`}>
+            {chip}
+            <button type="button" aria-label={`Remove ${chip}`} onClick={() => onChange(chips.filter((item) => item !== chip).join(', '))}>×</button>
+          </span>
+        ))}
+        <input className="chip-input-field" value={draft} placeholder={chips.length ? '' : placeholder}
+          onChange={(event) => {
+            const text = event.target.value;
+            if (text.includes(',')) commit(text);
+            else setDraft(text);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') { event.preventDefault(); commit(draft); }
+            if (event.key === 'Backspace' && !draft && chips.length) onChange(chips.slice(0, -1).join(', '));
+          }}
+          onBlur={() => commit(draft)} />
+      </div>
+    </label>
+  );
+}
+
 type QualityDraft = {
   id?: number;
   name: string;
@@ -45,6 +87,7 @@ export function QualityProfileModal({ profile, onClose, onSaved }: {
   const formats = useApi(() => api.customFormats(), []);
   const [draft, setDraft] = useState<QualityDraft>(() => draftFrom(profile));
   const [adding, setAdding] = useState(false);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
   const move = (index: number, direction: -1 | 1) => {
     const next = [...draft.qualities];
     const target = index + direction;
@@ -92,10 +135,28 @@ export function QualityProfileModal({ profile, onClose, onSaved }: {
             </select>
           </label>
           <label className="field"><span>Convert To</span>
-            <select className="input" value={draft.convertTo} onChange={(e) => setDraft({ ...draft, convertTo: e.target.value })}>
-              <option value="">Do not convert</option>
-              {(draft.mediaType === 'audiobook' ? AUDIO_QUALITIES : EBOOK_QUALITIES).map((name) => <option key={name}>{name}</option>)}
+            <select className="input" disabled value="" aria-disabled="true">
+              <option value="">Coming soon</option>
             </select>
+            <small className="muted">Conversion is not available yet. This choice is not applied.</small>
+          </label>
+          <label className="field"><span>Easy Presets</span>
+            <select className="input" value="" onChange={(event) => {
+              const preset = PRESETS.find((item) => item.id === event.target.value);
+              if (!preset) return;
+              const scores = [...draft.scores];
+              for (const format of formats.data || []) {
+                if (!preset.match.test(format.name)) continue;
+                const rest = scores.filter((row) => row.name !== format.name);
+                rest.push({ name: format.name, score: preset.score });
+                scores.splice(0, scores.length, ...rest);
+              }
+              setDraft({ ...draft, scores: [...scores] });
+            }}>
+              <option value="">Choose a preset…</option>
+              {PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+            </select>
+            <small className="muted">Presets update the scores below. You can apply more than one, then edit any score. Manual grabs are never blocked.</small>
           </label>
           <label className="field"><span>Minimum Custom Format Score</span>
             <input className="input" type="number" value={draft.minScore} onChange={(e) => setDraft({ ...draft, minScore: Number(e.target.value) })} />
@@ -123,7 +184,19 @@ export function QualityProfileModal({ profile, onClose, onSaved }: {
           <h3>Qualities</h3>
           <p className="muted small">Qualities higher in the list are more preferred.</p>
           {draft.qualities.map((item, index) => (
-            <div key={item.name} className="quality-row">
+            <div key={item.name} className="quality-row"
+              draggable
+              onDragStart={() => setDragIndex(index)}
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={() => {
+                if (dragIndex === null || dragIndex === index) return;
+                const next = [...draft.qualities];
+                const [moved] = next.splice(dragIndex, 1);
+                next.splice(index, 0, moved);
+                setDraft({ ...draft, qualities: next });
+                setDragIndex(null);
+              }}>
+              <span className="drag-handle" title="Drag to reorder" aria-hidden="true">☰</span>
               <label className="checkline"><input type="checkbox" checked={item.enabled} onChange={(e) => {
                 const qualities = draft.qualities.map((row, i) => i === index ? { ...row, enabled: e.target.checked } : row);
                 setDraft({ ...draft, qualities });
@@ -141,20 +214,30 @@ export function QualityProfileModal({ profile, onClose, onSaved }: {
   );
 }
 
-export function CustomFormatModal({ onClose }: { onClose: () => void }) {
-  const [name, setName] = useState('Selected Audiobook Narrators');
-  const [kind, setKind] = useState('narrator');
-  const [pattern, setPattern] = useState('');
+export function CustomFormatModal({ onClose, format }: {
+  onClose: () => void;
+  format?: { id: number; name: string; media_type: string; conditions: { type: string; pattern: string }[] };
+}) {
+  const [name, setName] = useState(format?.name || 'Selected Audiobook Narrators');
+  const [kind, setKind] = useState(format?.conditions?.[0]?.type || 'narrator');
+  const [pattern, setPattern] = useState(format?.conditions?.[0]?.pattern || '');
   const save = async () => {
+    const body = { name, mediaType: kind === 'narrator' || kind === 'dramatized' ? 'audiobook' : 'ebook', conditions: [{ type: kind, pattern }] };
     try {
-      await api.createCustomFormat({ name, mediaType: kind === 'narrator' ? 'audiobook' : 'ebook', conditions: [{ type: kind, pattern }] });
+      if (format?.id) await api.updateCustomFormat(format.id, body);
+      else await api.createCustomFormat(body);
       toast('Custom format saved', 'success');
       onClose();
     } catch (err) { toast((err as Error).message, 'error'); }
   };
   return (
-    <Modal title="Add Custom Format" onClose={onClose}
-      footer={<><button className="btn" type="button" onClick={onClose}>Cancel</button><button className="btn btn-primary" type="button" onClick={save}>Save</button></>}>
+    <Modal title={format ? 'Edit Custom Format' : 'Add Custom Format'} onClose={onClose}
+      footer={<>
+        {format && <button className="btn btn-danger-ghost" type="button" onClick={async () => { await api.deleteCustomFormat(format.id); onClose(); }}>Delete</button>}
+        <span className="modal-spacer" />
+        <button className="btn" type="button" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" type="button" onClick={save}>Save</button>
+      </>}>
       <label className="field"><span>Name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
       <label className="field"><span>Condition</span>
         <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
@@ -226,9 +309,9 @@ export function MetadataProfileModal({ profile, onClose, onSaved }: {
       <label className="field checkline"><input type="checkbox" checked={draft.skipParts} onChange={(e) => setDraft({ ...draft, skipParts: e.target.checked })} /><span>Skip part {noun} and sets</span></label>
       <label className="field checkline"><input type="checkbox" checked={draft.skipSecondary} onChange={(e) => setDraft({ ...draft, skipSecondary: e.target.checked })} /><span>Skip secondary series {noun}</span></label>
       <label className="field checkline"><input type="checkbox" checked={draft.skipOmnibusWithoutId} onChange={(e) => setDraft({ ...draft, skipOmnibusWithoutId: e.target.checked })} /><span>Skip omnibus/collection {noun} without identifiers</span></label>
-      {!audio && <label className="field checkline"><input type="checkbox" checked={draft.skipAllOmnibus} onChange={(e) => setDraft({ ...draft, skipAllOmnibus: e.target.checked })} /><span>Skip all omnibus/collection books</span></label>}
-      <label className="field"><span>Allowed Languages</span><input className="input" value={draft.languages} onChange={(e) => setDraft({ ...draft, languages: e.target.value })} placeholder="English" /></label>
-      <label className="field"><span>Must Not Contain</span><input className="input" value={draft.mustNotContain} onChange={(e) => setDraft({ ...draft, mustNotContain: e.target.value })} placeholder="Sampler, Preview, Box Set" /></label>
+      <label className="field checkline"><input type="checkbox" checked={draft.skipAllOmnibus} onChange={(e) => setDraft({ ...draft, skipAllOmnibus: e.target.checked })} /><span>Skip all omnibus/collection {noun}</span></label>
+      <ChipInput label="Allowed Languages" tone="green" value={draft.languages} onChange={(languages) => setDraft({ ...draft, languages })} placeholder="English" />
+      <ChipInput label="Must Not Contain" tone="red" value={draft.mustNotContain} onChange={(mustNotContain) => setDraft({ ...draft, mustNotContain })} placeholder="Add a restriction" />
       <p className="muted small">These filters run when an author is refreshed. A manual search can still find a book they would hide.</p>
     </Modal>
   );
@@ -256,8 +339,10 @@ export function MatchingSettings() {
         {cards.map((card) => (
           <button key={card.id} type="button" className={mode === card.id ? 'match-mode is-selected' : 'match-mode'} onClick={() => save({ matchMode: card.id })}>
             <strong>{card.title}</strong>
-            <span className="muted small">Allows: {card.allows.join(', ')}</span>
-            <span className="muted small">Blocks: {card.blocks.join(', ')}</span>
+            <span className="rule-label">Allows</span>
+            <span className="rule-chips">{card.allows.map((item) => <span key={item} className="rule-chip allow">{item}</span>)}</span>
+            <span className="rule-label">Blocks</span>
+            <span className="rule-chips">{card.blocks.map((item) => <span key={item} className="rule-chip block">{item}</span>)}</span>
           </button>
         ))}
       </div>

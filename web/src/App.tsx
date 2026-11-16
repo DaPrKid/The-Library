@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { NavLink, Route, Routes, useNavigate } from 'react-router-dom';
+import { useEffect } from 'react';
+import { NavLink, Route, Routes } from 'react-router-dom';
+import { HeaderSearch } from './components/HeaderSearch';
 import { api } from './lib/api';
 import { ToastHost, useApi } from './components/ui';
 import Library from './pages/Library';
@@ -17,22 +18,6 @@ const nav = [
   { to: '/activity', label: 'Activity', end: false, icon: '◔' },
   { to: '/settings', label: 'Settings', end: false, icon: '⚙' },
 ];
-
-function HeaderSearch() {
-  const [value, setValue] = useState('');
-  const navigate = useNavigate();
-  return (
-    <form className="topbar" onSubmit={(event) => {
-      event.preventDefault();
-      navigate(`/?q=${encodeURIComponent(value.trim())}`);
-    }}>
-      <label className="search-bubble">
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-        <input aria-label="Search books and authors" placeholder="Search books and authors" value={value} onChange={(event) => setValue(event.target.value)} />
-      </label>
-    </form>
-  );
-}
 
 export default function App() {
   const health = useApi(() => api.health(), []);

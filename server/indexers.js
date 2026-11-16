@@ -1,6 +1,7 @@
 // Indexers: Project Gutenberg (built-in, keyless), Newznab and Torznab.
 import { get, getSettings, run, now } from './db.js';
 import { profileFormats } from './quality.js';
+import { belowMinimumScore, customFormatScore, listCustomFormats } from './customscore.js';
 import { enabledReleaseProfiles, preferredScore, releaseProfileReason } from './releaseprofiles.js';
 import { blockedGuids } from './blocklist.js';
 import { notify } from './notify.js';
@@ -66,7 +67,7 @@ export function releaseQuality(release = {}) {
   return score;
 }
 
-export function rankReleases(releases, preferredFormat, priorities = new Map(), { language = '' } = {}) {
+export function rankReleases(releases, preferredFormat, priorities = new Map(), { language = '', releasePriority = 'format-first' } = {}) {
   const order = String(preferredFormat || '')
     .split(',').map((f) => f.trim().toLowerCase()).filter(Boolean);
   const rank = (format) => {
@@ -87,7 +88,11 @@ export function rankReleases(releases, preferredFormat, priorities = new Map(), 
     if (!got) return 1;
     return got === wantedLanguage ? 0 : 2;
   };
+  const preferencesFirst = releasePriority === 'preferences-first';
+  // Custom-format points and release-profile words are both preferences.
+  const preference = (release) => Number(release.customFormatScore || 0) + Number(release.profileScore || 0);
   return releases.sort((a, b) => {
+    if (preferencesFirst && preference(a) !== preference(b)) return preference(b) - preference(a);
     const ar = rank(a.format);
     const br = rank(b.format);
     if (ar !== br) return ar - br;
@@ -96,9 +101,7 @@ export function rankReleases(releases, preferredFormat, priorities = new Map(), 
     if (al !== bl) return al - bl;
     // Preferred words outrank the retail/scan guess: a term the person chose is
     // a stronger signal than one this file infers from the title.
-    const ab = Number(a.profileScore || 0);
-    const bb = Number(b.profileScore || 0);
-    if (ab !== bb) return bb - ab;
+    if (!preferencesFirst && preference(a) !== preference(b)) return preference(b) - preference(a);
     const aq = releaseQuality(a);
     const bq = releaseQuality(b);
     if (aq !== bq) return aq - bq;
@@ -369,7 +372,21 @@ export async function searchAll(indexers, query, options = {}) {
     kept.push(clean);
   }
 
-  const releases = rankReleases(kept, formats.join(','), priorities, { language: options.language });
+  const scoreRows = profile?.details?.scores || [];
+  if (scoreRows.length) {
+    const customFormats = listCustomFormats();
+    for (const release of kept) {
+      const scored = customFormatScore(release, customFormats, scoreRows);
+      release.customFormatScore = scored.score;
+      release.customFormats = scored.matched;
+      release.belowMinimum = belowMinimumScore(release, profile);
+    }
+  }
+
+  const releases = rankReleases(kept, formats.join(','), priorities, {
+    language: options.language,
+    releasePriority: profile?.details?.releasePriority || 'format-first',
+  });
   const errors = results.filter((r) => r.error).map((r) => ({ indexer: r.indexer.name, error: r.error }));
   return { releases, errors, blocked: blockedCount, rejections };
 }

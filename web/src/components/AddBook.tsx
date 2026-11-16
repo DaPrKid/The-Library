@@ -89,6 +89,14 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
   );
 }
 
+export function AddChosenBook({ book, onClose, onAdded }: {
+  book: BookLookup; onClose: () => void; onAdded: () => void;
+}) {
+  const [profiles, setProfiles] = useState<QualityProfile[]>([]);
+  useEffect(() => { api.qualityProfiles().then(setProfiles).catch(() => setProfiles([])); }, []);
+  return <ConfirmAdd book={book} profiles={profiles} onClose={onClose} onAdded={onAdded} />;
+}
+
 function ConfirmAdd({ book, profiles, onClose, onAdded }: {
   book: BookLookup;
   profiles: QualityProfile[];

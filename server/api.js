@@ -24,6 +24,7 @@ import { searchAll, testIndexer, isFormatAllowed, cleanQuery, clearQuarantine } 
 import { testClient, clientTypes } from './clients.js';
 import { prowlarrStatus, syncProwlarr } from './prowlarr.js';
 import { listProfiles, createProfile, updateProfile, deleteProfile, profileFor } from './quality.js';
+import { belowMinimumScore } from './customscore.js';
 import { listRoots, createRoot, updateRoot, deleteRoot, applyMonitorPolicy } from './roots.js';
 import { listMappings, createMapping, updateMapping, deleteMapping } from './remotepaths.js';
 import { listTargets, createTarget, updateTarget, deleteTarget, testTargets, notificationTypes } from './notifications.js';
@@ -397,8 +398,13 @@ async function searchBookNow(bookId) {
     mediaType: created.media_type || 'ebook',
     releaseProfiles: releaseProfilesFor({ book: created, author }),
   });
-  if (releases.length) await grabRelease(bookId, releases[0], null);
-  else if (errors.length) run('UPDATE books SET last_search_reason = ? WHERE id = ?', errors[0].error, bookId);
+  const profile = profileFor({ book: created });
+  const eligible = releases.filter((release) => !belowMinimumScore(release, profile));
+  if (eligible.length) await grabRelease(bookId, eligible[0], null);
+  else if (releases.length) {
+    run('UPDATE books SET last_search_reason = ? WHERE id = ?',
+      `Below the minimum custom format score of ${Number(profile?.details?.minScore) || 0}`, bookId);
+  } else if (errors.length) run('UPDATE books SET last_search_reason = ? WHERE id = ?', errors[0].error, bookId);
 }
 
 api.get('/books/:id/series', wrap(async (req, res) => {
@@ -946,6 +952,17 @@ api.post('/custom-formats', adminOnly, (req, res) => {
   res.status(201).json({ id: Number(info.lastInsertRowid), name });
 });
 
+api.put('/custom-formats/:id', adminOnly, (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Name the custom format' });
+  run(
+    'UPDATE custom_formats SET name = ?, media_type = ?, conditions = ? WHERE id = ?',
+    name, req.body?.mediaType === 'audiobook' ? 'audiobook' : 'ebook',
+    JSON.stringify(req.body?.conditions || []), req.params.id
+  );
+  res.json({ id: Number(req.params.id), name });
+});
+
 api.delete('/custom-formats/:id', adminOnly, (req, res) => {
   run('DELETE FROM custom_formats WHERE id = ?', req.params.id);
   res.json({ ok: true });
@@ -1399,7 +1416,8 @@ api.post('/library/series/search', adminOnly, wrap(async (req, res) => {
         releaseProfiles: releaseProfilesFor({ book, author }),
       });
       for (const err of errors) summary.errors.push(`${err.indexer}: ${err.error}`);
-      const allowed = releases;
+      const profile = profileFor({ book, author });
+      const allowed = releases.filter((release) => !belowMinimumScore(release, profile));
       if (!allowed.length) { summary.notFound += 1; continue; }
       await grabRelease(book.id, allowed[0], null);
       summary.grabbed += 1;

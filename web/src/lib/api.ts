@@ -41,6 +41,7 @@ export interface Book {
   author_id: number;
   author_name: string;
   title: string;
+  foreign_id?: string;
   release_date: string | null;
   overview?: string;
   cover_url?: string;
@@ -771,6 +772,9 @@ export const api = {
   customFormats: () => request<{ id: number; name: string; media_type: string; conditions: { type: string; pattern: string }[] }[]>('/custom-formats'),
   createCustomFormat: (body: { name: string; mediaType?: string; conditions?: { type: string; pattern: string }[] }) =>
     request<{ id: number; name: string }>('/custom-formats', { method: 'POST', body: JSON.stringify(body) }),
+  updateCustomFormat: (id: number, body: { name: string; mediaType?: string; conditions?: { type: string; pattern: string }[] }) =>
+    request<{ id: number; name: string }>(`/custom-formats/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteCustomFormat: (id: number) => request<{ ok: boolean }>(`/custom-formats/${id}`, { method: 'DELETE' }),
   deleteProfile: (id: number) => request<{ ok: boolean }>(`/quality-profiles/${id}`, { method: 'DELETE' }),
 
   releaseProfiles: () => request<ReleaseProfile[]>('/release-profiles'),

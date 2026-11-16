@@ -3,6 +3,7 @@ import { all, get, run, now, getSettings, logEvent } from './db.js';
 import { cleanQuery, searchAll, summarizeRejections } from './indexers.js';
 import { grabRelease } from './grab.js';
 import { profileAllows, profileFor, profileRank, wantsUpgrade } from './quality.js';
+import { belowMinimumScore } from './customscore.js';
 import { releaseProfilesFor } from './releaseprofiles.js';
 
 const DEFAULT_INTERVAL_MIN = 60;
@@ -184,7 +185,17 @@ export async function runAutoSearch({ limit = BATCH, force = false, redownloadOn
           continue;
         }
 
-        const best = allowed[0];
+        const eligible = allowed.filter((release) => !belowMinimumScore(release, profile));
+        if (!eligible.length) {
+          summary.notFound += 1;
+          const min = Number(profile?.details?.minScore) || 0;
+          const reason = `Below the minimum custom format score of ${min}`;
+          rememberReason(book.id, reason);
+          summary.reasons.push(`${book.title}: ${reason}`);
+          continue;
+        }
+
+        const best = eligible[0];
         await grabRelease(book.id, best, null);
         // A grab answers the question the stored reason was recording.
         run("UPDATE books SET last_search_reason = '' WHERE id = ?", book.id);

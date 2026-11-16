@@ -7,6 +7,7 @@ import { isBlocked } from './blocklist.js';
 import { titleScore } from './queue.js';
 import { grabRelease } from './grab.js';
 import { profileAllows, profileFor, profileRank, wantsUpgrade } from './quality.js';
+import { belowMinimumScore, customFormatScore, listCustomFormats } from './customscore.js';
 import { releaseProfilesFor, releaseProfileReason } from './releaseprofiles.js';
 
 const CHECK_MS = 60_000;
@@ -117,6 +118,8 @@ export async function runRssSync({ force = false, search = searchIndexer } = {})
         });
         if (reason) continue;
         if (!profileAllows(release.format, profile, settings)) continue;
+        const scored = customFormatScore(release, listCustomFormats(), profile?.details?.scores || []);
+        if (belowMinimumScore({ ...release, customFormatScore: scored.score }, profile)) continue;
         if (book.file_format && profileRank(release.format, profile, settings) >= profileRank(book.file_format, profile, settings)) {
           continue;
         }

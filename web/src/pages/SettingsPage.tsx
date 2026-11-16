@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react';
 import { api, relativeTime } from '../lib/api';
 import type {
   DownloadClient, ImportListPreview, ImportListPreviewItem, ImportListResult, ImportSource, Indexer, NotificationTarget, NotificationType,
-  MetadataProfile, PathMapping, QualityProfile, RootFolder, Settings,
+  MetadataProfile, PathMapping, QualityProfile, ReleaseProfile, RootFolder, Settings,
 } from '../lib/api';
 import { Loading, Modal, toast, useApi } from '../components/ui';
 import { TagPicker } from '../components/TagPicker';
-import { MatchingSettings, MetadataProfileModal, QualityProfileModal } from './ProfileModals';
+import { CustomFormatModal, MatchingSettings, MetadataProfileModal, QualityProfileModal } from './ProfileModals';
 import { MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
 
 export default function SettingsPage() {
@@ -62,6 +62,7 @@ export default function SettingsPage() {
           <GeneralSettings part="profiles" />
           <QualityProfiles />
           <MetadataProfiles />
+          <CustomFormats />
           <MatchingSettings />
           <ReleaseProfiles />
         </>
@@ -494,12 +495,30 @@ function IndexerSettings() {
  */
 function ProwlarrCard({ onSynced }: { onSynced: () => void }) {
   const { data, reload } = useApi(() => api.prowlarr(), []);
+  const key = useApi(() => api.apiKey(), []);
   const [url, setUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState('');
+  const [advanced, setAdvanced] = useState(false);
+  const shelfUrl = typeof window === 'undefined' ? '' : window.location.origin;
 
   useEffect(() => { if (data?.url) setUrl((current) => current || data.url); }, [data?.url]);
+
+  const copy = async (value: string, label: string) => {
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(value);
+      else {
+        const field = document.createElement('textarea');
+        field.value = value;
+        document.body.appendChild(field);
+        field.select();
+        document.execCommand('copy');
+        field.remove();
+      }
+      toast(`${label} copied`, 'success');
+    } catch { toast(`Could not copy the ${label.toLowerCase()}`, 'error'); }
+  };
 
   const save = async (sync: boolean) => {
     setBusy(true);
@@ -510,43 +529,47 @@ function ProwlarrCard({ onSynced }: { onSynced: () => void }) {
         const res = await api.syncProwlarr();
         setResult(`${res.found} in Prowlarr — ${res.created} added, ${res.updated} updated${res.disabled ? `, ${res.disabled} disabled` : ''}.`);
         onSynced();
-      } else {
-        setResult('Saved.');
-      }
+      } else setResult('Saved.');
       reload();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(false); }
   };
 
   return (
-    <div className="panel panel-flush">
-      <div className="panel-head">
-        <div>
-          <h2>Prowlarr</h2>
-          <p className="muted small">
-            Manage indexers in Prowlarr and pull them in here. Searches are proxied through Prowlarr,
-            so indexers that need a login, a cookie or a VPN keep working.
-          </p>
+    <section className="panel">
+      <h2>Prowlarr</h2>
+      <p className="muted small">Prowlarr pushes its indexers here. In Prowlarr open Settings → Apps → Add and use these values.</p>
+      <dl className="setup-list">
+        <div><dt>Application type</dt><dd>Readarr</dd></div>
+        <div><dt>Prowlarr server</dt><dd>The address Prowlarr fills in for itself</dd></div>
+        <div><dt>Shelfarr URL</dt><dd><code>{shelfUrl}</code> <button className="btn btn-xs" type="button" onClick={() => copy(shelfUrl, 'Shelfarr URL')}>Copy</button></dd></div>
+        <div><dt>API key</dt><dd><code>{key.data?.key || '…'}</code> <button className="btn btn-xs" type="button" disabled={!key.data?.key} onClick={() => copy(key.data?.key || '', 'API key')}>Copy</button></dd></div>
+        <div><dt>Sync level</dt><dd>Full Sync</dd></div>
+        <div><dt>Categories</dt><dd>7000 and 7020 for books, 3030 for audiobooks</dd></div>
+      </dl>
+      <button className="btn btn-sm" type="button" onClick={() => setAdvanced((open) => !open)}>{advanced ? 'Hide advanced' : 'Advanced'}</button>
+      {advanced && (
+        <div className="advanced-pull">
+          <p className="muted small">Optional. Shelfarr can also pull indexers from Prowlarr and search through it. The push setup above is enough for Prowlarr to keep indexers in sync.</p>
+          <div className="form-grid">
+            <label className="field"><span>Prowlarr URL</span>
+              <input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://192.168.1.10:9696" />
+            </label>
+            <label className="field"><span>Prowlarr API key</span>
+              <input className="input" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)}
+                placeholder={data?.hasKey ? 'saved — leave blank to keep it' : 'Prowlarr → Settings → General'} />
+            </label>
+          </div>
+          <div className="form-actions">
+            <button className="btn" type="button" disabled={busy || !url} onClick={() => save(false)}>Save</button>
+            <button className="btn btn-primary" type="button" disabled={busy || !url} onClick={() => save(true)}>
+              {busy ? 'Syncing…' : 'Save & sync indexers'}
+            </button>
+            {result && <span className="muted small">{result}</span>}
+          </div>
         </div>
-        {data?.configured && <span className="chip">{data.enabled}/{data.synced} enabled</span>}
-      </div>
-      <div className="form-grid">
-        <label className="field"><span>Prowlarr URL</span>
-          <input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://192.168.1.10:9696" />
-        </label>
-        <label className="field"><span>API key</span>
-          <input className="input" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)}
-            placeholder={data?.hasKey ? 'saved — leave blank to keep it' : 'Prowlarr → Settings → General'} />
-        </label>
-      </div>
-      <div className="form-actions">
-        <button className="btn" type="button" disabled={busy || !url} onClick={() => save(false)}>Save</button>
-        <button className="btn btn-primary" type="button" disabled={busy || !url} onClick={() => save(true)}>
-          {busy ? 'Syncing…' : 'Save & sync indexers'}
-        </button>
-        {result && <span className="muted small">{result}</span>}
-      </div>
-    </div>
+      )}
+    </section>
   );
 }
 
@@ -791,88 +814,40 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
 function QualityProfiles() {
   const { data, error, loading, reload } = useApi(() => api.qualityProfiles(), []);
   const [editing, setEditing] = useState<QualityProfile | null>(null);
-  const [form, setForm] = useState({ name: '', formats: 'epub,mobi,azw3,pdf', cutoff: 'epub', upgradeAllowed: true });
-  const [saving, setSaving] = useState(false);
 
-  const create = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
+  const add = async () => {
     try {
-      await api.createProfile({
-        name: form.name,
-        formats: form.formats.split(',').map((value) => value.trim().toLowerCase()).filter(Boolean),
-        cutoff: form.cutoff.trim().toLowerCase(),
-        upgradeAllowed: form.upgradeAllowed,
+      const created = await api.createProfile({
+        name: `Quality ${((data || []).length || 0) + 1}`,
+        formats: ['epub', 'mobi', 'azw3', 'pdf'],
+        cutoff: 'epub',
+        upgradeAllowed: true,
       });
-      setForm({ name: '', formats: 'epub,mobi,azw3,pdf', cutoff: 'epub', upgradeAllowed: true });
-      toast('Quality profile added', 'success');
+      setEditing(created);
       reload();
     } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setSaving(false); }
-  };
-
-  const makeDefault = async (profile: QualityProfile) => {
-    try { await api.updateProfile(profile.id, { isDefault: true }); reload(); }
-    catch (err) { toast((err as Error).message, 'error'); }
-  };
-
-  const remove = async (profile: QualityProfile) => {
-    if (!confirm(`Delete the profile "${profile.name}"? Books using it fall back to the default.`)) return;
-    try { await api.deleteProfile(profile.id); toast('Profile deleted', 'success'); reload(); }
-    catch (err) { toast((err as Error).message, 'error'); }
   };
 
   return (
-    <section className="panel panel-flush">
-      <div className="panel-head">
-        <div>
-          <h2>Quality profiles</h2>
-          <p className="muted small">
-            Which formats are acceptable and when a book stops being upgraded. Assign one to an author
-            or to a single book; anything without one follows the formats above.
-          </p>
-        </div>
-      </div>
+    <section className="panel">
+      <h2>Quality profiles</h2>
+      <p className="muted small">Which formats are acceptable, and whether a better file may replace one you already have.</p>
       {loading && <Loading />}
       {error && <div className="alert alert-error">{error}</div>}
-      <table className="table">
-        <thead><tr><th>Name</th><th>Formats</th><th>Upgrade until</th><th>Upgrades</th><th /></tr></thead>
-        <tbody>
-          {(data || []).map((profile) => (
-            <tr key={profile.id}>
-              <td className="cell-strong">
-                {profile.name}{profile.is_default && <span className="chip" style={{ marginLeft: 6 }}>default</span>}
-              </td>
-              <td className="muted">{profile.formats.join(' → ')}</td>
-              <td className="muted">{profile.cutoff.toUpperCase()}</td>
-              <td className="muted">{profile.upgrade_allowed ? 'allowed' : 'never'}</td>
-              <td className="cell-actions">
-                {!profile.is_default && <button className="btn btn-sm btn-ghost" onClick={() => makeDefault(profile)}>Make default</button>}
-                <button className="btn btn-sm" onClick={() => setEditing(profile)}>Edit</button>
-                <button className="btn btn-sm btn-danger-ghost" onClick={() => remove(profile)}>Delete</button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <form className="form-grid" onSubmit={create}>
-        <label className="field"><span>Name</span>
-          <input className="input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="EPUB or better" />
-        </label>
-        <label className="field"><span>Formats (best first)</span>
-          <input className="input" value={form.formats} onChange={(e) => setForm({ ...form, formats: e.target.value })} />
-        </label>
-        <label className="field"><span>Upgrade until</span>
-          <input className="input" value={form.cutoff} onChange={(e) => setForm({ ...form, cutoff: e.target.value })} />
-        </label>
-        <label className="field checkline">
-          <input type="checkbox" checked={form.upgradeAllowed} onChange={(e) => setForm({ ...form, upgradeAllowed: e.target.checked })} />
-          <span>Allow upgrades</span>
-        </label>
-        <div className="form-actions">
-          <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : '+ Add profile'}</button>
-        </div>
-      </form>
+      <div className="tile-grid">
+        {(data || []).map((profile) => (
+          <button key={profile.id} type="button" className="profile-tile" onClick={() => setEditing(profile)}>
+            <strong>{profile.name}</strong>
+            <span className="tile-chips">
+              {profile.is_default && <span className="chip">default</span>}
+              <span className="chip">{profile.media_type === 'audiobook' ? 'Audiobook' : 'E-book'}</span>
+              <span className="chip">{profile.formats.slice(0, 3).join(' · ') || 'no formats'}</span>
+              <span className="chip">{profile.upgrade_allowed ? 'Upgrades' : 'No upgrades'}</span>
+            </span>
+          </button>
+        ))}
+        <button type="button" className="profile-tile profile-tile-add" onClick={add}>+</button>
+      </div>
       {editing && <QualityProfileModal profile={editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </section>
   );
@@ -951,110 +926,63 @@ function RootFolders() {
 /** Words a release must contain, must not contain, or is rewarded for. */
 function ReleaseProfiles() {
   const { data, error, loading, reload } = useApi(() => api.releaseProfiles(), []);
-  const [form, setForm] = useState({ name: '', required: '', excluded: '', preferred: '' });
-  const [tagIds, setTagIds] = useState<number[]>([]);
-  const [saving, setSaving] = useState(false);
-
-  const terms = (value: string) => value.split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
-
-  const create = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      const saved = await api.createReleaseProfile({
-        name: form.name,
-        required: terms(form.required),
-        excluded: terms(form.excluded),
-        preferred: terms(form.preferred),
-      });
-      if (saved.id) await api.setEntityTags('release_profile', saved.id, tagIds);
-      setForm({ name: '', required: '', excluded: '', preferred: '' });
-      toast('Release profile saved', 'success');
-      reload();
-    } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setSaving(false); }
-  };
-
-  const toggle = async (profile: { id: number; enabled: boolean }) => {
-    try {
-      await api.updateReleaseProfile(profile.id, { enabled: !profile.enabled });
-      reload();
-    } catch (err) { toast((err as Error).message, 'error'); }
-  };
-
-  const remove = async (profile: { id: number; name: string }) => {
-    if (!confirm(`Delete release profile "${profile.name}"?`)) return;
-    try {
-      await api.deleteReleaseProfile(profile.id);
-      toast('Release profile deleted', 'success');
-      reload();
-    } catch (err) { toast((err as Error).message, 'error'); }
-  };
-
+  const [editing, setEditing] = useState<ReleaseProfile | 'new' | null>(null);
   return (
     <section className="panel">
       <h2>Release profiles</h2>
-      <p className="muted small">
-        Rules every search has to pass. An excluded word rules a release out, a required word means
-        at least one must appear, and preferred words add score — write <code>retail:25</code> to
-        give a word a weight other than 10.
-      </p>
+      <p className="muted small">Words a release must contain, words that rule it out, and words that add score. Write retail:25 to weight a preferred word.</p>
       {error && <div className="alert alert-error">{error}</div>}
       {loading && <Loading />}
-      {!loading && (data || []).length > 0 && (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr><th>Profile</th><th>Must contain</th><th>Must not contain</th><th>Preferred</th><th /></tr>
-            </thead>
-            <tbody>
-              {(data || []).map((profile) => (
-                <tr key={profile.id}>
-                  <td className="cell-title">
-                    {profile.name} {!profile.enabled && <span className="chip chip-muted">Off</span>}
-                  </td>
-                  <td className="muted small">{profile.required.join(', ') || '—'}</td>
-                  <td className="muted small">{profile.excluded.join(', ') || '—'}</td>
-                  <td className="muted small">{profile.preferred.join(', ') || '—'}</td>
-                  <td className="cell-actions">
-                    <button className="btn btn-xs" type="button" onClick={() => toggle(profile)}>
-                      {profile.enabled ? 'Disable' : 'Enable'}
-                    </button>
-                    <button className="btn btn-xs btn-danger-ghost" type="button" onClick={() => remove(profile)}>
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <form className="form-grid" onSubmit={create}>
-        <label className="field"><span>Name</span>
-          <input className="input" required value={form.name} placeholder="No scans"
-            onChange={(e) => setForm({ ...form, name: e.target.value })} />
-        </label>
-        <label className="field"><span>Must contain (any of)</span>
-          <input className="input" value={form.required} placeholder="epub, retail"
-            onChange={(e) => setForm({ ...form, required: e.target.value })} />
-        </label>
-        <label className="field"><span>Must not contain</span>
-          <input className="input" value={form.excluded} placeholder="scan, german"
-            onChange={(e) => setForm({ ...form, excluded: e.target.value })} />
-        </label>
-        <label className="field"><span>Preferred (score)</span>
-          <input className="input" value={form.preferred} placeholder="retail:25, illustrated"
-            onChange={(e) => setForm({ ...form, preferred: e.target.value })} />
-        </label>
-        <TagPicker entity="release_profile" value={tagIds} onChange={setTagIds} />
-        <div className="form-actions field-full">
-          <button className="btn btn-primary" type="submit" disabled={saving}>
-            {saving ? 'Saving…' : 'Add profile'}
+      <div className="tile-grid">
+        {(data || []).map((profile) => (
+          <button key={profile.id} type="button" className="profile-tile" onClick={() => setEditing(profile)}>
+            <strong>{profile.name}</strong>
+            <span className="tile-chips">
+              <span className="chip">{profile.enabled ? 'Enabled' : 'Off'}</span>
+              {profile.required.slice(0, 2).map((term) => <span key={term} className="chip">{term}</span>)}
+            </span>
           </button>
-        </div>
-      </form>
+        ))}
+        <button type="button" className="profile-tile profile-tile-add" onClick={() => setEditing('new')}>+</button>
+      </div>
+      {editing && <ReleaseProfileModal profile={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </section>
+  );
+}
+
+function ReleaseProfileModal({ profile, onClose, onSaved }: {
+  profile: ReleaseProfile | null; onClose: () => void; onSaved: () => void;
+}) {
+  const [name, setName] = useState(profile?.name || '');
+  const [required, setRequired] = useState((profile?.required || []).join(', '));
+  const [excluded, setExcluded] = useState((profile?.excluded || []).join(', '));
+  const [preferred, setPreferred] = useState((profile?.preferred || []).join(', '));
+  const [enabled, setEnabled] = useState(profile?.enabled ?? true);
+  const terms = (value: string) => value.split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
+  const save = async () => {
+    const body = { name, required: terms(required), excluded: terms(excluded), preferred: terms(preferred), enabled };
+    try {
+      if (profile) await api.updateReleaseProfile(profile.id, body);
+      else await api.createReleaseProfile(body);
+      toast('Release profile saved', 'success');
+      onSaved();
+      onClose();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+  return (
+    <Modal title={profile ? 'Edit Release Profile' : 'Add Release Profile'} onClose={onClose}
+      footer={<>
+        {profile && <button className="btn btn-danger-ghost" type="button" onClick={async () => { await api.deleteReleaseProfile(profile.id); onSaved(); onClose(); }}>Delete</button>}
+        <span className="modal-spacer" />
+        <button className="btn" type="button" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" type="button" onClick={save}>Save</button>
+      </>}>
+      <label className="field"><span>Name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
+      <label className="field"><span>Must contain (any of)</span><input className="input" value={required} onChange={(e) => setRequired(e.target.value)} placeholder="epub, retail" /></label>
+      <label className="field"><span>Must not contain</span><input className="input" value={excluded} onChange={(e) => setExcluded(e.target.value)} placeholder="scan, german" /></label>
+      <label className="field"><span>Preferred (score)</span><input className="input" value={preferred} onChange={(e) => setPreferred(e.target.value)} placeholder="retail:25, illustrated" /></label>
+      <label className="field checkline"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /><span>Enabled</span></label>
+    </Modal>
   );
 }
 
@@ -1459,38 +1387,57 @@ function TagsSettings() {
 function MetadataProfiles() {
   const profiles = useApi(() => api.metadataProfiles(), []);
   const [editing, setEditing] = useState<MetadataProfile | null>(null);
-  const [name, setName] = useState('English books');
-  const [minPages, setMinPages] = useState('0');
-  const [languages, setLanguages] = useState('en');
-  const [skipIsbn, setSkipIsbn] = useState(false);
-  const create = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const add = async () => {
     try {
-      await api.createMetadataProfile({ name, minPages: Number(minPages) || 0, languages, skipMissingIsbn: skipIsbn, skipParts: true });
+      const created = await api.createMetadataProfile({ name: `Metadata ${(profiles.data || []).length + 1}`, minPages: 0, languages: '' });
       profiles.reload();
-      toast('Metadata profile added', 'success');
+      setEditing(created);
     } catch (err) { toast((err as Error).message, 'error'); }
   };
   return (
     <section className="panel">
       <h2>Metadata profiles</h2>
-      <p className="muted small">Skip books that are too short, in the wrong language, missing an ISBN or release date, or only a part of a set.</p>
-      <ul className="muted small">
-        {(profiles.data || []).map((profile: MetadataProfile) => (
-          <li key={profile.id}>{profile.name} · {profile.media_type} · {profile.languages || 'any language'} · {profile.min_pages || 0} pages
-            <button className="btn btn-xs" type="button" onClick={() => setEditing(profile)}>Edit</button>
-            <button className="btn btn-xs" type="button" onClick={async () => { await api.deleteMetadataProfile(profile.id); profiles.reload(); }}>Remove</button>
-          </li>
+      <p className="muted small">Which catalogue books are worth adding when an author is refreshed. A manual search can still find a book these would hide.</p>
+      <div className="tile-grid">
+        {(profiles.data || []).map((profile) => (
+          <button key={profile.id} type="button" className="profile-tile" onClick={() => setEditing(profile)}>
+            <strong>{profile.name}</strong>
+            <span className="tile-chips">
+              <span className="chip">{profile.media_type === 'audiobook' ? 'Audiobook' : 'E-book'}</span>
+              <span className="chip">{profile.min_pages || 0} pages</span>
+              <span className="chip">{profile.languages || 'any language'}</span>
+            </span>
+          </button>
         ))}
-      </ul>
+        <button type="button" className="profile-tile profile-tile-add" onClick={add}>+</button>
+      </div>
       {editing && <MetadataProfileModal profile={editing} onClose={() => setEditing(null)} onSaved={() => profiles.reload()} />}
-      <form className="form-grid" onSubmit={create}>
-        <label className="field"><span>Name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
-        <label className="field"><span>Minimum pages</span><input className="input" value={minPages} onChange={(e) => setMinPages(e.target.value)} /></label>
-        <label className="field"><span>Languages</span><input className="input" value={languages} onChange={(e) => setLanguages(e.target.value)} placeholder="en, fr" /></label>
-        <label className="field checkline"><input type="checkbox" checked={skipIsbn} onChange={(e) => setSkipIsbn(e.target.checked)} /><span>Skip books with no ISBN</span></label>
-        <button className="btn btn-primary" type="submit">Add profile</button>
-      </form>
+    </section>
+  );
+}
+
+function CustomFormats() {
+  const formats = useApi(() => api.customFormats(), []);
+  const [editing, setEditing] = useState<{ id: number; name: string; media_type: string; conditions: { type: string; pattern: string }[] } | null>(null);
+  const [adding, setAdding] = useState(false);
+  return (
+    <section className="panel">
+      <h2>Custom formats</h2>
+      <p className="muted small">Conditions such as a narrator, a dramatized release, or a title pattern. Quality profiles give each one a score.</p>
+      <div className="tile-grid">
+        {(formats.data || []).map((format) => (
+          <button key={format.id} type="button" className="profile-tile" onClick={() => setEditing(format)}>
+            <strong>{format.name}</strong>
+            <span className="tile-chips">
+              <span className="chip">{format.conditions?.[0]?.type || 'condition'}</span>
+            </span>
+          </button>
+        ))}
+        <button type="button" className="profile-tile profile-tile-add" onClick={() => setAdding(true)}>+</button>
+      </div>
+      {(adding || editing) && (
+        <CustomFormatModal format={editing || undefined} onClose={() => { setAdding(false); setEditing(null); formats.reload(); }} />
+      )}
     </section>
   );
 }
