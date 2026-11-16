@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ManualImport } from './Library';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book } from '../lib/api';
 import { Cover, Loading, Prose, StatusBadge, Toggle, toast, useApi } from '../components/ui';
@@ -77,6 +78,21 @@ export default function AuthorPage() {
   const [busy, setBusy] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [seriesBusy, setSeriesBusy] = useState<string | null>(null);
+  const roster = useApi(() => api.authors(), []);
+  const history = useApi(() => api.history(), []);
+  const [tab, setTab] = useState<'books' | 'series' | 'history' | 'search' | 'files'>('books');
+  const [media, setMedia] = useState<'ebook' | 'audiobook'>('ebook');
+  const [scope, setScope] = useState<'library' | 'all'>('library');
+  const [bookQuery, setBookQuery] = useState('');
+  const [dateOrder, setDateOrder] = useState<'asc' | 'desc'>('asc');
+  const [editing, setEditing] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [showCols, setShowCols] = useState({ pages: true, rating: true });
+  const [gear, setGear] = useState(false);
+  const [linksOpen, setLinksOpen] = useState(false);
+  const [bulk, setBulk] = useState(false);
+  const [picked, setPicked] = useState<number[]>([]);
+  const [preview, setPreview] = useState<string[] | null>(null);
   const profiles = useApi(() => api.qualityProfiles(), []);
   const roots = useApi(() => api.rootFolders(), []);
   const releaseProfiles = useApi(() => api.releaseProfiles(), []);
@@ -242,139 +258,246 @@ export default function AuthorPage() {
     );
   };
 
+  const rosterList = roster.data || [];
+  const place = rosterList.findIndex((author) => author.id === data.id);
+  const previous = place > 0 ? rosterList[place - 1] : null;
+  const following = place >= 0 && place < rosterList.length - 1 ? rosterList[place + 1] : null;
+  const bytes = books.reduce((sum, book) => sum + (book.file_size || 0), 0);
+  const rootPath = (roots.data || []).find((root) => root.id === data.root_folder_id)?.path || 'Default root';
+  const visibleBooks = books
+    .filter((book) => (book.media_type || 'ebook') === media)
+    .filter((book) => scope === 'all' || book.hasFile || book.monitored)
+    .filter((book) => {
+      const q = bookQuery.trim().toLowerCase();
+      return !q || `${book.title} ${book.series || ''} ${book.narrator || ''}`.toLowerCase().includes(q);
+    })
+    .sort((a, b) => dateOrder === 'asc'
+      ? (a.release_date || '9999').localeCompare(b.release_date || '9999')
+      : (b.release_date || '').localeCompare(a.release_date || ''));
+  const fileBooks = visibleBooks.filter((book) => book.hasFile);
+  const authorHistory = (history.data || []).filter((item) => books.some((book) => book.id === item.book_id) || item.title === data.name);
+  const ol = data.foreign_id?.startsWith('OL') ? `https://openlibrary.org/authors/${data.foreign_id}` : '';
+
+  const searchMonitored = async () => {
+    setBusy(true);
+    try {
+      const res = await api.searchAuthor(data.id);
+      toast(res.checked ? `Searched ${res.checked}, grabbed ${res.grabbed}` : 'No monitored books are missing a file', res.grabbed ? 'success' : 'info');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(false); }
+  };
+
+  const previewRename = async () => {
+    const lines: string[] = [];
+    for (const book of books.filter((item) => item.hasFile).slice(0, 12)) {
+      try {
+        const result = await api.organizeBook(book.id, true);
+        lines.push(`${book.title}: ${result.from} → ${result.to}`);
+      } catch (err) {
+        lines.push(`${book.title}: ${(err as Error).message}`);
+      }
+    }
+    setPreview(lines.length ? lines : ['No files to rename.']);
+  };
+
   return (
     <div className="page">
       <nav className="breadcrumb"><Link to="/">Library</Link> <span>/</span> <span>{data.name}</span></nav>
+      <div className="entity-toolbar">
+        <button className="tool" type="button" disabled={busy} onClick={refreshBibliography}>Refresh & scan</button>
+        <button className="tool" type="button" disabled={busy} onClick={searchMonitored}>Search monitored</button>
+        <button className="tool" type="button" disabled={busy} onClick={previewRename}>Preview rename</button>
+        <button className="tool" type="button" onClick={() => setImporting(true)}>Manual import</button>
+        <button className="tool" type="button" disabled={busy} onClick={toggleAuthor}>{data.monitored ? 'Monitored' : 'Not monitored'}</button>
+        <button className="tool" type="button" onClick={() => setEditing(true)}>Edit</button>
+        <button className="tool" type="button" disabled={busy} onClick={removeAuthor}>Delete</button>
+        <button className={bulk ? 'tool is-on' : 'tool'} type="button" onClick={() => setBulk((on) => !on)}>Book editor</button>
+        <button className="tool" type="button" onClick={() => setCollapsed({})}>Expand all</button>
+        <span className="nav-arrows">
+          <button type="button" className="btn icon-btn" aria-label="Previous author" disabled={!previous} onClick={() => previous && navigate(`/author/${previous.id}`)}>←</button>
+          <button type="button" className="btn icon-btn" aria-label="Library" onClick={() => navigate('/')}>↑</button>
+          <button type="button" className="btn icon-btn" aria-label="Next author" disabled={!following} onClick={() => following && navigate(`/author/${following.id}`)}>→</button>
+        </span>
+      </div>
 
-      <header className="author-header">
+      <header className="entity-hero">
         {data.image_url ? <img className="author-avatar author-avatar-lg" src={data.image_url} alt="" /> :
           <div className="author-avatar author-avatar-lg author-avatar-fallback">{initials}</div>}
-        <div className="author-header-info">
+        <div>
           <h1>{data.name}</h1>
-          <p className="muted">{books.length} books · {available} available · {books.length - available} missing</p>
-          {data.description && <Prose text={data.description} />}
-        </div>
-        <div className="author-header-actions">
-          <label className="switchline">
-            <Toggle checked={data.monitored} onChange={toggleAuthor} label="Monitor author" />
-            <span className="small">{data.monitored ? 'Monitored' : 'Unmonitored'}</span>
-          </label>
-          <div className="header-buttons">
-            <button className="btn btn-sm" onClick={refreshBibliography} disabled={busy} title="Import any missing books from Open Library and sort them into series">
-              Refresh
-            </button>
-            <button className="btn btn-danger-ghost" onClick={removeAuthor} disabled={busy}>Remove</button>
+          <div className="chip-row">
+            <span className="chip">{rootPath}</span>
+            <span className="chip">{formatBytes(bytes)}</span>
+            <span className="chip">{media === 'audiobook' ? 'Audiobook' : 'E-book'}</span>
+            <span className="chip">{data.monitored ? 'Monitored' : 'Not monitored'}</span>
+            <span className="chip">{data.monitored ? 'Active' : 'Paused'}</span>
+            <span className="filter-menu">
+              <button className="btn btn-sm" type="button" onClick={() => setLinksOpen((open) => !open)}>Links</button>
+              {linksOpen && (
+                <div className="popover">
+                  {ol ? <a className="popover-item" href={ol} target="_blank" rel="noreferrer">Open Library</a> : <span className="popover-item">No catalogue link</span>}
+                </div>
+              )}
+            </span>
           </div>
+          {data.description ? <Prose text={data.description} /> : <p className="muted small">No biography yet. Refresh fills it in when the catalogue has one.</p>}
         </div>
       </header>
 
-      <section className="shelf-block">
-        <header className="shelf-block-head">
-          <h2>Series</h2>
-          <p className="muted small">Each series is its own group, main series first. A pen name is part of the heading. Catalogue copies stay off your shelf until you monitor them.</p>
-        </header>
-        {series.length === 0 ? (
-          <p className="muted small">No series is recorded yet. Refresh asks Open Library and Wikidata. Titles are not grouped by guessing from the name. Books without a series stay in the lists below.</p>
-        ) : series.map((group) => (
-          <article key={group.name} className="series-card">
-            <div className="series-card-head">
-              <h3>{seriesHeading(group.name, group.byline, data.name)}</h3>
-              <button
-                type="button"
-                className="btn btn-xs"
-                disabled={seriesBusy !== null}
-                onClick={() => monitorSeries(group.name, group.books)}
-              >
-                {seriesBusy === group.name ? 'Working…' : group.books.every((book) => book.monitored) ? 'Unmonitor series' : 'Monitor series'}
-              </button>
-            </div>
-            <div className="series-volumes">
-              {group.books.map((book) => {
-                const onShelfBook = book.hasFile || book.monitored;
-                return (
-                  <article key={book.id} className="volume-card">
-                    <Link to={`/book/${book.id}`} className="volume-link">
-                      <Cover bookId={book.id} url={book.cover_url} title={book.title} size="md" />
-                      <span className="volume-index">{seriesPositionLabel(book.series_index)}</span>
-                      <span className="volume-title">{volumeTitle(book.title)}</span>
-                    </Link>
-                    <div className="volume-meta">
-                      <span className={onShelfBook ? 'chip' : 'chip chip-quiet'}>{onShelfBook ? 'On your shelf' : 'Catalogue'}</span>
-                      <label className="monitor-check">
-                        <input type="checkbox" checked={book.monitored} onChange={() => toggleBook(book)} />
-                        <span className="small muted">Monitor</span>
-                      </label>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </article>
+      <div className="library-toolbar">
+        <div className="segment" role="group" aria-label="Format">
+          <button type="button" className={media === 'audiobook' ? 'is-on' : ''} onClick={() => setMedia('audiobook')}>Audiobooks</button>
+          <button type="button" className={media === 'ebook' ? 'is-on' : ''} onClick={() => setMedia('ebook')}>eBooks</button>
+        </div>
+        <input className="input input-search" aria-label="Filter this author" placeholder="Search books, series, narrators" value={bookQuery} onChange={(e) => setBookQuery(e.target.value)} />
+        <div className="segment" role="group" aria-label="Which books">
+          <button type="button" className={scope === 'library' ? 'is-on' : ''} onClick={() => setScope('library')}>Library</button>
+          <button type="button" className={scope === 'all' ? 'is-on' : ''} onClick={() => setScope('all')}>All</button>
+        </div>
+      </div>
+
+      <div className="tabs">
+        {(['books', 'series', 'history', 'search', 'files'] as const).map((id) => (
+          <button key={id} className={tab === id ? 'tab active' : 'tab'} type="button" onClick={() => setTab(id)}>
+            {id === 'books' ? `Books (${visibleBooks.length})` : id === 'series' ? `Series (${series.length})` : id === 'files' ? `Files (${fileBooks.length})` : id[0].toUpperCase() + id.slice(1)}
+          </button>
         ))}
-      </section>
+      </div>
 
-      <section className="panel panel-flush">
-        <div className="panel-head">
-          <div>
-            <h2>Author settings</h2>
-            <p className="muted small">How much of this bibliography is wanted, which profile to grab in, and where the books are filed.</p>
+      {tab === 'books' && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                {bulk && <th />}
+                <th />
+                <th>Title</th>
+                <th><button type="button" className="linkish" onClick={() => setDateOrder((order) => order === 'asc' ? 'desc' : 'asc')}>Release date</button></th>
+                {showCols.pages && <th>Pages</th>}
+                {showCols.rating && <th>Rating</th>}
+                <th>Status</th>
+                <th>
+                  <button type="button" className="btn icon-btn" aria-label="Column options" onClick={() => setGear((open) => !open)}>⚙</button>
+                  {gear && (
+                    <div className="popover">
+                      <label className="popover-item"><input type="checkbox" checked={showCols.pages} onChange={(e) => setShowCols({ ...showCols, pages: e.target.checked })} /> Pages</label>
+                      <label className="popover-item"><input type="checkbox" checked={showCols.rating} onChange={(e) => setShowCols({ ...showCols, rating: e.target.checked })} /> Rating</label>
+                    </div>
+                  )}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleBooks.map((book) => (
+                <tr key={book.id}>
+                  {bulk && <td><input type="checkbox" checked={picked.includes(book.id)} onChange={() => setPicked((ids) => ids.includes(book.id) ? ids.filter((id) => id !== book.id) : [...ids, book.id])} /></td>}
+                  <td><button type="button" className={book.monitored ? 'mark on' : 'mark'} aria-label={book.monitored ? 'Stop monitoring' : 'Monitor'} onClick={() => toggleBook(book)} /></td>
+                  <td><Link to={`/book/${book.id}`}>{book.title}</Link></td>
+                  <td className="muted">{book.release_date ? formatDate(book.release_date) : '—'}</td>
+                  {showCols.pages && <td className="muted">{book.page_count || '—'}</td>}
+                  {showCols.rating && <td className="muted">{book.popularity ? book.popularity.toFixed(1) : '—'}</td>}
+                  <td>{book.hasFile ? <span className="chip">{(book.file_format || 'file').toUpperCase()}</span> : book.monitored ? <span className="status-pill miss">Missing</span> : <span className="status-pill warn">Not monitored</span>}</td>
+                  <td className="cell-actions">
+                    <button className="btn btn-xs" type="button" aria-label={`Search ${book.title}`} onClick={() => setSearching(book)}>Search</button>
+                    <Link className="btn btn-xs" to={`/book/${book.id}`}>Details</Link>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {visibleBooks.length === 0 && <p className="muted small">No books in this view. Switch to All to see the catalogue, or use the search at the top to add one.</p>}
+        </div>
+      )}
+
+      {tab === 'series' && (
+        <section className="shelf-block">
+          {series.length === 0 ? <p className="muted small">No series yet. Refresh asks Open Library and Wikidata.</p> : series.map((group) => (
+            <article key={group.name} className="series-card">
+              <div className="series-card-head">
+                <h3>{seriesHeading(group.name, group.byline, data.name)}</h3>
+                <button type="button" className="btn btn-xs" disabled={seriesBusy !== null} onClick={() => monitorSeries(group.name, group.books)}>
+                  {seriesBusy === group.name ? 'Working…' : group.books.every((book) => book.monitored) ? 'Unmonitor series' : 'Monitor series'}
+                </button>
+              </div>
+              {!collapsed[group.name] && (
+                <div className="series-volumes">
+                  {group.books.map((book) => (
+                    <article key={book.id} className="volume-card">
+                      <Link to={`/book/${book.id}`} className="volume-link">
+                        <Cover bookId={book.id} url={book.cover_url} title={book.title} size="md" />
+                        <span className="volume-index">{seriesPositionLabel(book.series_index)}</span>
+                        <span className="volume-title">{volumeTitle(book.title)}</span>
+                      </Link>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </article>
+          ))}
+        </section>
+      )}
+
+      {tab === 'history' && (
+        <ul className="history-list">
+          {authorHistory.length === 0 && <li className="muted small">No history for this author yet.</li>}
+          {authorHistory.map((item) => <li key={item.id}><strong>{item.title}</strong> <span className="muted small">{item.message}</span></li>)}
+        </ul>
+      )}
+
+      {tab === 'search' && <p className="muted">Search monitored looks for a release of each monitored book that has no file. Use the row search button for one title.</p>}
+      {tab === 'files' && (
+        fileBooks.length === 0 ? <p className="muted small">No files yet. File details appear after a download.</p> : (
+          <ul>{fileBooks.map((book) => <li key={book.id}>{book.title} · {(book.file_format || '').toUpperCase()} · {formatBytes(book.file_size)}</li>)}</ul>
+        )
+      )}
+
+      {bulk && picked.length > 0 && (
+        <div className="bulk-bar">
+          <span>{picked.length} selected</span>
+          <button className="btn btn-sm" type="button" onClick={async () => { await api.monitorBooks(picked, true); setPicked([]); reload(); }}>Monitor</button>
+          <button className="btn btn-sm" type="button" onClick={async () => { await api.monitorBooks(picked, false); setPicked([]); reload(); }}>Unmonitor</button>
+        </div>
+      )}
+
+      {editing && (
+        <section className="panel">
+          <h2>Author settings</h2>
+          <div className="form-grid">
+            <label className="field"><span>Monitor</span>
+              <select className="input" value={data.monitor_policy || 'all'} onChange={(e) => saveSetting({ monitorPolicy: e.target.value })}>
+                <option value="all">Everything in the bibliography</option>
+                <option value="future">Only books not released yet</option>
+                <option value="missing">Only books missing a file</option>
+                <option value="none">Nothing</option>
+              </select>
+            </label>
+            <label className="field"><span>Quality profile</span>
+              <select className="input" value={data.quality_profile_id ?? ''} onChange={(e) => saveSetting({ qualityProfileId: e.target.value ? Number(e.target.value) : null })}>
+                <option value="">Default profile</option>
+                {(profiles.data || []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+              </select>
+            </label>
+            <label className="field"><span>Root folder</span>
+              <select className="input" value={data.root_folder_id ?? ''} onChange={(e) => saveSetting({ rootFolderId: e.target.value ? Number(e.target.value) : null })}>
+                <option value="">Default for the media type</option>
+                {(roots.data || []).map((root) => <option key={root.id} value={root.id}>{root.path}</option>)}
+              </select>
+            </label>
           </div>
-        </div>
-        <div className="form-grid">
-          <label className="field"><span>Monitor</span>
-            <select className="input" value={data.monitor_policy || 'all'}
-              onChange={(e) => saveSetting({ monitorPolicy: e.target.value })}>
-              <option value="all">Everything in the bibliography</option>
-              <option value="future">Only books not released yet</option>
-              <option value="missing">Only books missing a file</option>
-              <option value="none">Nothing</option>
-            </select>
-          </label>
-          <label className="field"><span>Quality profile</span>
-            <select className="input" value={data.quality_profile_id ?? ''}
-              onChange={(e) => saveSetting({ qualityProfileId: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">Default profile</option>
-              {(profiles.data || []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
-            </select>
-          </label>
-          <label className="field"><span>Root folder</span>
-            <select className="input" value={data.root_folder_id ?? ''}
-              onChange={(e) => saveSetting({ rootFolderId: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">Default for the media type</option>
-              {(roots.data || []).map((root) => <option key={root.id} value={root.id}>{root.path} ({root.media_type})</option>)}
-            </select>
-          </label>
-          <label className="field"><span>Release profile</span>
-            <select className="input" value={data.release_profile_id ?? ''}
-              onChange={(e) => saveSetting({ releaseProfileId: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">All enabled profiles</option>
-              {(releaseProfiles.data || []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
-            </select>
-          </label>
-        </div>
-      </section>
+          <button className="btn" type="button" onClick={() => setEditing(false)}>Close</button>
+        </section>
+      )}
 
-      <AuthorBooks
-        title="On your shelf"
-        hint="Selected books that are not part of a series. Books in a series are in the section above, whether or not you have them."
-        books={onShelf}
-        row={row}
-        collapsed={collapsed}
-        setCollapsed={setCollapsed}
-        seriesHeader={seriesHeader}
-      />
-      <AuthorBooks
-        title="Catalogue"
-        hint={catalogue.length
-          ? 'Works with no series, from a catalogue refresh. They are not monitored and do not appear in the library until you choose them. Series stay in the section above.'
-          : 'No ungrouped catalogue yet. Refresh loads other works without adding them to the library while this author is unmonitored.'}
-        books={catalogue}
-        row={row}
-        collapsed={collapsed}
-        setCollapsed={setCollapsed}
-        seriesHeader={seriesHeader}
-        emptyNote="Nothing else is recorded for this author."
-      />
+      {preview && (
+        <section className="panel">
+          <h2>Preview rename</h2>
+          <ul>{preview.map((line) => <li key={line} className="small">{line}</li>)}</ul>
+          <button className="btn" type="button" onClick={() => setPreview(null)}>Close</button>
+        </section>
+      )}
+
+      {importing && <ManualImport onClose={() => setImporting(false)} onDone={reload} />}
 
       {searching && (
         <ReleaseSearch bookId={searching.id} bookTitle={searching.title}

@@ -71,7 +71,11 @@ export default function App() {
       </aside>
 
       <main className="main">
-        <HeaderSearch />
+        <header className="app-bar">
+          <div className="app-bar-side" />
+          <HeaderSearch />
+          <div className="app-bar-side" />
+        </header>
         <Routes>
           <Route path="/" element={<Library />} />
           <Route path="/author/:id" element={<AuthorPage />} />

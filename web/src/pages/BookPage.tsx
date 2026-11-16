@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ManualImport } from './Library';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book, BookFile, MatchCandidate } from '../lib/api';
 import { Cover, Loading, Modal, Prose, StatusBadge, Toggle, toast, useApi } from '../components/ui';
@@ -10,9 +11,14 @@ import { bySeriesPosition, isCollectedVolume, seriesHeading, seriesPositionLabel
 export default function BookPage() {
   const { id } = useParams();
   const { data, error, loading, reload, setData } = useApi(() => api.book(id!), [id]);
-  const [searching, setSearching] = useState(false);
-  const [matching, setMatching] = useState(false);
+  const navigate = useNavigate();
+  const [tab, setTab] = useState<'history' | 'search' | 'matching' | 'files'>('history');
+  const [editing, setEditing] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [preview, setPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const history = useApi(() => api.history(), []);
+  const shelf = useApi(() => api.books(), []);
 
   const toggleMonitor = async () => {
     if (!data) return;
@@ -82,6 +88,12 @@ export default function BookPage() {
   const format = (data.file?.format || '').toLowerCase();
   const canSend = data.hasFile && (format === 'epub' || format === 'pdf');
 
+  const neighbors = (shelf.data || []).filter((book) => book.author_id === data.author_id);
+  const index = neighbors.findIndex((book) => book.id === data.id);
+  const previous = index > 0 ? neighbors[index - 1] : null;
+  const following = index >= 0 && index < neighbors.length - 1 ? neighbors[index + 1] : null;
+  const bookHistory = (history.data || []).filter((item) => item.book_id === data.id);
+
   return (
     <div className="page">
       <nav className="breadcrumb">
@@ -90,81 +102,98 @@ export default function BookPage() {
         <span>{data.title}</span>
       </nav>
 
+      <div className="entity-toolbar">
+        <button className="tool" type="button" onClick={() => setTab('search')}>Search</button>
+        <button className="tool" type="button" onClick={toggleMonitor}>{data.monitored ? 'Monitored' : 'Not monitored'}</button>
+        <button className="tool" type="button" onClick={() => setEditing((open) => !open)}>Edit</button>
+        <button className="tool" type="button" disabled={busy} onClick={async () => {
+          if (!confirm(`Remove “${data.title}” from the library?`)) return;
+          await api.deleteBook(data.id, false);
+          navigate(`/author/${data.author_id}`);
+        }}>Delete</button>
+        {data.hasFile && <button className="tool" type="button" disabled={busy} onClick={async () => {
+          const result = await api.organizeBook(data.id, true);
+          setPreview(`${result.from} → ${result.to}`);
+        }}>Preview rename</button>}
+        <button className="tool" type="button" onClick={() => setImporting(true)}>Manual import</button>
+        <button className="tool" type="button" disabled={busy} onClick={fetchDetails}>Refresh</button>
+        {data.hasFile && <button className="tool" type="button" disabled={busy} onClick={organize}>Rename file</button>}
+        {data.hasFile && <button className="tool" type="button" disabled={busy} onClick={async () => {
+          setBusy(true);
+          try {
+            const result = await api.embedBook(data.id);
+            toast(result.embedded ? 'Metadata written to the file' : (result.reason || 'Nothing was written'), result.embedded ? 'success' : 'error');
+            reload();
+          } catch (err) { toast((err as Error).message, 'error'); }
+          finally { setBusy(false); }
+        }}>Write metadata</button>}
+        {canSend && <button className="tool" type="button" disabled={busy} onClick={sendToKindle}>Send to Kindle</button>}
+        <span className="nav-arrows">
+          <button type="button" className="btn icon-btn" aria-label="Previous book" disabled={!previous} onClick={() => previous && navigate(`/book/${previous.id}`)}>←</button>
+          <button type="button" className="btn icon-btn" aria-label="Author" onClick={() => navigate(`/author/${data.author_id}`)}>↑</button>
+          <button type="button" className="btn icon-btn" aria-label="Next book" disabled={!following} onClick={() => following && navigate(`/book/${following.id}`)}>→</button>
+        </span>
+      </div>
+
       <header className="book-detail">
         <Cover bookId={data.id} url={data.cover_url} title={data.title} size="lg" />
         <div className="book-detail-info">
           <h1>{data.title}</h1>
           <div className="book-detail-sub">
             <Link to={`/author/${data.author_id}`} className="link-strong">{data.author_name}</Link>
-            {data.release_date && <span>· {yearOf(data.release_date)}</span>}
-            {data.series && <span>· {data.series}{data.series_index ? ` · ${seriesPositionLabel(data.series_index)}` : ''}</span>}
+            {data.page_count ? <span>· {data.page_count} pages</span> : null}
+            {data.popularity ? <span>· {data.popularity.toFixed(1)}</span> : null}
+          </div>
+          <div className="chip-row">
+            <span className="chip">{data.media_type === 'audiobook' ? 'Audiobook' : 'E-book'}</span>
+            <span className="chip">{data.release_date ? formatDate(data.release_date) : 'No date'}</span>
+            <span className="chip">{data.hasFile ? formatBytes(data.file_size) : '0 B'}</span>
+            <span className="chip">{data.monitored ? 'Monitored' : 'Not monitored'}</span>
             <StatusBadge status={status} />
-            {locked && <span className="chip" title="Refreshes will not overwrite your edits">Edited</span>}
+            {locked && <span className="chip">Edited</span>}
           </div>
-          <div className="book-detail-actions">
-            <button className="btn btn-sm" onClick={() => setSearching(true)}>Search releases</button>
-            <button className="btn btn-sm btn-ghost" onClick={() => setMatching(true)}>Fix match</button>
-            <button className="btn btn-sm btn-ghost" onClick={fetchDetails} disabled={busy}>Refresh</button>
-            {data.hasFile && (
-              <button className="btn btn-sm btn-ghost" onClick={organize} disabled={busy}>Organise file</button>
-            )}
-            {canSend && (
-              <button className="btn btn-sm btn-ghost" onClick={sendToKindle} disabled={busy}>Send to Kindle</button>
-            )}
-            {data.hasFile && <a className="btn btn-sm btn-ghost" href={bookFileUrl(data.id)}>Download file</a>}
-            {data.hasFile && (
-              <button className="btn btn-sm btn-ghost" disabled={busy} onClick={async () => {
-                setBusy(true);
-                try {
-                  const result = await api.embedBook(data.id);
-                  toast(result.embedded ? 'Metadata written to the file' : (result.reason || 'Nothing was written'), result.embedded ? 'success' : 'error');
-                  reload();
-                } catch (err) { toast((err as Error).message, 'error'); }
-                finally { setBusy(false); }
-              }}>Write metadata to file</button>
-            )}
-            {data.hasFile && (
-              <button className="btn btn-sm btn-danger-ghost" onClick={removeFile} disabled={busy}>Delete file</button>
-            )}
-            <label className="switchline">
-              <Toggle checked={data.monitored} onChange={toggleMonitor} label="Monitor book" />
-              <span className="small muted">{data.monitored ? 'Monitored' : 'Unmonitored'}</span>
-            </label>
-          </div>
+          {data.overview ? <Prose text={data.overview} /> : <p className="muted small">No description yet.</p>}
         </div>
       </header>
 
-      <div className="book-detail-body">
-        <section className="panel">
-          <h2>Overview</h2>
-          {data.overview
-            ? <Prose text={data.overview} />
-            : <p className="muted small">No description available for this book yet.</p>}
-        </section>
+      {preview && <p className="muted small">Rename preview: {preview}</p>}
 
-        <section className="panel">
-          <h2>Details</h2>
-          <dl className="detail-list">
-            <div><dt>Status</dt><dd><StatusBadge status={status} /></dd></div>
-            <div><dt>Released</dt><dd>{data.release_date ? formatDate(data.release_date) : '—'}</dd></div>
-            {data.series && <div><dt>Series</dt><dd>{data.series}{data.series_index ? ` · ${seriesPositionLabel(data.series_index)}` : ''}</dd></div>}
-            {data.publisher && <div><dt>Publisher</dt><dd>{data.publisher}</dd></div>}
-            {data.page_count ? <div><dt>Pages</dt><dd>{data.page_count}</dd></div> : null}
-            {data.isbn && <div><dt>ISBN</dt><dd>{data.isbn}</dd></div>}
-            {data.language && <div><dt>Language</dt><dd>{data.language}</dd></div>}
-            <div><dt>Monitored</dt><dd>{data.monitored ? 'Yes' : 'No'}</dd></div>
-          </dl>
-        </section>
+      <div className="tabs">
+        <button type="button" className={tab === 'history' ? 'tab active' : 'tab'} onClick={() => setTab('history')}>History</button>
+        <button type="button" className={tab === 'search' ? 'tab active' : 'tab'} onClick={() => setTab('search')}>Search</button>
+        <button type="button" className={tab === 'matching' ? 'tab active' : 'tab'} onClick={() => setTab('matching')}>Matching</button>
+        <button type="button" className={tab === 'files' ? 'tab active' : 'tab'} onClick={() => setTab('files')}>Files ({data.hasFile ? (data.files?.length || 1) : 0})</button>
       </div>
 
-      <BookExtras book={data} onChanged={reload} />
-      <SeriesOnBook bookId={data.id} />
-
-      {searching && (
-        <ReleaseSearch bookId={data.id} bookTitle={data.title}
-          onClose={() => { setSearching(false); reload(); }} />
+      {tab === 'history' && (
+        <ul className="history-list">
+          {bookHistory.length === 0 && <li className="muted small">No history for this book yet.</li>}
+          {bookHistory.map((item) => <li key={item.id}><strong>{item.event_type}</strong> <span className="muted small">{item.message}</span></li>)}
+        </ul>
       )}
-      {matching && <MatchModal book={data} onClose={() => setMatching(false)} onMatched={reload} />}
+      {tab === 'search' && (
+        <div>
+          <div className="library-toolbar">
+            <span className="chip">{data.media_type === 'audiobook' ? 'Audiobook' : 'E-book'}</span>
+          </div>
+          <ReleaseSearch embedded bookId={data.id} bookTitle={data.title} onClose={reload} />
+        </div>
+      )}
+      {tab === 'matching' && <MatchModal book={data} onClose={() => setTab('history')} onMatched={reload} />}
+      {tab === 'files' && (
+        data.hasFile ? (
+          <div className="panel">
+            <p>{(data.file?.format || '').toUpperCase()} · {formatBytes(data.file_size)}</p>
+            <p className="book-file-path">{data.file_path}</p>
+            <a className="btn btn-sm" href={bookFileUrl(data.id)}>Download</a>
+            <button className="btn btn-sm btn-danger-ghost" type="button" onClick={removeFile}>Delete file</button>
+          </div>
+        ) : <p className="muted">No file yet. File details show up after a download.</p>
+      )}
+
+      {editing && <BookExtras book={data} onChanged={reload} />}
+      <SeriesOnBook bookId={data.id} />
+      {importing && <ManualImport onClose={() => setImporting(false)} onDone={reload} />}
     </div>
   );
 }

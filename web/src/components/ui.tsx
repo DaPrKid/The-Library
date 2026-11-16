@@ -206,7 +206,7 @@ export function Prose({ text }: { text: string }) {
       <p>{shown}</p>
       {long && (
         <button type="button" className="btn btn-sm" onClick={() => setOpen((value) => !value)}>
-          {open ? 'Show less' : 'Read more'}
+          {open ? 'less' : 'more'}
         </button>
       )}
     </div>

@@ -267,6 +267,39 @@ api.post('/authors/:id/refresh', adminOnly, wrap(async (req, res) => {
   });
 }));
 
+/** Search the monitored books of one author that still have no file. */
+api.post('/authors/:id/search', adminOnly, wrap(async (req, res) => {
+  const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
+  if (!author) return res.status(404).json({ error: 'Author not found' });
+  const books = all(
+    `${bookWithFile} WHERE b.author_id = ? AND b.monitored = 1 AND f.path IS NULL LIMIT 8`,
+    author.id
+  );
+  let grabbed = 0;
+  const errors = [];
+  for (const book of books) {
+    try {
+      const profile = profileFor({ book, author });
+      const { releases, errors: searchErrors } = await searchAll(indexerRows(), cleanQuery(book.title), {
+        profile,
+        settings: getSettings(),
+        mediaType: book.media_type || 'ebook',
+        language: preferredLanguage(book),
+        releaseProfiles: releaseProfilesFor({ book, author }),
+      });
+      const eligible = releases.filter((release) => !belowMinimumScore(release, profile));
+      if (eligible[0]) {
+        await grabRelease(book.id, eligible[0], null);
+        grabbed += 1;
+      }
+      for (const err of searchErrors) errors.push(`${book.title}: ${err.error}`);
+    } catch (err) {
+      errors.push(`${book.title}: ${err.message}`);
+    }
+  }
+  res.json({ checked: books.length, grabbed, errors: errors.slice(0, 5) });
+}));
+
 // ---------------- books ----------------
 api.get('/books', (req, res) => {
   const { filter = 'all', authorId } = req.query;
@@ -1362,7 +1395,7 @@ api.post('/library/organize', adminOnly, wrap(async (_req, res) => {
 }));
 
 api.post('/books/:id/organize', adminOnly, wrap(async (req, res) => {
-  res.json(await organizeBook(Number(req.params.id)));
+  res.json(await organizeBook(Number(req.params.id), { dryRun: !!req.body?.dryRun }));
 }));
 
 /** Rewrites embedded metadata for every EPUB already on the shelf. */

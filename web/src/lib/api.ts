@@ -50,6 +50,7 @@ export interface Book {
   series_by?: string | null;
   publisher?: string | null;
   page_count?: number | null;
+  popularity?: number | null;
   isbn?: string | null;
   language?: string | null;
   metadata_locked?: number | boolean;
@@ -639,6 +640,8 @@ export const api = {
     request<{ ok: boolean; added: number; key?: string; seriesGrouped?: number; seriesPending?: number; author: Author }>(
       `/authors/${id}/refresh`, { method: 'POST' }
     ),
+  searchAuthor: (id: number) =>
+    request<{ checked: number; grabbed: number; errors: string[] }>(`/authors/${id}/search`, { method: 'POST' }),
   deleteAuthor: (id: number, deleteFiles: boolean) =>
     request<{ ok: boolean }>(`/authors/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
 
@@ -679,7 +682,7 @@ export const api = {
   deleteBookFile: (id: number) => request<{ ok: boolean }>(`/books/${id}/file`, { method: 'DELETE' }),
   deleteBook: (id: number, deleteFiles = false) =>
     request<{ ok: boolean }>(`/books/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
-  releases: (id: number, q?: string) =>
+  releases: (id: number, q?: string, signal?: AbortSignal) =>
     request<{
       book: { id: number; title: string; author: string };
       query: string;
@@ -690,7 +693,8 @@ export const api = {
       profile?: { id: number; name: string } | null;
       errors: { indexer: string; error: string }[];
     }>(
-      `/books/${id}/releases${qs({ q }) }`
+      `/books/${id}/releases${qs({ q })}`,
+      signal ? { signal } : {}
     ),
   grab: (body: { bookId: number; release: Release; clientId?: number }) =>
     request<QueueItem>('/releases/grab', { method: 'POST', body: JSON.stringify(body) }),
@@ -700,7 +704,8 @@ export const api = {
     request<{ ok: boolean }>(`/queue/${id}${blocklist ? '?blocklist=true' : ''}`, { method: 'DELETE' }),
   blocklist: () => request<BlockedRelease[]>('/blocklist'),
   unblock: (id: number) => request<{ ok: boolean }>(`/blocklist/${id}`, { method: 'DELETE' }),
-  organizeBook: (id: number) => request<OrganizeResult>(`/books/${id}/organize`, { method: 'POST' }),
+  organizeBook: (id: number, dryRun = false) =>
+    request<OrganizeResult>(`/books/${id}/organize`, { method: 'POST', body: JSON.stringify({ dryRun }) }),
   organizeAll: () =>
     request<{ checked: number; moved: number; failed: { bookId: number; error: string }[] }>(
       '/library/organize', { method: 'POST' }

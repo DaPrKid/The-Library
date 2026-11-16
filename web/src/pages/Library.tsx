@@ -3,8 +3,6 @@ import { Link } from 'react-router-dom';
 import { api, formatBytes } from '../lib/api';
 import { cardLine } from '../lib/cardLine.js';
 import type { Author, Book, ManualCandidate } from '../lib/api';
-import { AddAuthor } from '../components/AddAuthor';
-import { AddBook } from '../components/AddBook';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { Cover, Empty, Loading, Modal, StatusBadge, toast } from '../components/ui';
 import { useApi } from '../components/ui';
@@ -24,24 +22,39 @@ export default function Library() {
   }, [tab]);
   const [filterOpen, setFilterOpen] = useState(false);
   const [shelfFilter, setShelfFilter] = useState<'all' | 'available' | 'missing'>('all');
-  const [adding, setAdding] = useState(false);
-  const [addingBook, setAddingBook] = useState(false);
+  const [media, setMedia] = useState<'all' | 'ebook' | 'audiobook'>('all');
+  const [view, setView] = useState<'posters' | 'table' | 'overview'>('posters');
+  const [sortKey, setSortKey] = useState<'title' | 'author' | 'date' | 'size'>('title');
+  const [menu, setMenu] = useState<'sort' | 'view' | 'options' | 'index' | null>(null);
+  const [posterSize, setPosterSize] = useState<'sm' | 'md' | 'lg'>('md');
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<number[]>([]);
+  const [query, setQuery] = useState('');
   const [searching, setSearching] = useState<Book | null>(null);
   const [importing, setImporting] = useState(false);
+  const [working, setWorking] = useState('');
 
   const filteredAuthors = useMemo(() => authors.data || [], [authors.data]);
 
   // The Library is the shelf, not the bibliography: only books on disk, or ones
   // you chose to monitor, belong here. The rest of an author's bibliography
   // stays on their page until you ask for it.
-  const shelf = useMemo(
-    () => (books.data || []).filter((b) => b.hasFile || b.monitored).filter((b) => {
+  const shelf = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const rows = (books.data || []).filter((b) => b.hasFile || b.monitored).filter((b) => {
+      if (media !== 'all' && (b.media_type || 'ebook') !== media) return false;
       if (shelfFilter === 'available') return b.hasFile;
       if (shelfFilter === 'missing') return b.monitored && !b.hasFile;
       return true;
-    }),
-    [books.data, shelfFilter],
-  );
+    }).filter((b) => !q || `${b.title} ${b.author_name}`.toLowerCase().includes(q));
+    const value = (book: Book) => {
+      if (sortKey === 'author') return book.author_name || '';
+      if (sortKey === 'date') return book.release_date || '';
+      if (sortKey === 'size') return String(book.file_size || 0).padStart(12, '0');
+      return book.title || '';
+    };
+    return [...rows].sort((a, b) => value(a).localeCompare(value(b)));
+  }, [books.data, shelfFilter, media, query, sortKey]);
 
   const filteredBooks = shelf;
 
@@ -54,46 +67,146 @@ export default function Library() {
     return () => clearInterval(timer);
   }, [pending, reloadBooks]);
 
-  const stats = useMemo(() => ({
-    books: shelf.length,
-    available: shelf.filter((b) => b.hasFile).length,
-    missing: shelf.filter((b) => b.monitored && !b.hasFile).length,
-  }), [shelf]);
+  const stats = useMemo(() => {
+    const rows = (books.data || []).filter((b) => b.hasFile || b.monitored);
+    const shown = media === 'all' ? rows : rows.filter((b) => (b.media_type || 'ebook') === media);
+    return {
+      books: shown.length,
+      available: shown.filter((b) => b.hasFile).length,
+      missing: shown.filter((b) => b.monitored && !b.hasFile).length,
+      monitored: shown.filter((b) => b.monitored).length,
+      unmonitored: shown.filter((b) => !b.monitored).length,
+      authors: new Set(shown.map((b) => b.author_id)).size,
+      files: shown.filter((b) => b.hasFile).length,
+      bytes: shown.reduce((sum, book) => sum + (book.file_size || 0), 0),
+    };
+  }, [books.data, media]);
+
+  const letters = useMemo(() => {
+    const set = new Set(shelf.map((book) => (book.title || '#').replace(/^(the|a|an)\s+/i, '').charAt(0).toUpperCase()));
+    return [...set].sort();
+  }, [shelf]);
+
+  const runJob = async (label: string, work: () => Promise<string>) => {
+    setWorking(label);
+    try { toast(await work(), 'success'); refresh(); }
+    catch (err) { toast((err as Error).message, 'error'); }
+    finally { setWorking(''); }
+  };
+
+  const bulkMonitor = async (monitored: boolean) => {
+    if (!selected.length) return;
+    await api.monitorBooks(selected, monitored);
+    toast(monitored ? 'Monitoring selected books' : 'Stopped monitoring selected books', 'success');
+    setSelected([]);
+    refresh();
+  };
+
+  const bulkDelete = async () => {
+    if (!selected.length || !confirm(`Delete ${selected.length} book${selected.length === 1 ? '' : 's'} from the library? Files on disk stay.`)) return;
+    for (const id of selected) await api.deleteBook(id, false);
+    toast('Selected books removed', 'success');
+    setSelected([]);
+    setSelecting(false);
+    refresh();
+  };
+
+  const tone = (book: Book) => {
+    if (book.hasFile && book.monitored) return 'have';
+    if (book.hasFile) return 'ended';
+    if (book.monitored) return 'missing';
+    return 'unwatched';
+  };
 
   return (
     <div className="page">
-      <header className="page-header">
-        <div>
-          <h1>Library</h1>
-          <p className="muted small">{stats.books} books · {stats.available} available · {stats.missing} missing</p>
+      <div className="library-toolbar">
+        <div className="segment" role="group" aria-label="Shelf">
+          <button type="button" className={media === 'audiobook' ? 'is-on' : ''} onClick={() => setMedia('audiobook')}>Audiobooks</button>
+          <button type="button" className={media === 'ebook' ? 'is-on' : ''} onClick={() => setMedia('ebook')}>eBooks</button>
+          <button type="button" className={media === 'all' ? 'is-on' : ''} onClick={() => setMedia('all')}>All</button>
         </div>
-        <div className="page-actions">
-          <div className="filter-menu">
-            <button className={filterOpen ? 'btn icon-btn active' : 'btn icon-btn'} type="button" aria-label="Filter library" title="Filter library" aria-expanded={filterOpen}
-              onClick={() => setFilterOpen((open) => !open)}>
-              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M1.5 2.5h13l-5 6.1V13l-3 1.3V8.6l-5-6.1z" /></svg>
-              {shelfFilter !== 'all' && <span className="filter-dot" />}
-            </button>
-            {filterOpen && (
-              <div className="popover" role="menu" aria-label="Shelf filter">
-                {([
-                  ['all', 'All on shelf'],
-                  ['available', 'Available'],
-                  ['missing', 'Missing'],
-                ] as const).map(([id, label]) => (
-                  <button key={id} type="button" role="menuitem" className={shelfFilter === id ? 'popover-item is-selected' : 'popover-item'}
-                    onClick={() => { setShelfFilter(id); setFilterOpen(false); }}>
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          <button className="btn" onClick={() => setImporting(true)}>Files on disk</button>
-          <button className="btn" onClick={() => setAddingBook(true)}>+ Add book</button>
-          <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add author</button>
+        <button className="tool" type="button" disabled={!!working} onClick={() => runJob('update', async () => {
+          const res = await api.runAuthorRefresh();
+          return res.skipped || `Checked ${res.checked} author(s)`;
+        })}>Update all</button>
+        <button className="tool" type="button" disabled={!!working} onClick={() => runJob('rss', async () => {
+          const res = await api.runRssSync();
+          return res.skipped || `RSS checked ${res.checked}, grabbed ${res.grabbed}`;
+        })}>RSS sync</button>
+        <button className="tool" type="button" disabled={!!working} onClick={() => runJob('search', async () => {
+          const res = await api.runAutoSearch(8);
+          return res.skipped || `Searched ${res.searched}, grabbed ${res.grabbed}`;
+        })}>Search all</button>
+        <div className="filter-menu">
+          <button className="tool" type="button" onClick={() => setMenu(menu === 'index' ? null : 'index')}>Book index</button>
+          {menu === 'index' && (
+            <div className="popover letter-index" role="menu">
+              {letters.length === 0 && <span className="muted small">No books</span>}
+              {letters.map((letter) => (
+                <a key={letter} href={`#letter-${letter}`} onClick={() => setMenu(null)}>{letter}</a>
+              ))}
+            </div>
+          )}
         </div>
-      </header>
+        <button className={selecting ? 'tool is-on' : 'tool'} type="button" onClick={() => {
+          setSelecting((on) => !on);
+          setSelected(selecting ? [] : shelf.map((book) => book.id));
+        }}>{selecting ? 'Clear selection' : 'Select all'}</button>
+        <div className="filter-menu">
+          <button className="tool" type="button" onClick={() => setMenu(menu === 'options' ? null : 'options')}>Options</button>
+          {menu === 'options' && (
+            <div className="popover" role="menu">
+              {(['sm', 'md', 'lg'] as const).map((size) => (
+                <button key={size} type="button" className={posterSize === size ? 'popover-item is-selected' : 'popover-item'}
+                  onClick={() => { setPosterSize(size); setMenu(null); }}>Poster {size}</button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="filter-menu">
+          <button className="tool" type="button" onClick={() => setMenu(menu === 'view' ? null : 'view')}>View</button>
+          {menu === 'view' && (
+            <div className="popover" role="menu">
+              {(['posters', 'table', 'overview'] as const).map((id) => (
+                <button key={id} type="button" className={view === id ? 'popover-item is-selected' : 'popover-item'}
+                  onClick={() => { setView(id); setMenu(null); }}>{id}</button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="filter-menu">
+          <button className="tool" type="button" onClick={() => setMenu(menu === 'sort' ? null : 'sort')}>Sort</button>
+          {menu === 'sort' && (
+            <div className="popover" role="menu">
+              {(['title', 'author', 'date', 'size'] as const).map((id) => (
+                <button key={id} type="button" className={sortKey === id ? 'popover-item is-selected' : 'popover-item'}
+                  onClick={() => { setSortKey(id); setMenu(null); }}>{id}</button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="filter-menu">
+          <button className={filterOpen ? 'btn icon-btn active' : 'btn icon-btn'} type="button" aria-label="Filter library" title="Filter" aria-expanded={filterOpen}
+            onClick={() => setFilterOpen((open) => !open)}>
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M1.5 2.5h13l-5 6.1V13l-3 1.3V8.6l-5-6.1z" /></svg>
+            {shelfFilter !== 'all' && <span className="filter-dot" />}
+          </button>
+          {filterOpen && (
+            <div className="popover" role="menu" aria-label="Shelf filter">
+              {([
+                ['all', 'All on shelf'],
+                ['available', 'Available'],
+                ['missing', 'Missing'],
+              ] as const).map(([id, label]) => (
+                <button key={id} type="button" role="menuitem" className={shelfFilter === id ? 'popover-item is-selected' : 'popover-item'}
+                  onClick={() => { setShelfFilter(id); setFilterOpen(false); }}>{label}</button>
+              ))}
+            </div>
+          )}
+        </div>
+        <button className="tool" type="button" onClick={() => setImporting(true)}>Files on disk</button>
+      </div>
 
       <div className="tabs">
         <button className={tab === 'authors' ? 'tab active' : 'tab'} onClick={() => setTab('authors')}>Authors</button>
@@ -105,9 +218,7 @@ export default function Library() {
 
       {tab === 'authors' && !authors.loading && (
         filteredAuthors.length === 0 ? (
-          <Empty title="Your library is empty"
-            hint="Add an author to import their bibliography and start automating."
-            action={<button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add your first author</button>} />
+          <Empty title="Your library is empty" hint="Use the search at the top of the page to add an author or a book." />
         ) : (
           <div className="author-grid">
             {filteredAuthors.map((author) => <AuthorCard key={author.id} author={author} />)}
@@ -117,37 +228,80 @@ export default function Library() {
 
       {tab === 'books' && !books.loading && (
         filteredBooks.length === 0 ? (
-          <Empty title="Nothing on the shelf" hint="Books you own or monitor appear here. Add an author to import their bibliography, or add a single book."
-            action={<button className="btn btn-primary" onClick={() => setAddingBook(true)}>+ Add a book</button>} />
-        ) : (
-          <div className="book-grid">
+          <Empty title="Nothing on the shelf" hint="Books you own or monitor appear here. Use the search at the top to add one." />
+        ) : view === 'table' ? (
+          <table className="table">
+            <thead><tr>{selecting && <th />}<th>Title</th><th>Author</th><th>Released</th><th>Status</th></tr></thead>
+            <tbody>
+              {filteredBooks.map((book) => (
+                <tr key={book.id} id={`letter-${(book.title || '#').replace(/^(the|a|an)\s+/i, '').charAt(0).toUpperCase()}`}>
+                  {selecting && <td><input type="checkbox" checked={selected.includes(book.id)} onChange={() => setSelected((ids) => ids.includes(book.id) ? ids.filter((id) => id !== book.id) : [...ids, book.id])} /></td>}
+                  <td><Link to={`/book/${book.id}`}>{book.title}</Link></td>
+                  <td className="muted">{book.author_name}</td>
+                  <td className="muted">{book.release_date || '—'}</td>
+                  <td><StatusBadge status={book.hasFile ? 'available' : book.status} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : view === 'overview' ? (
+          <div className="book-list">
             {filteredBooks.map((book) => (
-              <div key={book.id} className="book-card">
+              <div key={book.id} className={`book-row tone-${tone(book)}`}>
+                <Link to={`/book/${book.id}`} className="book-title">{book.title}</Link>
+                <span className="muted small">{book.author_name} · {cardLine(book)} · {book.monitored ? 'Monitored' : 'Not monitored'} · {book.media_type === 'audiobook' ? 'Audiobook' : 'E-book'}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className={`book-grid posters posters-${posterSize}`}>
+            {filteredBooks.map((book) => (
+              <article key={book.id} id={`letter-${(book.title || '#').replace(/^(the|a|an)\s+/i, '').charAt(0).toUpperCase()}`} className={`poster tone-${tone(book)}`}>
+                {selecting && (
+                  <label className="poster-check">
+                    <input type="checkbox" checked={selected.includes(book.id)} onChange={() => setSelected((ids) => ids.includes(book.id) ? ids.filter((id) => id !== book.id) : [...ids, book.id])} />
+                  </label>
+                )}
                 <Link to={`/book/${book.id}`} className="book-card-cover">
                   <Cover bookId={book.id} url={book.cover_url} title={book.title} />
                 </Link>
-                <div className="book-meta">
-                  <Link to={`/book/${book.id}`} className="book-title" title={book.title}>{book.title}</Link>
-                  <div className="muted small">{cardLine(book)}</div>
-                  <div className="book-footer">
-                    {book.enrichment_status === 'pending'
-                      ? <span className="chip chip-warn">Updating details</span>
-                      : <StatusBadge status={book.status} />}
-                    {book.hasFile ? (
-                      <a className="btn btn-xs" href={`/api/books/${book.id}/file`}>Download</a>
-                    ) : (
-                      <button className="btn btn-xs" onClick={() => setSearching(book)}>Search</button>
-                    )}
-                  </div>
+                <div className="poster-caption">
+                  <Link to={`/book/${book.id}`} className="book-title">{book.title}</Link>
+                  <div className="muted small">{book.author_name}</div>
+                  <div className="muted small">{book.monitored ? 'Monitored' : 'Not monitored'} · {book.media_type === 'audiobook' ? 'Audiobook' : 'E-book'}</div>
                 </div>
-              </div>
+              </article>
             ))}
           </div>
         )
       )}
 
-      {adding && <AddAuthor onClose={() => setAdding(false)} onAdded={refresh} />}
-      {addingBook && <AddBook onClose={() => setAddingBook(false)} onAdded={refresh} />}
+      <footer className="library-legend">
+        <div className="legend-keys">
+          <span><i className="swatch have" /> Downloaded and monitored</span>
+          <span><i className="swatch ended" /> Downloaded, not monitored</span>
+          <span><i className="swatch missing" /> Missing, monitored</span>
+          <span><i className="swatch unwatched" /> Missing, not monitored</span>
+        </div>
+        <dl className="legend-stats">
+          <div><dt>Monitored</dt><dd>{stats.monitored}</dd></div>
+          <div><dt>Unmonitored</dt><dd>{stats.unmonitored}</dd></div>
+          <div><dt>Authors</dt><dd>{stats.authors}</dd></div>
+          <div><dt>Books</dt><dd>{stats.books}</dd></div>
+          <div><dt>Files</dt><dd>{stats.files}</dd></div>
+          <div><dt>Total file size</dt><dd>{formatBytes(stats.bytes)}</dd></div>
+        </dl>
+      </footer>
+
+      {selecting && (
+        <div className="bulk-bar">
+          <span>{selected.length} selected</span>
+          <button className="btn btn-sm" type="button" onClick={() => bulkMonitor(true)}>Monitor</button>
+          <button className="btn btn-sm" type="button" onClick={() => bulkMonitor(false)}>Unmonitor</button>
+          <button className="btn btn-sm btn-danger-ghost" type="button" onClick={bulkDelete}>Delete</button>
+        </div>
+      )}
+
       {searching && <ReleaseSearch bookId={searching.id} bookTitle={searching.title} onClose={() => { setSearching(null); refresh(); }} />}
       {importing && <ManualImport onClose={() => setImporting(false)} onDone={refresh} />}
     </div>
@@ -155,7 +309,7 @@ export default function Library() {
 }
 
 /** Files already on a shelf, and files waiting in downloads. Nothing is deleted. */
-function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+export function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { data, error, loading, reload } = useApi(() => api.manualImport(), []);
   const [choice, setChoice] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');

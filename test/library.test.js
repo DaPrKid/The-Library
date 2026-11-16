@@ -134,6 +134,22 @@ test('scan creates an unmonitored book for an unknown file when asked', async ()
   assert.equal(again.adopted, 0);
 });
 
+test('a rename preview reports the new path and leaves the file where it is', async () => {
+  const { bookId } = seedBook({ title: 'Preview Only', year: '2011' });
+  const old = path.join(getSettings().rootFolder, 'Terry Pratchett', 'preview-old.epub');
+  fs.mkdirSync(path.dirname(old), { recursive: true });
+  makeEpub(old);
+  run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
+    bookId, old, fs.statSync(old).size, 'epub', 'epub', now());
+
+  const preview = await organizeBook(bookId, { dryRun: true });
+  assert.equal(preview.dryRun, true);
+  assert.equal(preview.moved, false);
+  assert.match(preview.to, /Preview Only \(2011\)\.epub$/);
+  assert.equal(fs.existsSync(old), true);
+  assert.equal(get('SELECT path FROM book_files WHERE book_id = ?', bookId).path, old);
+});
+
 test('organise renames a file to the current template', async () => {
   const { bookId } = seedBook({ title: 'Needs Renaming', year: '2010' });
   const old = path.join(getSettings().rootFolder, 'Terry Pratchett', 'junk-name.epub');

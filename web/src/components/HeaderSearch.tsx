@@ -25,9 +25,9 @@ export function HeaderSearch() {
       return;
     }
     setOpen(true);
+    setStatus('Searching…');
     let cancelled = false;
     const timer = setTimeout(async () => {
-      setStatus('Searching…');
       try {
         const [authorRows, bookRows, found] = await Promise.all([
           api.authors(),
@@ -42,7 +42,7 @@ export function HeaderSearch() {
       } catch (err) {
         if (!cancelled) setStatus((err as Error).message);
       }
-    }, 350);
+    }, 2000);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [value]);
 
@@ -79,7 +79,7 @@ export function HeaderSearch() {
         <div className="search-popover" role="listbox" aria-label="Search results">
           {status && <p className="muted small search-popover-status">{status}</p>}
           <p className="search-group">In your library</p>
-          {shelfAuthors.length === 0 && shelfBooks.length === 0 && <p className="muted small search-empty">Nothing on the shelf matches.</p>}
+          {!status && shelfAuthors.length === 0 && shelfBooks.length === 0 && <p className="muted small search-empty">Nothing on the shelf matches.</p>}
           {shelfAuthors.map((author) => (
             <button key={`a-${author.id}`} type="button" className="search-hit" onClick={() => { setOpen(false); navigate(`/author/${author.id}`); }}>
               <Cover url={author.image_url} title={author.name} size="sm" />
@@ -99,7 +99,7 @@ export function HeaderSearch() {
             </button>
           ))}
           <p className="search-group">Add new</p>
-          {addNew.length === 0 && !status && <p className="muted small search-empty">No new catalogue matches.</p>}
+          {!status && addNew.length === 0 && <p className="muted small search-empty">No new catalogue matches.</p>}
           {addNew.map((hit) => (
             <button key={hit.foreignId} type="button" className="search-hit" onClick={() => { setOpen(false); setPicked(hit); }}>
               <Cover url={hit.coverUrl} title={hit.title} size="sm" />
