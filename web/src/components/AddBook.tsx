@@ -145,6 +145,7 @@ function ConfirmAdd({ book, profiles, onClose, onAdded }: {
         authorName: book.authorName,
         releaseDate: book.releaseDate,
         coverUrl: chosen?.coverUrl || book.coverUrl,
+        overview: book.overview,
         monitored: true,
         searchNow: false,
         mediaType,

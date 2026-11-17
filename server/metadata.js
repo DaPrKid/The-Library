@@ -104,10 +104,10 @@ export async function findAuthorKey(name) {
   if (!wanted) return '';
   const url = `${OPEN_LIBRARY}/search/authors.json?q=${encodeURIComponent(name)}&limit=10`;
   const data = await fetchJson(url);
-  const docs = (data.docs || []).filter((d) => d.key && d.name);
-  const exact = docs.find((d) => normName(d.name) === wanted);
-  const pick = exact || docs[0];
-  return pick ? String(pick.key).replace(/^\/authors\//, '') : '';
+  const exact = (data.docs || [])
+    .filter((d) => d.key && d.name && normName(d.name) === wanted)
+    .sort((a, b) => (b.work_count || 0) - (a.work_count || 0));
+  return exact[0] ? String(exact[0].key).replace(/^\/authors\//, '') : '';
 }
 
 /** Find a work key from a title (and author), for books stored without a usable key. */

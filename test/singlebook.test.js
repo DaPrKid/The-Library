@@ -52,7 +52,8 @@ const server = app.listen(0, '127.0.0.1');
 await new Promise((resolve) => server.once('listening', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 
-test('adding one ebook does not import the rest of the author', async () => {
+test('adding one ebook keeps it monitored and fills the rest of the bibliography unmonitored', async () => {
+  const { authorCatalogueJob } = await import('../server/authorrefresh.js');
   const res = await fetch(`${base}/api/books`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -64,15 +65,20 @@ test('adding one ebook does not import the rest of the author', async () => {
   const body = await res.json();
   assert.equal(res.status, 201, JSON.stringify(body));
   assert.equal(body.booksAdded, 0);
-  const rows = db.all('SELECT title, monitored, media_type FROM books');
-  assert.deepEqual(rows.map((row) => row.title), ['Misery']);
-  assert.equal(rows[0].monitored, 1);
-  const author = db.get('SELECT monitored, monitor_policy FROM authors');
+  assert.equal(body.pending, true);
+  const job = authorCatalogueJob(body.authorId);
+  if (job) await job;
+  const rows = db.all('SELECT title, monitored, media_type FROM books ORDER BY title');
+  assert.deepEqual(rows.map((row) => row.title), ['It', 'Misery', 'The Stand']);
+  assert.equal(rows.find((row) => row.title === 'Misery').monitored, 1);
+  assert.ok(rows.filter((row) => row.title !== 'Misery').every((row) => row.monitored === 0));
+  const author = db.get('SELECT monitored, monitor_policy, enrichment_status FROM authors');
   assert.equal(author.monitored, 0);
   assert.equal(author.monitor_policy, 'none');
+  assert.equal(author.enrichment_status, 'ready');
 });
 
-test('adding the audiobook of that work still does not pull the catalogue', async () => {
+test('adding the audiobook of that work does not duplicate the bibliography', async () => {
   const res = await fetch(`${base}/api/books`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -82,9 +88,10 @@ test('adding the audiobook of that work still does not pull the catalogue', asyn
     }),
   });
   assert.equal(res.status, 201);
-  const rows = db.all('SELECT title, media_type FROM books ORDER BY media_type');
-  assert.deepEqual(rows.map((row) => row.media_type), ['audiobook', 'ebook']);
-  assert.equal(db.get('SELECT COUNT(*) AS n FROM books').n, 2);
+  const rows = db.all('SELECT title, media_type FROM books ORDER BY media_type, title');
+  assert.deepEqual(rows.map((row) => `${row.media_type}:${row.title}`), [
+    'audiobook:Misery', 'ebook:It', 'ebook:Misery', 'ebook:The Stand',
+  ]);
 });
 
 test.after(() => {

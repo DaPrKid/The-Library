@@ -246,6 +246,7 @@ ensureColumn('authors', 'release_profile_id', 'release_profile_id INTEGER');
 // Scheduled refresh: when the bibliography was last pulled, so a daily worker
 // notices an author published something new.
 ensureColumn('authors', 'last_refresh_at', 'last_refresh_at TEXT');
+ensureColumn('authors', 'enrichment_status', "enrichment_status TEXT NOT NULL DEFAULT 'ready'");
 
 // Per-book overrides of the same choices, plus the media type: audiobooks are a
 // separate shelf with their own folder and formats, and one edition may be

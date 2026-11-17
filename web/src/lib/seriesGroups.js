@@ -47,7 +47,7 @@ export function isCollectedVolume(book) {
   const index = String(book?.series_index || '').trim();
   if (/\d\s*[-–—]\s*\d/.test(index) || /partial/i.test(index)) return true;
   const title = String(book?.title || '');
-  return /collected|omnibus|box\s*set|complete history|compilation|\(\s*series\s*\)/i.test(title);
+  return /collected|omnibus|box\s*set|complete history|complete trilogy|complete series|compilation|\(\s*series\s*\)/i.test(title);
 }
 
 /** "[1/2]" and "(2/2)" are part markers, not part of the title. */

@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { api, formatBytes } from '../lib/api';
 import { cardLine } from '../lib/cardLine.js';
 import type { Author, Book, ManualCandidate } from '../lib/api';
 import { ReleaseSearch } from '../components/AddAuthor';
-import { Cover, Empty, Loading, Modal, StatusBadge, toast } from '../components/ui';
+import { Cover, Empty, Loading, Modal, StatusBadge, toast, useLiveLibrary } from '../components/ui';
 import { Action, ActionBar } from '../components/ActionBar';
 import { useApi } from '../components/ui';
 
@@ -59,14 +59,10 @@ export default function Library() {
 
   const filteredBooks = shelf;
 
-  const refresh = () => { authors.reload(); books.reload(); };
-  const pending = (books.data || []).some((book) => book.enrichment_status === 'pending');
-  const reloadBooks = books.reload;
-  useEffect(() => {
-    if (!pending) return undefined;
-    const timer = setInterval(() => reloadBooks(), 2000);
-    return () => clearInterval(timer);
-  }, [pending, reloadBooks]);
+  const refresh = useCallback(() => { authors.reload(); books.reload(); }, [authors.reload, books.reload]);
+  const pending = (books.data || []).some((book) => book.enrichment_status === 'pending' || book.author_enrichment_status === 'pending')
+    || (authors.data || []).some((author) => author.enrichment_status === 'pending');
+  useLiveLibrary(refresh, pending);
 
   const stats = useMemo(() => {
     const rows = (books.data || []).filter((b) => b.hasFile || b.monitored);

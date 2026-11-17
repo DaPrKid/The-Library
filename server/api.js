@@ -6,7 +6,7 @@ import {
   all, get, run, now, bool, db, getSettings, setSettings, logEvent, paths, createUser, findUserById,
   updateUserPassword, createApiToken, listApiTokens, deleteApiToken, appApiKey, rotateAppApiKey,
 } from './db.js';
-import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
+import { searchAuthors, getAuthorWorks, getWorkDetails, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
 import { searchCatalogue } from './catalogue.js';
 import { resolveCover, coverChoice } from './covers.js';
 import { readCachedCover, storeCover } from './covercache.js';
@@ -32,8 +32,8 @@ import {
   listReleaseProfiles, createReleaseProfile, updateReleaseProfile, deleteReleaseProfile, releaseProfilesFor,
 } from './releaseprofiles.js';
 import {
-  importAuthorWorks, enrichSeries, googleBooksFill, fillAuthorFromWikipedia,
-  refreshStaleAuthors, authorRefreshStatus,
+  googleBooksFill, fillAuthorFromWikipedia,
+  refreshStaleAuthors, authorRefreshStatus, refreshAuthorRecord, scheduleAuthorCatalogue,
 } from './authorrefresh.js';
 import {
   parseImportList, previewImportList, applyImportList, existingLibrary,
@@ -111,7 +111,7 @@ export function catalogueBookCount() {
 }
 
 const bookWithFile = `
-  SELECT b.*, a.name AS author_name,
+  SELECT b.*, a.name AS author_name, a.enrichment_status AS author_enrichment_status,
     f.path AS file_path, f.size AS file_size, f.format AS file_format, f.added_at AS file_added_at
   FROM books b JOIN authors a ON a.id = b.author_id
   LEFT JOIN book_files f ON f.id = (SELECT id FROM book_files WHERE book_id = b.id ORDER BY id LIMIT 1)`;
@@ -195,7 +195,8 @@ api.post('/authors', adminOnly, wrap(async (req, res) => {
   if (policy !== 'all') applyMonitorPolicy(authorId, policy);
   logEvent('authorAdded', name, `Added author with ${works.length} book${works.length === 1 ? '' : 's'}`, null);
   await fillAuthorFromWikipedia(authorId, name);
-  res.status(201).json({ id: authorId, booksAdded: works.length, warning });
+  scheduleAuthorCatalogue(authorId);
+  res.status(201).json({ id: authorId, booksAdded: works.length, warning, pending: true });
 }));
 
 api.put('/authors/:id', adminOnly, (req, res) => {
@@ -246,23 +247,15 @@ api.delete('/authors/:id', adminOnly, (req, res) => {
 api.post('/authors/:id/refresh', adminOnly, wrap(async (req, res) => {
   const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
   if (!author) return res.status(404).json({ error: 'Author not found' });
-  const imported = await importAuthorWorks(author, !!author.monitored);
-  if (!imported.key) {
-    return res.status(502).json({ error: `Could not find ${author.name} on Open Library — check the name` });
+  const refreshed = await refreshAuthorRecord(author.id);
+  if (!refreshed.found) {
+    return res.status(502).json({ error: `Could not find ${author.name} in the catalogue — check the name` });
   }
-  const details = await getAuthorInfo(imported.key);
-  if (details) {
-    run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
-      details.description || '', details.imageUrl || '', author.id);
-  }
-  await fillAuthorFromWikipedia(author.id, author.name);
-
-  const grouped = await enrichSeries(author.id);
-  const added = imported.added;
-  logEvent('authorUpdated', author.name, `Refreshed bibliography: ${added} new book${added === 1 ? '' : 's'}${grouped.series ? `, ${grouped.series} in series` : ''}`);
+  const added = refreshed.added;
+  logEvent('authorUpdated', author.name, `Refreshed bibliography: ${added} new book${added === 1 ? '' : 's'}${refreshed.seriesGrouped ? `, ${refreshed.seriesGrouped} in series` : ''}`);
   res.json({
-    ok: true, added, key: imported.key,
-    seriesGrouped: grouped.series, seriesPending: grouped.pending,
+    ok: true, added, key: refreshed.key,
+    seriesGrouped: refreshed.seriesGrouped, seriesPending: refreshed.seriesPending,
     author: get(`${authorWithCounts} WHERE a.id = ?`, author.id),
   });
 }));
@@ -401,6 +394,8 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
     run("UPDATE authors SET monitored = 0, monitor_policy = 'none' WHERE id = ?", author.id);
   }
   scheduleEnrichment(bookId);
+  const prior = get('SELECT COUNT(*) AS n FROM books WHERE author_id = ? AND id <> ?', author.id, bookId);
+  if (authorCreated || Number(prior?.n) === 0) scheduleAuthorCatalogue(author.id);
   if (searchNow) {
     setTimeout(() => {
       searchBookNow(bookId).catch((err) => console.error('[add]', err.message));

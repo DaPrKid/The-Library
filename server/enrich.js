@@ -5,6 +5,8 @@ import { get, run } from './db.js';
 import { getWorkDetails, getAuthorInfo } from './metadata.js';
 import { fillAuthorFromWikipedia } from './authorrefresh.js';
 import { resolveCover } from './covers.js';
+import { lookupBookFacts } from './bibliography.js';
+import { bioMatchesAuthor, namesAgree } from './identity.js';
 
 const running = new Set();
 
@@ -21,28 +23,44 @@ export async function enrichBook(bookId, {
   run("UPDATE books SET enrichment_status = 'pending' WHERE id = ?", id);
   try {
     const work = await workDetails(book.foreign_id).catch(() => null);
-    if (work) {
+    const facts = await lookupBookFacts({
+      title: book.title, authorName: book.author_name, foreignId: book.foreign_id,
+    }).catch(() => null);
+    const overview = work?.overview || facts?.overview || '';
+    const coverUrl = work?.coverUrl || facts?.coverUrl || '';
+    const series = work?.series || facts?.series || '';
+    const seriesIndex = work?.seriesIndex || facts?.seriesIndex || '';
+    const seriesRef = work?.seriesRef || facts?.seriesRef || '';
+    const releaseDate = work?.releaseDate || facts?.releaseDate || null;
+    if (work || facts) {
       run(`UPDATE books SET
           overview = COALESCE(NULLIF(overview, ''), ?),
           cover_url = COALESCE(NULLIF(cover_url, ''), ?),
           series = COALESCE(NULLIF(series, ''), ?),
           series_index = COALESCE(NULLIF(series_index, ''), ?),
           series_ref = COALESCE(NULLIF(series_ref, ''), ?),
-          series_checked = 1,
-          release_date = COALESCE(release_date, ?)
+          series_checked = CASE WHEN ? != '' THEN 1 ELSE series_checked END,
+          release_date = COALESCE(release_date, ?),
+          page_count = COALESCE(page_count, ?),
+          popularity = COALESCE(popularity, ?),
+          isbn = COALESCE(NULLIF(isbn, ''), ?)
         WHERE id = ?`,
-      work.overview || '', work.coverUrl || '', work.series || '', work.seriesIndex || '', work.seriesRef || '',
-      work.releaseDate || null, id);
+      overview, coverUrl, series, seriesIndex, seriesRef, series,
+      releaseDate, facts?.pageCount || work?.pageCount || null, facts?.popularity || null, facts?.isbn || '',
+      id);
     }
-    if (!book.author_description && book.author_key && !String(book.author_key).startsWith('local-')) {
+    if (!book.author_description && book.author_key && !String(book.author_key).startsWith('local-') && /^OL\d+A$/.test(String(book.author_key))) {
       const details = await authorInfo(book.author_key).catch(() => null);
-      if (details?.description || details?.imageUrl) {
+      const samePerson = !details?.name || namesAgree(details.name, book.author_name);
+      if (samePerson && details && bioMatchesAuthor(book.author_name, details.description) && (details.description || details.imageUrl)) {
         run(`UPDATE authors SET description = COALESCE(NULLIF(description, ''), ?),
             image_url = COALESCE(NULLIF(image_url, ''), ?) WHERE id = ?`,
         details.description || '', details.imageUrl || '', book.author_id);
-      } else {
+      } else if (!details?.description) {
         await wikipedia(book.author_id, book.author_name).catch(() => null);
       }
+    } else if (!book.author_description) {
+      await wikipedia(book.author_id, book.author_name).catch(() => null);
     }
     await cover(id).catch(() => {});
     run("UPDATE books SET enrichment_status = 'ready' WHERE id = ?", id);

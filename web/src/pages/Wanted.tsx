@@ -2,12 +2,13 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, formatDate, yearOf } from '../lib/api';
 import type { Book } from '../lib/api';
-import { Cover, Empty, Loading, StatusBadge, useApi } from '../components/ui';
+import { Cover, Empty, Loading, StatusBadge, useApi, useLiveLibrary } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
 
 export default function Wanted() {
   const { data, error, loading, reload } = useApi(() => api.books({ filter: 'wanted' }), []);
   const [searching, setSearching] = useState<Book | null>(null);
+  useLiveLibrary(reload, (data || []).some((book) => book.enrichment_status === 'pending' || book.author_enrichment_status === 'pending'));
   const [filter, setFilter] = useState('');
 
   const books = useMemo(() => {

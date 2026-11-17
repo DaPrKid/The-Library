@@ -25,6 +25,7 @@ export interface Author {
   release_profile_id?: number | null;
   monitor_policy?: 'all' | 'future' | 'missing' | 'none';
   last_refresh_at?: string | null;
+  enrichment_status?: 'pending' | 'ready' | 'failed' | string;
 }
 
 export interface BookFile {
@@ -65,6 +66,7 @@ export interface Book {
   release_profile_id?: number | null;
   edition_key?: string | null;
   enrichment_status?: 'pending' | 'ready' | 'failed' | string;
+  author_enrichment_status?: 'pending' | 'ready' | 'failed' | string;
   narrator?: string | null;
   duration?: string | null;
   tags?: { id: number; name: string }[];
@@ -100,6 +102,7 @@ export interface BookLookup {
   authorName: string;
   releaseDate: string | null;
   coverUrl: string;
+  overview?: string;
   alreadyAdded?: boolean;
   audiobookAdded?: boolean;
 }
@@ -664,7 +667,7 @@ export const api = {
   testCalibre: () => request<{ ok: boolean; message: string }>('/calibre/test', { method: 'POST', body: '{}' }),
   addBook: (body: {
     foreignId: string; title: string; authorKey?: string; authorName?: string;
-    releaseDate?: string | null; coverUrl?: string; monitored?: boolean; searchNow?: boolean;
+    releaseDate?: string | null; coverUrl?: string; overview?: string; monitored?: boolean; searchNow?: boolean;
     mediaType?: 'ebook' | 'audiobook';
     qualityProfileId?: number | null;
     edition?: EditionChoice | null;

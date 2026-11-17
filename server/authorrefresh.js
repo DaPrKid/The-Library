@@ -2,13 +2,13 @@
 // schedule so an author you monitor does not stay frozen at the day you added
 // them. New books arrive monitored, so Wanted and the calendar see them.
 import { all, get, run, now, bool, getSettings, logEvent } from './db.js';
-import {
-  getAuthorWorks, getAuthorInfo, sortName, normalizeDate, getWorkDetails,
-} from './metadata.js';
+import { getAuthorInfo, normalizeDate, getWorkDetails } from './metadata.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
 import { ensureAuthorSeries } from './seriesexpand.js';
 import { metadataRejection, profileForBook } from './metaprofiles.js';
 import { notify } from './notify.js';
+import { collectBibliography } from './bibliography.js';
+import { bioMatchesAuthor, liveMetadata, looseTitle, namesAgree } from './identity.js';
 
 const CHECK_MS = Number(process.env.AUTHOR_REFRESH_CHECK_MS || 600_000);
 const BATCH = Math.max(1, Number(process.env.AUTHOR_REFRESH_BATCH || 3));
@@ -18,51 +18,85 @@ const DEFAULT_INTERVAL_HOURS = 24;
  * Find the author's working Open Library key. Older single-book adds stored a
  * `local-…` id that never resolves, so fall back to looking the name up.
  */
-export async function resolveAuthorKey(author) {
-  const stored = String(author.foreign_id || '').replace(/^\/authors\//, '');
-  const candidates = [];
-  if (stored && !/^local-/.test(stored)) candidates.push(stored);
-  const byName = await findAuthorKeyLoose(author.name);
-  if (byName && !candidates.includes(byName)) candidates.push(byName);
-  for (const key of candidates) {
-    try {
-      const works = await getAuthorWorks(key);
-      if (works.length) return { key, works };
-    } catch { /* try the next candidate */ }
-  }
-  return { key: null, works: [] };
+export async function resolveAuthorKey(author, bibliography = collectBibliography) {
+  const known = author?.id
+    ? all('SELECT title FROM books WHERE author_id = ?', author.id).map((row) => row.title)
+    : [];
+  const gathered = await bibliography(author?.name || '', { knownTitles: known });
+  return { key: gathered.olKey || null, works: gathered.works || [] };
 }
 
-// findAuthorKey lives in metadata.js; kept behind a small wrapper so a failed
-// lookup never makes the whole refresh throw before it has tried the stored id.
-async function findAuthorKeyLoose(name) {
-  try {
-    const { findAuthorKey } = await import('./metadata.js');
-    return await findAuthorKey(name);
-  } catch { return ''; }
+/**
+ * Drop a biography or portrait that names someone else. Refresh calls this
+ * before it looks the author up again, so a bad Wikidata or Wikipedia match
+ * does not stick.
+ */
+export function scrubMismatchedAuthor(authorId) {
+  const author = get('SELECT id, name, description, image_url FROM authors WHERE id = ?', authorId);
+  if (!author || bioMatchesAuthor(author.name, author.description)) return false;
+  run("UPDATE authors SET description = '', image_url = '' WHERE id = ?", author.id);
+  return true;
+}
+
+function rememberWork(author, work, monitored) {
+  const rows = all(
+    "SELECT id, title, foreign_id FROM books WHERE author_id = ? AND (media_type IS NULL OR media_type = 'ebook')",
+    author.id,
+  );
+  const key = looseTitle(work.title);
+  const existing = rows.find((row) => row.foreign_id === work.foreignId || (key && looseTitle(row.title) === key));
+  if (existing) {
+    run(`UPDATE books SET
+        series = CASE WHEN series IS NULL OR series = '' THEN ? ELSE series END,
+        series_index = CASE WHEN series_index IS NULL OR series_index = '' THEN ? ELSE series_index END,
+        series_ref = CASE WHEN series_ref IS NULL OR series_ref = '' THEN ? ELSE series_ref END,
+        overview = CASE WHEN overview IS NULL OR overview = '' THEN ? ELSE overview END,
+        cover_url = CASE WHEN cover_url IS NULL OR cover_url = '' THEN ? ELSE cover_url END,
+        popularity = COALESCE(popularity, ?),
+        page_count = COALESCE(page_count, ?),
+        release_date = COALESCE(release_date, ?),
+        series_checked = CASE WHEN ? != '' THEN 1 ELSE series_checked END
+      WHERE id = ?`,
+    work.series || '', work.seriesIndex || '', work.seriesRef || '',
+    work.overview || '', work.coverUrl || '',
+    work.popularity || null, work.pageCount || null, work.releaseDate || null,
+    work.series || '', existing.id);
+    return 0;
+  }
+  const profile = profileForBook({}, author);
+  const reason = metadataRejection(profile, {
+    ...work,
+    release_date: work.releaseDate || '',
+    page_count: work.pageCount || 0,
+  });
+  if (reason) return 0;
+  const info = run(
+    `INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url,
+      monitored, status, added_at, series, series_index, series_ref, popularity, page_count, series_checked)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    author.id, work.foreignId, work.title, work.sortTitle || looseTitle(work.title), work.releaseDate || null,
+    work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now(),
+    work.series || '', work.seriesIndex || '', work.seriesRef || '',
+    work.popularity || null, work.pageCount || null, work.series ? 1 : 0,
+  );
+  return Number(info.changes) > 0 ? 1 : 0;
 }
 
 /** Insert any bibliography entries the author is missing; repairs a stale author id. */
-export async function importAuthorWorks(author, monitored) {
-  const { key, works } = await resolveAuthorKey(author);
-  if (!key) return { added: 0, found: 0, key: null };
-  if (key !== author.foreign_id) run('UPDATE authors SET foreign_id = ? WHERE id = ?', key, author.id);
-  const insert = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
-  let added = 0;
-  const profile = profileForBook({}, author);
-  for (const work of works) {
-    const reason = metadataRejection(profile, {
-      ...work,
-      release_date: work.release_date || work.releaseDate || '',
-      page_count: work.page_count || work.pageCount || 0,
-      language: Array.isArray(work.language) ? work.language[0] : work.language,
-    });
-    if (reason) continue;
-    const info = run(insert, author.id, work.foreignId, work.title, work.sortTitle, work.releaseDate,
-      work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
-    if (Number(info.changes) > 0) added += 1;
+export async function importAuthorWorks(author, monitored, bibliography = collectBibliography) {
+  const { key, works } = await resolveAuthorKey(author, bibliography);
+  if (!works.length) return { added: 0, found: 0, key: key || null };
+  if (key && key !== author.foreign_id) {
+    const clash = get('SELECT id FROM authors WHERE foreign_id = ? AND id <> ?', key, author.id);
+    const current = String(author.foreign_id || '');
+    const replaceable = !current || /^local-/.test(current) || /^(itunes|audible)-/.test(current) || !/^OL\d+A$/.test(current);
+    if (!clash && (replaceable || current !== key)) {
+      run('UPDATE authors SET foreign_id = ? WHERE id = ?', key, author.id);
+    }
   }
-  return { added, found: works.length, key };
+  let added = 0;
+  for (const work of works) added += rememberWork(author, work, monitored);
+  return { added, found: works.length, key: key || null };
 }
 
 /**
@@ -79,7 +113,9 @@ export async function enrichSeries(authorId, budgetMs = Number(process.env.SERIE
   let series = 0;
   let fromWikidata = 0;
 
-  const catalogue = await wikidataCatalogue(author.name).catch(() => ({ entries: new Map() }));
+  const catalogue = liveMetadata()
+    ? await wikidataCatalogue(author.name).catch(() => ({ entries: new Map() }))
+    : { entries: new Map() };
   if (catalogue.entries.size) {
     for (const book of all('SELECT id, title, series, release_date FROM books WHERE author_id = ?', authorId)) {
       const hit = catalogue.entries.get(normTitle(book.title));
@@ -104,6 +140,10 @@ export async function enrichSeries(authorId, budgetMs = Number(process.env.SERIE
   const worker = async () => {
     while (queue.length && Date.now() - started < budgetMs) {
       const book = queue.shift();
+      if (!/^OL\d+W$/.test(String(book.foreign_id || ''))) {
+        run('UPDATE books SET series_checked = 1 WHERE id = ?', book.id);
+        continue;
+      }
       const details = await getWorkDetails(book.foreign_id);
       if (!details) {
         run('UPDATE books SET series_checked = 1 WHERE id = ?', book.id);
@@ -119,7 +159,9 @@ export async function enrichSeries(authorId, budgetMs = Number(process.env.SERIE
   };
   if (queue.length) await Promise.all(Array.from({ length: 5 }, worker));
 
-  const roster = await ensureAuthorSeries(authorId, { force: true }).catch(() => ({ added: 0, fromWikidata: 0 }));
+  const roster = liveMetadata()
+    ? await ensureAuthorSeries(authorId, { force: true }).catch(() => ({ added: 0, fromWikidata: 0 }))
+    : { added: 0, fromWikidata: 0 };
   return { checked, series: series + (roster.added || 0), pending: queue.length, fromWikidata: fromWikidata + (roster.fromWikidata || 0) };
 }
 
@@ -148,25 +190,52 @@ export async function fillAuthorFromWikipedia(authorId, name) {
  * (optionally) series grouping. The route and the scheduled worker share it so a
  * manual Refresh and a background one cannot drift apart.
  */
-export async function refreshAuthorRecord(authorId, { enrich = true, enrichBudgetMs } = {}) {
+export async function refreshAuthorRecord(authorId, { enrich = true, enrichBudgetMs, bibliography } = {}) {
   const author = get('SELECT * FROM authors WHERE id = ?', authorId);
-  if (!author) return { key: null, added: 0, seriesGrouped: 0, seriesPending: 0, author: null };
-  const imported = await importAuthorWorks(author, !!author.monitored);
-  if (!imported.key) return { key: null, added: 0, seriesGrouped: 0, seriesPending: 0, author };
-  const details = await getAuthorInfo(imported.key);
-  if (details) {
-    run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
-      details.description || '', details.imageUrl || '', author.id);
+  if (!author) return { key: null, added: 0, found: 0, seriesGrouped: 0, seriesPending: 0, author: null };
+  scrubMismatchedAuthor(author.id);
+  const imported = await importAuthorWorks(author, !!author.monitored, bibliography);
+  if (imported.key) {
+    const details = await getAuthorInfo(imported.key);
+    const samePerson = !details?.name || namesAgree(details.name, author.name);
+    if (details && samePerson && bioMatchesAuthor(author.name, details.description)) {
+      run("UPDATE authors SET description = COALESCE(NULLIF(?, ''), description), image_url = COALESCE(NULLIF(?, ''), image_url) WHERE id = ?",
+        details.description || '', details.imageUrl || '', author.id);
+    }
   }
   await fillAuthorFromWikipedia(author.id, author.name);
-  const grouped = enrich ? await enrichSeries(author.id, enrichBudgetMs) : { series: 0, pending: 0 };
+  const grouped = enrich && imported.found ? await enrichSeries(author.id, enrichBudgetMs) : { series: 0, pending: 0 };
   return {
     key: imported.key,
     added: imported.added,
+    found: imported.found,
     seriesGrouped: grouped.series || 0,
     seriesPending: grouped.pending || 0,
     author: get('SELECT * FROM authors WHERE id = ?', author.id),
   };
+}
+
+const catalogueJobs = new Map();
+
+/** Pull the bibliography without blocking the add request. The promise is shared so a test can wait for it. */
+export function scheduleAuthorCatalogue(authorId) {
+  const id = Number(authorId);
+  if (!id) return null;
+  if (catalogueJobs.has(id)) return catalogueJobs.get(id);
+  run("UPDATE authors SET enrichment_status = 'pending' WHERE id = ?", id);
+  const job = refreshAuthorRecord(id).catch((err) => {
+    console.error('[author-catalogue]', err.message);
+    return null;
+  }).finally(() => {
+    run("UPDATE authors SET enrichment_status = 'ready', last_refresh_at = ? WHERE id = ?", now(), id);
+    catalogueJobs.delete(id);
+  });
+  catalogueJobs.set(id, job);
+  return job;
+}
+
+export function authorCatalogueJob(authorId) {
+  return catalogueJobs.get(Number(authorId)) || null;
 }
 
 /** 0 means the schedule is off; anything else is the number of hours between runs. */
@@ -227,7 +296,7 @@ export async function refreshStaleAuthors({ limit = BATCH, force = false, refres
       run('UPDATE authors SET last_refresh_at = ? WHERE id = ?', now(), author.id);
       try {
         const result = await refresh(author.id, { enrich: false });
-        if (!result?.key) {
+        if (!result?.key && !result?.found) {
           summary.failed += 1;
           summary.errors.push(`${author.name}: not found on Open Library`);
           continue;

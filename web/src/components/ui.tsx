@@ -29,6 +29,20 @@ export function useApi<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   return { data, error, loading, reload, setData: update };
 }
 
+/** Reload after a library write, and keep reloading while a background catalogue job is still running. */
+export function useLiveLibrary(reload: () => void, pending = false) {
+  useEffect(() => {
+    const onChange = () => reload();
+    window.addEventListener('shelfarr:library-changed', onChange);
+    return () => window.removeEventListener('shelfarr:library-changed', onChange);
+  }, [reload]);
+  useEffect(() => {
+    if (!pending) return undefined;
+    const timer = setInterval(() => reload(), 2000);
+    return () => clearInterval(timer);
+  }, [pending, reload]);
+}
+
 // ---------------- toasts ----------------
 type ToastKind = 'info' | 'success' | 'error';
 type Toast = { id: number; message: string; kind: ToastKind };

@@ -54,15 +54,20 @@ export async function wikipediaAuthor(name) {
   const search = await getJson(searchUrl).catch(() => null);
   const hits = search?.query?.search || [];
   if (!hits.length) return null;
-  const tokens = normTitle(wanted).split(' ').filter((t) => t.length > 1);
-  const pick = hits.find((h) => tokens.length && tokens.every((t) => normTitle(h.title).includes(t))) || hits[0];
+  // The first hit is often a different person. "Anna Zaires" returns Zelda
+  // Fitzgerald. Only a page titled as this author is acceptable.
+  const { titleIsPerson, bioMatchesAuthor } = await import('./identity.js');
+  const pick = hits.find((hit) => titleIsPerson(wanted, hit.title));
+  if (!pick) return null;
   const summary = await getJson(
     `${WIKIPEDIA}/api/rest_v1/page/summary/${encodeURIComponent(String(pick.title).replace(/ /g, '_'))}`
   ).catch(() => null);
   if (!summary || summary.type === 'disambiguation' || !summary.extract) return null;
+  const overview = cleanProse(summary.extract);
+  if (!bioMatchesAuthor(wanted, overview)) return null;
   return {
     title: clean(summary.title || pick.title),
-    overview: cleanProse(summary.extract),
+    overview,
     imageUrl: summary.originalimage?.source || summary.thumbnail?.source || '',
   };
 }
@@ -78,9 +83,7 @@ async function wikidataIdFor(name) {
   if (qidCache.has(wanted)) return qidCache.get(wanted);
   const url = `${WIKIDATA}/w/api.php?action=wbsearchentities&type=item&language=en&format=json&limit=10&search=${encodeURIComponent(wanted)}`;
   const data = await getJson(url);
-  const tokens = normTitle(wanted).split(' ').filter((t) => t.length > 1);
-  const hits = (data.search || []).filter((h) => h.id
-    && (!tokens.length || tokens.every((t) => normTitle(h.label || '').includes(t))));
+  const hits = (data.search || []).filter((h) => h.id && normTitle(h.label || '') === normTitle(wanted));
   const pick = hits.find((h) => PERSON_HINT.test(h.description || '')) || hits[0];
   const id = pick ? pick.id : '';
   qidCache.set(wanted, id);

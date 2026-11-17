@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ManualImport } from './Library';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book, BookFile, MatchCandidate } from '../lib/api';
-import { Cover, Loading, Modal, Prose, StatusBadge, toast, useApi } from '../components/ui';
+import { Cover, Loading, Modal, Prose, StatusBadge, toast, useApi, useLiveLibrary } from '../components/ui';
 import { Action, ActionBar } from '../components/ActionBar';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { bookDetailPanels } from '../lib/bookPanels.js';
@@ -74,11 +74,8 @@ export default function BookPage() {
     finally { setBusy(false); }
   };
 
-  useEffect(() => {
-    if (!data || data.enrichment_status !== 'pending') return undefined;
-    const timer = setInterval(() => reload(), 2000);
-    return () => clearInterval(timer);
-  }, [data?.enrichment_status, data?.id, reload]);
+  const detailsPending = data?.enrichment_status === 'pending' || data?.author_enrichment_status === 'pending';
+  useLiveLibrary(reload, !!detailsPending);
 
   if (loading && !data) return <div className="page"><Loading /></div>;
   if (error && !data) return <div className="page"><div className="alert alert-error">{error}</div></div>;
@@ -162,7 +159,10 @@ export default function BookPage() {
             <StatusBadge status={status} />
             {locked && <span className="chip">Edited</span>}
           </div>
-          {data.overview ? <Prose text={data.overview} /> : <p className="muted small">No description yet.</p>}
+            {data.enrichment_status === 'pending' && <span className="chip">Updating details…</span>}
+            {data.overview
+              ? <Prose text={data.overview} />
+              : <p className="muted small">{data.enrichment_status === 'pending' ? 'Loading description…' : 'No description yet.'}</p>}
         </div>
       </header>
 
@@ -202,7 +202,7 @@ export default function BookPage() {
       )}
 
       {editing && <BookExtras book={data} onChanged={reload} />}
-      <SeriesOnBook bookId={data.id} />
+      <SeriesOnBook bookId={data.id} pending={!!detailsPending} revision={`${data.series || ''}|${data.enrichment_status || ''}|${data.author_enrichment_status || ''}`} />
       {importing && <ManualImport onClose={() => setImporting(false)} onDone={reload} />}
     </div>
   );
@@ -354,8 +354,9 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
   );
 }
 
-function SeriesOnBook({ bookId }: { bookId: number }) {
-  const series = useApi(() => api.bookSeries(bookId), [bookId]);
+function SeriesOnBook({ bookId, pending, revision }: { bookId: number; pending: boolean; revision: string }) {
+  const series = useApi(() => api.bookSeries(bookId), [bookId, revision]);
+  useLiveLibrary(series.reload, pending);
   const books = [...(series.data?.books || [])].filter((item) => !isCollectedVolume(item)).sort(bySeriesPosition);
   const heading = series.data?.series
     ? seriesHeading(series.data.series, series.data.seriesBy, '')
@@ -367,7 +368,9 @@ function SeriesOnBook({ bookId }: { bookId: number }) {
         <p className="muted small">
           {heading
             ? `${heading}. Every volume, including ones you do not own yet.`
-            : 'This book is not in a series. Refresh loads the full series from Open Library and Wikidata.'}
+            : pending
+              ? 'Loading the series…'
+              : 'This book is not in a series.'}
         </p>
       </header>
       {books.length > 0 && (

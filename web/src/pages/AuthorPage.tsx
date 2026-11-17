@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ManualImport } from './Library';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book } from '../lib/api';
-import { Cover, Loading, Prose, StatusBadge, toast, useApi } from '../components/ui';
+import { Cover, Loading, Prose, StatusBadge, toast, useApi, useLiveLibrary } from '../components/ui';
 import { Action, ActionBar, Icon, Stars } from '../components/ActionBar';
 import { groupSeries, seriesHeading, seriesPositionLabel, volumeTitle } from '../lib/seriesGroups.js';
 import { ReleaseSearch } from '../components/AddAuthor';
@@ -83,7 +83,7 @@ export default function AuthorPage() {
   const history = useApi(() => api.history(), []);
   const [tab, setTab] = useState<'books' | 'series' | 'history' | 'search' | 'files'>('books');
   const [media, setMedia] = useState<'ebook' | 'audiobook'>('ebook');
-  const [scope, setScope] = useState<'library' | 'all'>('library');
+  const [scope, setScope] = useState<'library' | 'all'>('all');
   const [bookQuery, setBookQuery] = useState('');
   const [dateOrder, setDateOrder] = useState<'asc' | 'desc'>('asc');
   const [editing, setEditing] = useState(false);
@@ -97,6 +97,11 @@ export default function AuthorPage() {
   const profiles = useApi(() => api.qualityProfiles(), []);
   const roots = useApi(() => api.rootFolders(), []);
   const releaseProfiles = useApi(() => api.releaseProfiles(), []);
+
+  const refreshPage = useCallback(() => { reload(); roster.reload(); }, [reload, roster.reload]);
+  const cataloguePending = data?.enrichment_status === 'pending'
+    || (data?.books || []).some((book) => book.enrichment_status === 'pending');
+  useLiveLibrary(refreshPage, !!cataloguePending);
 
   const saveSetting = async (patch: Record<string, unknown>) => {
     if (!data) return;
@@ -350,7 +355,11 @@ export default function AuthorPage() {
               )}
             </span>
           </div>
-          {data.description ? <Prose text={data.description} /> : <p className="muted small">No biography yet. Refresh fills it in when the catalogue has one.</p>}
+          {data.description
+            ? <Prose text={data.description} />
+            : <p className="muted small">{cataloguePending && (data.books || []).length < 2
+              ? 'Loading biography…'
+              : 'No biography in the catalogue for this author.'}</p>}
         </div>
       </header>
 
@@ -415,13 +424,16 @@ export default function AuthorPage() {
               ))}
             </tbody>
           </table>
-          {visibleBooks.length === 0 && <p className="muted small">No books in this view. Switch to All to see the catalogue, or use the search at the top to add one.</p>}
+          {cataloguePending && (data.books || []).length < 2 && <p className="muted small">Loading the bibliography…</p>}
+          {visibleBooks.length === 0 && !cataloguePending && <p className="muted small">No books in this view. Switch to All to see the catalogue, or use the search at the top to add one.</p>}
         </div>
       )}
 
       {tab === 'series' && (
         <section className="shelf-block">
-          {series.length === 0 ? <p className="muted small">No series yet. Refresh asks Open Library and Wikidata.</p> : series.map((group) => (
+          {series.length === 0
+            ? <p className="muted small">{cataloguePending ? 'Loading series…' : 'No series yet. Refresh asks the catalogues again.'}</p>
+            : series.map((group) => (
             <article key={group.name} className="series-card">
               <div className="series-card-head">
                 <h3>{seriesHeading(group.name, group.byline, data.name)}</h3>
