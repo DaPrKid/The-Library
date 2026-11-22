@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
 import { api, relativeTime } from '../lib/api';
 import type {
-  DownloadClient, ImportListPreview, ImportListPreviewItem, ImportListResult, Indexer, NotificationTarget, NotificationType,
-  PathMapping, QualityProfile, RootFolder, Settings,
+  DownloadClient, ImportListPreview, ImportListPreviewItem, ImportListResult, ImportSource, Indexer, NotificationTarget, NotificationType,
+  MetadataProfile, PathMapping, QualityProfile, ReleaseProfile, RootFolder, Settings,
 } from '../lib/api';
 import { Loading, Modal, toast, useApi } from '../components/ui';
+import { TagPicker } from '../components/TagPicker';
+import { CustomFormatModal, MatchingSettings, MetadataProfileModal, QualityProfileModal } from './ProfileModals';
 import { MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<'general' | 'maintenance' | 'notifications' | 'indexers' | 'clients' | 'users'>('general');
+  const [tab, setTab] = useState<'media' | 'profiles' | 'indexers' | 'clients' | 'calibre' | 'notifications' | 'tags' | 'general' | 'system'>('media');
   const me = useApi(() => api.me(), []);
 
   if (me.data && me.data.user.role !== 'admin') {
@@ -36,39 +38,96 @@ export default function SettingsPage() {
         </div>
       </header>
 
+      <PathNotice />
       <div className="tabs">
-        <button className={tab === 'general' ? 'tab active' : 'tab'} onClick={() => setTab('general')}>General</button>
-        <button className={tab === 'maintenance' ? 'tab active' : 'tab'} onClick={() => setTab('maintenance')}>Maintenance</button>
-        <button className={tab === 'notifications' ? 'tab active' : 'tab'} onClick={() => setTab('notifications')}>Notifications</button>
+        <button className={tab === 'media' ? 'tab active' : 'tab'} onClick={() => setTab('media')}>Media Management</button>
+        <button className={tab === 'profiles' ? 'tab active' : 'tab'} onClick={() => setTab('profiles')}>Profiles</button>
         <button className={tab === 'indexers' ? 'tab active' : 'tab'} onClick={() => setTab('indexers')}>Indexers</button>
-        <button className={tab === 'clients' ? 'tab active' : 'tab'} onClick={() => setTab('clients')}>Download clients</button>
-        <button className={tab === 'users' ? 'tab active' : 'tab'} onClick={() => setTab('users')}>Accounts</button>
+        <button className={tab === 'clients' ? 'tab active' : 'tab'} onClick={() => setTab('clients')}>Download Clients</button>
+        <button className={tab === 'calibre' ? 'tab active' : 'tab'} onClick={() => setTab('calibre')}>Calibre</button>
+        <button className={tab === 'notifications' ? 'tab active' : 'tab'} onClick={() => setTab('notifications')}>Notifications</button>
+        <button className={tab === 'tags' ? 'tab active' : 'tab'} onClick={() => setTab('tags')}>Tags</button>
+        <button className={tab === 'general' ? 'tab active' : 'tab'} onClick={() => setTab('general')}>General</button>
+        <button className={tab === 'system' ? 'tab active' : 'tab'} onClick={() => setTab('system')}>System</button>
       </div>
 
-      {tab === 'general' && (
+      {tab === 'media' && (
         <>
-          <GeneralSettings />
-          <QualityProfiles />
           <RootFolders />
+          <GeneralSettings part="media" />
+        </>
+      )}
+      {tab === 'profiles' && (
+        <>
+          <GeneralSettings part="profiles" />
+          <QualityProfiles />
+          <MetadataProfiles />
+          <CustomFormats />
+          <MatchingSettings />
           <ReleaseProfiles />
+        </>
+      )}
+      {tab === 'indexers' && (
+        <>
+          <IndexerSettings />
           <ImportLists />
         </>
       )}
-      {tab === 'maintenance' && <MaintenanceSettings />}
+      {tab === 'clients' && (
+        <>
+          <GeneralSettings part="downloads" />
+          <ClientSettings />
+          <PathMappings />
+        </>
+      )}
+      {tab === 'calibre' && <CalibreSettings />}
       {tab === 'notifications' && (
         <>
           <NotificationSettings />
           <NotificationTargets />
         </>
       )}
-      {tab === 'indexers' && <IndexerSettings />}
-      {tab === 'clients' && <ClientSettings />}
-      {tab === 'users' && <UserSettings />}
+      {tab === 'tags' && <TagsSettings />}
+      {tab === 'general' && (
+        <>
+          <GeneralSettings part="general" />
+          <UserSettings />
+        </>
+      )}
+      {tab === 'system' && <MaintenanceSettings />}
     </div>
   );
 }
 
-function GeneralSettings() {
+function PathNotice() {
+  const settings = useApi(() => api.settings(), []);
+  if (!settings.data?.pathNotice || settings.data.pathNoticeSeen === 'true') return null;
+  return (
+    <div className="alert">
+      <p>{settings.data.pathNotice}</p>
+      <button className="btn btn-sm" type="button" onClick={async () => {
+        await api.updateSettings({ pathNoticeSeen: 'true' });
+        settings.reload();
+      }}>Dismiss</button>
+    </div>
+  );
+}
+
+function PermissionsNote() {
+  const health = useApi(() => api.health(), []);
+  const folder = health.data?.persistence?.data;
+  return (
+    <section className="panel">
+      <h2>Permissions</h2>
+      <p className="muted small">
+        Covers and file metadata are written by the user running this container.
+        {folder ? ` ${folder.path} is ${folder.writable ? 'writable' : 'not writable'}.` : ''}
+      </p>
+    </section>
+  );
+}
+
+function GeneralSettings({ part }: { part: 'media' | 'profiles' | 'downloads' | 'general' }) {
   const { data, error, loading } = useApi(() => api.settings(), []);
   const [form, setForm] = useState<Settings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -158,18 +217,19 @@ function GeneralSettings() {
 
   return (
     <form className="settings-form" onSubmit={save}>
+      {part === 'downloads' && (
       <section className="panel">
-        <h2>Library</h2>
-        <label className="field">
-          <span>Root folder</span>
-          <input className="input" value={form.rootFolder} onChange={set('rootFolder')} />
-          <small className="muted">Where imported books are stored. Inside Docker this is usually <code>/books</code>.</small>
-        </label>
+        <h2>Downloads folder</h2>
         <label className="field">
           <span>Downloads folder</span>
           <input className="input" value={form.downloadsFolder} onChange={set('downloadsFolder')} />
-          <small className="muted">Scratch space for in-progress downloads (usually <code>/downloads</code>).</small>
+          <small className="muted">Where clients put files before they are imported. Nothing already in the library is moved.</small>
         </label>
+      </section>
+      )}
+      {part === 'media' && (
+      <section className="panel">
+        <h2>Naming and import</h2>
         <label className="field">
           <span>Import mode</span>
           <select className="input" value={form.importMode} onChange={(e) => setForm({ ...form, importMode: e.target.value })}>
@@ -188,6 +248,16 @@ function GeneralSettings() {
           <input className="input" value={form.namingTemplate} onChange={set('namingTemplate')} />
           <small className="muted">Tokens: <code>{'{Author}'}</code> <code>{'{Title}'}</code> <code>{'{Year}'}</code> <code>{'{Format}'}</code>. Use <code>/</code> for subfolders.</small>
         </label>
+        <label className="field checkline">
+          <input type="checkbox" checked={form.writeMetadata !== 'false'} onChange={(e) => setForm({ ...form, writeMetadata: e.target.checked ? 'true' : 'false' })} />
+          <span>Write metadata to files</span>
+        </label>
+        <small className="muted">EPUB, MP3 and M4B tags are written after a match. Calibre is optional and does not have to be on.</small>
+      </section>
+      )}
+      {part === 'profiles' && (
+      <section className="panel">
+        <h2>Preferred formats</h2>
         <label className="field">
           <span>Preferred formats</span>
           <input className="input" value={form.preferredFormat} onChange={set('preferredFormat')} />
@@ -202,7 +272,10 @@ function GeneralSettings() {
           </small>
         </label>
       </section>
+      )}
 
+      {part === 'general' && (
+      <>
       <section className="panel">
         <h2>Automation</h2>
         <label className="field">
@@ -225,6 +298,53 @@ function GeneralSettings() {
             <small className="muted">Hours before a book with no release is searched again.</small>
           </label>
         </div>
+        <div className="field-row">
+          <label className="field">
+            <span>When a download fails</span>
+            <select className="input" value={form.failedDownloadBlocklist}
+              onChange={(e) => setForm({ ...form, failedDownloadBlocklist: e.target.value })}>
+              <option value="true">Blocklist that release</option>
+              <option value="false">Leave it eligible for another grab</option>
+            </select>
+            <small className="muted">
+              Applies when the downloader reports the release itself failed, including torrents.
+              A client that cannot be reached is retried and is not blocklisted. SABnzbd and
+              NZBGet also have the failed job removed.
+            </small>
+          </label>
+          <label className="field">
+            <span>Look for a replacement</span>
+            <select className="input" value={form.failedDownloadRedownload}
+              onChange={(e) => setForm({ ...form, failedDownloadRedownload: e.target.value })}>
+              <option value="true">Search for a different release</option>
+              <option value="false">Wait for the normal search interval</option>
+            </select>
+            <small className="muted">
+              Only while automatic search is on. Stops after the attempt limit so a dead source
+              cannot grab forever.
+            </small>
+          </label>
+        </div>
+        <div className="field-row">
+          <label className="field">
+            <span>RSS sync</span>
+            <select className="input" value={form.rssSync} onChange={(e) => setForm({ ...form, rssSync: e.target.value })}>
+              <option value="true">On — watch indexer feeds for wanted books</option>
+              <option value="false">Off</option>
+            </select>
+            <small className="muted">Newznab, Torznab and Prowlarr. A recent release is grabbed only when its title and author match one monitored book.</small>
+          </label>
+          <label className="field">
+            <span>RSS interval (minutes)</span>
+            <input className="input" type="number" min={10} max={120} value={form.rssSyncInterval} onChange={set('rssSyncInterval')} />
+            <small className="muted">10 to 120 minutes. Turn RSS off to stop the feed.</small>
+          </label>
+        </div>
+        <label className="field">
+          <span>Replacement attempts</span>
+          <input className="input" type="number" min={1} max={10} value={form.failedDownloadLimit} onChange={set('failedDownloadLimit')} />
+          <small className="muted">Failed downloads of one book before automatic replacement stops. The blocklist entries remain.</small>
+        </label>
         <div className="field-row">
           <label className="field">
             <span>Refresh author catalogues</span>
@@ -294,16 +414,20 @@ function GeneralSettings() {
           </>
         )}
       </section>
+      </>
+      )}
 
-      <div className="form-actions">
+      {part === 'media' && <PermissionsNote />}
+      <div className="form-actions settings-savebar">
         <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
-        {form.dataFolder && <span className="muted small">Database: {form.dataFolder}/shelfarr.db</span>}
       </div>
     </form>
   );
 }
 
-const emptyIndexer: Indexer = { name: '', type: 'newznab', url: '', api_key: '', categories: '7000,7020', enabled: true, priority: 25 };
+const emptyIndexer: Indexer = {
+  name: '', type: 'newznab', url: '', api_key: '', categories: '7000,7020', enabled: true, priority: 25, rss_enabled: true,
+};
 
 function IndexerSettings() {
   const { data, error, loading, reload } = useApi(() => api.indexers(), []);
@@ -344,7 +468,7 @@ function IndexerSettings() {
           <tbody>
             {(data || []).map((indexer) => (
               <tr key={indexer.id}>
-                <td className="cell-strong">{indexer.name}</td>
+                <td className="cell-strong">{indexer.name}{indexer.prowlarr_id ? <span className="chip">Prowlarr</span> : null}</td>
                 <td><span className="chip">{indexer.type}</span></td>
                 <td className="muted cell-title">{indexer.url || '—'}</td>
                 <td className="muted">{indexer.priority}</td>
@@ -371,12 +495,30 @@ function IndexerSettings() {
  */
 function ProwlarrCard({ onSynced }: { onSynced: () => void }) {
   const { data, reload } = useApi(() => api.prowlarr(), []);
+  const key = useApi(() => api.apiKey(), []);
   const [url, setUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState('');
+  const [advanced, setAdvanced] = useState(false);
+  const shelfUrl = typeof window === 'undefined' ? '' : window.location.origin;
 
   useEffect(() => { if (data?.url) setUrl((current) => current || data.url); }, [data?.url]);
+
+  const copy = async (value: string, label: string) => {
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(value);
+      else {
+        const field = document.createElement('textarea');
+        field.value = value;
+        document.body.appendChild(field);
+        field.select();
+        document.execCommand('copy');
+        field.remove();
+      }
+      toast(`${label} copied`, 'success');
+    } catch { toast(`Could not copy the ${label.toLowerCase()}`, 'error'); }
+  };
 
   const save = async (sync: boolean) => {
     setBusy(true);
@@ -387,48 +529,53 @@ function ProwlarrCard({ onSynced }: { onSynced: () => void }) {
         const res = await api.syncProwlarr();
         setResult(`${res.found} in Prowlarr — ${res.created} added, ${res.updated} updated${res.disabled ? `, ${res.disabled} disabled` : ''}.`);
         onSynced();
-      } else {
-        setResult('Saved.');
-      }
+      } else setResult('Saved.');
       reload();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(false); }
   };
 
   return (
-    <div className="panel panel-flush">
-      <div className="panel-head">
-        <div>
-          <h2>Prowlarr</h2>
-          <p className="muted small">
-            Manage indexers in Prowlarr and pull them in here. Searches are proxied through Prowlarr,
-            so indexers that need a login, a cookie or a VPN keep working.
-          </p>
+    <section className="panel">
+      <h2>Prowlarr</h2>
+      <p className="muted small">Prowlarr pushes its indexers here. In Prowlarr open Settings → Apps → Add and use these values.</p>
+      <dl className="setup-list">
+        <div><dt>Application type</dt><dd>Readarr</dd></div>
+        <div><dt>Prowlarr server</dt><dd>The address Prowlarr fills in for itself</dd></div>
+        <div><dt>Shelfarr URL</dt><dd><code>{shelfUrl}</code> <button className="btn btn-xs" type="button" onClick={() => copy(shelfUrl, 'Shelfarr URL')}>Copy</button></dd></div>
+        <div><dt>API key</dt><dd><code>{key.data?.key || '…'}</code> <button className="btn btn-xs" type="button" disabled={!key.data?.key} onClick={() => copy(key.data?.key || '', 'API key')}>Copy</button></dd></div>
+        <div><dt>Sync level</dt><dd>Full Sync</dd></div>
+        <div><dt>Categories</dt><dd>7000 and 7020 for books, 3030 for audiobooks</dd></div>
+      </dl>
+      <button className="btn btn-sm" type="button" onClick={() => setAdvanced((open) => !open)}>{advanced ? 'Hide advanced' : 'Advanced'}</button>
+      {advanced && (
+        <div className="advanced-pull">
+          <p className="muted small">Optional. Shelfarr can also pull indexers from Prowlarr and search through it. The push setup above is enough for Prowlarr to keep indexers in sync.</p>
+          <div className="form-grid">
+            <label className="field"><span>Prowlarr URL</span>
+              <input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://192.168.1.10:9696" />
+            </label>
+            <label className="field"><span>Prowlarr API key</span>
+              <input className="input" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)}
+                placeholder={data?.hasKey ? 'saved — leave blank to keep it' : 'Prowlarr → Settings → General'} />
+            </label>
+          </div>
+          <div className="form-actions">
+            <button className="btn" type="button" disabled={busy || !url} onClick={() => save(false)}>Save</button>
+            <button className="btn btn-primary" type="button" disabled={busy || !url} onClick={() => save(true)}>
+              {busy ? 'Syncing…' : 'Save & sync indexers'}
+            </button>
+            {result && <span className="muted small">{result}</span>}
+          </div>
         </div>
-        {data?.configured && <span className="chip">{data.enabled}/{data.synced} enabled</span>}
-      </div>
-      <div className="form-grid">
-        <label className="field"><span>Prowlarr URL</span>
-          <input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://192.168.1.10:9696" />
-        </label>
-        <label className="field"><span>API key</span>
-          <input className="input" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)}
-            placeholder={data?.hasKey ? 'saved — leave blank to keep it' : 'Prowlarr → Settings → General'} />
-        </label>
-      </div>
-      <div className="form-actions">
-        <button className="btn" type="button" disabled={busy || !url} onClick={() => save(false)}>Save</button>
-        <button className="btn btn-primary" type="button" disabled={busy || !url} onClick={() => save(true)}>
-          {busy ? 'Syncing…' : 'Save & sync indexers'}
-        </button>
-        {result && <span className="muted small">{result}</span>}
-      </div>
-    </div>
+      )}
+    </section>
   );
 }
 
 function IndexerModal({ indexer, onClose, onSaved }: { indexer: Indexer; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState<Indexer>(indexer);
+  const [tagIds, setTagIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
   const clients = useApi(() => api.clients(), []);
 
@@ -436,8 +583,8 @@ function IndexerModal({ indexer, onClose, onSaved }: { indexer: Indexer; onClose
     event.preventDefault();
     setSaving(true);
     try {
-      if (form.id) await api.updateIndexer(form.id, form);
-      else await api.createIndexer(form);
+      const saved = form.id ? await api.updateIndexer(form.id, form) : await api.createIndexer(form);
+      if (saved.id) await api.setEntityTags('indexer', saved.id, tagIds);
       toast('Indexer saved', 'success');
       onSaved();
       onClose();
@@ -504,8 +651,16 @@ function IndexerModal({ indexer, onClose, onSaved }: { indexer: Indexer; onClose
         <label className="field"><span>Priority</span>
           <input className="input" type="number" value={form.priority ?? 25} onChange={(e) => setForm({ ...form, priority: Number(e.target.value) })} />
         </label>
+        {form.type !== 'gutenberg' && (
+          <label className="field checkline">
+            <input type="checkbox" checked={form.rss_enabled !== 0 && form.rss_enabled !== false}
+              onChange={(e) => setForm({ ...form, rss_enabled: e.target.checked })} />
+            <span>Include in RSS sync</span>
+          </label>
+        )}
         <label className="field checkline"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
           <span>Enabled</span></label>
+        <TagPicker entity="indexer" id={form.id} value={tagIds} onChange={setTagIds} />
       </form>
     </Modal>
   );
@@ -575,6 +730,7 @@ function ClientSettings() {
 
 function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState<DownloadClient>(client);
+  const [tagIds, setTagIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
   const isRemote = form.type !== 'builtin';
   // Picking a type fills in its usual port instead of leaving the previous one.
@@ -589,8 +745,8 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
     event.preventDefault();
     setSaving(true);
     try {
-      if (form.id) await api.updateClient(form.id, form);
-      else await api.createClient(form);
+      const saved = form.id ? await api.updateClient(form.id, form) : await api.createClient(form);
+      if (saved.id) await api.setEntityTags('client', saved.id, tagIds);
       toast('Download client saved', 'success');
       onSaved();
       onClose();
@@ -648,6 +804,7 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
         </label>
         <label className="field checkline"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
           <span>Enabled</span></label>
+        <TagPicker entity="client" id={form.id} value={tagIds} onChange={setTagIds} />
       </form>
     </Modal>
   );
@@ -656,87 +813,42 @@ function ClientModal({ client, onClose, onSaved }: { client: DownloadClient; onC
 /** Formats a profile allows, best first, and the point where upgrades stop. */
 function QualityProfiles() {
   const { data, error, loading, reload } = useApi(() => api.qualityProfiles(), []);
-  const [form, setForm] = useState({ name: '', formats: 'epub,mobi,azw3,pdf', cutoff: 'epub', upgradeAllowed: true });
-  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<QualityProfile | null>(null);
 
-  const create = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
+  const add = async () => {
     try {
-      await api.createProfile({
-        name: form.name,
-        formats: form.formats.split(',').map((value) => value.trim().toLowerCase()).filter(Boolean),
-        cutoff: form.cutoff.trim().toLowerCase(),
-        upgradeAllowed: form.upgradeAllowed,
+      const created = await api.createProfile({
+        name: `Quality ${((data || []).length || 0) + 1}`,
+        formats: ['epub', 'mobi', 'azw3', 'pdf'],
+        cutoff: 'epub',
+        upgradeAllowed: true,
       });
-      setForm({ name: '', formats: 'epub,mobi,azw3,pdf', cutoff: 'epub', upgradeAllowed: true });
-      toast('Quality profile added', 'success');
+      setEditing(created);
       reload();
     } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setSaving(false); }
-  };
-
-  const makeDefault = async (profile: QualityProfile) => {
-    try { await api.updateProfile(profile.id, { isDefault: true }); reload(); }
-    catch (err) { toast((err as Error).message, 'error'); }
-  };
-
-  const remove = async (profile: QualityProfile) => {
-    if (!confirm(`Delete the profile "${profile.name}"? Books using it fall back to the default.`)) return;
-    try { await api.deleteProfile(profile.id); toast('Profile deleted', 'success'); reload(); }
-    catch (err) { toast((err as Error).message, 'error'); }
   };
 
   return (
-    <section className="panel panel-flush">
-      <div className="panel-head">
-        <div>
-          <h2>Quality profiles</h2>
-          <p className="muted small">
-            Which formats are acceptable and when a book stops being upgraded. Assign one to an author
-            or to a single book; anything without one follows the formats above.
-          </p>
-        </div>
-      </div>
+    <section className="panel">
+      <h2>Quality profiles</h2>
+      <p className="muted small">Which formats are acceptable, and whether a better file may replace one you already have.</p>
       {loading && <Loading />}
       {error && <div className="alert alert-error">{error}</div>}
-      <table className="table">
-        <thead><tr><th>Name</th><th>Formats</th><th>Upgrade until</th><th>Upgrades</th><th /></tr></thead>
-        <tbody>
-          {(data || []).map((profile) => (
-            <tr key={profile.id}>
-              <td className="cell-strong">
-                {profile.name}{profile.is_default && <span className="chip" style={{ marginLeft: 6 }}>default</span>}
-              </td>
-              <td className="muted">{profile.formats.join(' → ')}</td>
-              <td className="muted">{profile.cutoff.toUpperCase()}</td>
-              <td className="muted">{profile.upgrade_allowed ? 'allowed' : 'never'}</td>
-              <td className="cell-actions">
-                {!profile.is_default && <button className="btn btn-sm btn-ghost" onClick={() => makeDefault(profile)}>Make default</button>}
-                <button className="btn btn-sm btn-danger-ghost" onClick={() => remove(profile)}>Delete</button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <form className="form-grid" onSubmit={create}>
-        <label className="field"><span>Name</span>
-          <input className="input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="EPUB or better" />
-        </label>
-        <label className="field"><span>Formats (best first)</span>
-          <input className="input" value={form.formats} onChange={(e) => setForm({ ...form, formats: e.target.value })} />
-        </label>
-        <label className="field"><span>Upgrade until</span>
-          <input className="input" value={form.cutoff} onChange={(e) => setForm({ ...form, cutoff: e.target.value })} />
-        </label>
-        <label className="field checkline">
-          <input type="checkbox" checked={form.upgradeAllowed} onChange={(e) => setForm({ ...form, upgradeAllowed: e.target.checked })} />
-          <span>Allow upgrades</span>
-        </label>
-        <div className="form-actions">
-          <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : '+ Add profile'}</button>
-        </div>
-      </form>
+      <div className="tile-grid">
+        {(data || []).map((profile) => (
+          <button key={profile.id} type="button" className="profile-tile" onClick={() => setEditing(profile)}>
+            <strong>{profile.name}</strong>
+            <span className="tile-chips">
+              {profile.is_default && <span className="chip">default</span>}
+              <span className="chip">{profile.media_type === 'audiobook' ? 'Audiobook' : 'E-book'}</span>
+              <span className="chip">{profile.formats.slice(0, 3).join(' · ') || 'no formats'}</span>
+              <span className="chip">{profile.upgrade_allowed ? 'Upgrades' : 'No upgrades'}</span>
+            </span>
+          </button>
+        ))}
+        <button type="button" className="profile-tile profile-tile-add" onClick={add}>+</button>
+      </div>
+      {editing && <QualityProfileModal profile={editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </section>
   );
 }
@@ -814,107 +926,63 @@ function RootFolders() {
 /** Words a release must contain, must not contain, or is rewarded for. */
 function ReleaseProfiles() {
   const { data, error, loading, reload } = useApi(() => api.releaseProfiles(), []);
-  const [form, setForm] = useState({ name: '', required: '', excluded: '', preferred: '' });
-  const [saving, setSaving] = useState(false);
-
-  const terms = (value: string) => value.split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
-
-  const create = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      await api.createReleaseProfile({
-        name: form.name,
-        required: terms(form.required),
-        excluded: terms(form.excluded),
-        preferred: terms(form.preferred),
-      });
-      setForm({ name: '', required: '', excluded: '', preferred: '' });
-      toast('Release profile saved', 'success');
-      reload();
-    } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setSaving(false); }
-  };
-
-  const toggle = async (profile: { id: number; enabled: boolean }) => {
-    try {
-      await api.updateReleaseProfile(profile.id, { enabled: !profile.enabled });
-      reload();
-    } catch (err) { toast((err as Error).message, 'error'); }
-  };
-
-  const remove = async (profile: { id: number; name: string }) => {
-    if (!confirm(`Delete release profile "${profile.name}"?`)) return;
-    try {
-      await api.deleteReleaseProfile(profile.id);
-      toast('Release profile deleted', 'success');
-      reload();
-    } catch (err) { toast((err as Error).message, 'error'); }
-  };
-
+  const [editing, setEditing] = useState<ReleaseProfile | 'new' | null>(null);
   return (
     <section className="panel">
       <h2>Release profiles</h2>
-      <p className="muted small">
-        Rules every search has to pass. An excluded word rules a release out, a required word means
-        at least one must appear, and preferred words add score — write <code>retail:25</code> to
-        give a word a weight other than 10.
-      </p>
+      <p className="muted small">Words a release must contain, words that rule it out, and words that add score. Write retail:25 to weight a preferred word.</p>
       {error && <div className="alert alert-error">{error}</div>}
       {loading && <Loading />}
-      {!loading && (data || []).length > 0 && (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr><th>Profile</th><th>Must contain</th><th>Must not contain</th><th>Preferred</th><th /></tr>
-            </thead>
-            <tbody>
-              {(data || []).map((profile) => (
-                <tr key={profile.id}>
-                  <td className="cell-title">
-                    {profile.name} {!profile.enabled && <span className="chip chip-muted">Off</span>}
-                  </td>
-                  <td className="muted small">{profile.required.join(', ') || '—'}</td>
-                  <td className="muted small">{profile.excluded.join(', ') || '—'}</td>
-                  <td className="muted small">{profile.preferred.join(', ') || '—'}</td>
-                  <td className="cell-actions">
-                    <button className="btn btn-xs" type="button" onClick={() => toggle(profile)}>
-                      {profile.enabled ? 'Disable' : 'Enable'}
-                    </button>
-                    <button className="btn btn-xs btn-danger-ghost" type="button" onClick={() => remove(profile)}>
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <form className="form-grid" onSubmit={create}>
-        <label className="field"><span>Name</span>
-          <input className="input" required value={form.name} placeholder="No scans"
-            onChange={(e) => setForm({ ...form, name: e.target.value })} />
-        </label>
-        <label className="field"><span>Must contain (any of)</span>
-          <input className="input" value={form.required} placeholder="epub, retail"
-            onChange={(e) => setForm({ ...form, required: e.target.value })} />
-        </label>
-        <label className="field"><span>Must not contain</span>
-          <input className="input" value={form.excluded} placeholder="scan, german"
-            onChange={(e) => setForm({ ...form, excluded: e.target.value })} />
-        </label>
-        <label className="field"><span>Preferred (score)</span>
-          <input className="input" value={form.preferred} placeholder="retail:25, illustrated"
-            onChange={(e) => setForm({ ...form, preferred: e.target.value })} />
-        </label>
-        <div className="form-actions field-full">
-          <button className="btn btn-primary" type="submit" disabled={saving}>
-            {saving ? 'Saving…' : 'Add profile'}
+      <div className="tile-grid">
+        {(data || []).map((profile) => (
+          <button key={profile.id} type="button" className="profile-tile" onClick={() => setEditing(profile)}>
+            <strong>{profile.name}</strong>
+            <span className="tile-chips">
+              <span className="chip">{profile.enabled ? 'Enabled' : 'Off'}</span>
+              {profile.required.slice(0, 2).map((term) => <span key={term} className="chip">{term}</span>)}
+            </span>
           </button>
-        </div>
-      </form>
+        ))}
+        <button type="button" className="profile-tile profile-tile-add" onClick={() => setEditing('new')}>+</button>
+      </div>
+      {editing && <ReleaseProfileModal profile={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </section>
+  );
+}
+
+function ReleaseProfileModal({ profile, onClose, onSaved }: {
+  profile: ReleaseProfile | null; onClose: () => void; onSaved: () => void;
+}) {
+  const [name, setName] = useState(profile?.name || '');
+  const [required, setRequired] = useState((profile?.required || []).join(', '));
+  const [excluded, setExcluded] = useState((profile?.excluded || []).join(', '));
+  const [preferred, setPreferred] = useState((profile?.preferred || []).join(', '));
+  const [enabled, setEnabled] = useState(profile?.enabled ?? true);
+  const terms = (value: string) => value.split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
+  const save = async () => {
+    const body = { name, required: terms(required), excluded: terms(excluded), preferred: terms(preferred), enabled };
+    try {
+      if (profile) await api.updateReleaseProfile(profile.id, body);
+      else await api.createReleaseProfile(body);
+      toast('Release profile saved', 'success');
+      onSaved();
+      onClose();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+  return (
+    <Modal title={profile ? 'Edit Release Profile' : 'Add Release Profile'} onClose={onClose}
+      footer={<>
+        {profile && <button className="btn btn-danger-ghost" type="button" onClick={async () => { await api.deleteReleaseProfile(profile.id); onSaved(); onClose(); }}>Delete</button>}
+        <span className="modal-spacer" />
+        <button className="btn" type="button" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" type="button" onClick={save}>Save</button>
+      </>}>
+      <label className="field"><span>Name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
+      <label className="field"><span>Must contain (any of)</span><input className="input" value={required} onChange={(e) => setRequired(e.target.value)} placeholder="epub, retail" /></label>
+      <label className="field"><span>Must not contain</span><input className="input" value={excluded} onChange={(e) => setExcluded(e.target.value)} placeholder="scan, german" /></label>
+      <label className="field"><span>Preferred (score)</span><input className="input" value={preferred} onChange={(e) => setPreferred(e.target.value)} placeholder="retail:25, illustrated" /></label>
+      <label className="field checkline"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /><span>Enabled</span></label>
+    </Modal>
   );
 }
 
@@ -923,6 +991,7 @@ function NotificationTargets() {
   const targets = useApi(() => api.notificationTargets(), []);
   const types = useApi(() => api.notificationTypes(), []);
   const [form, setForm] = useState({ name: '', type: 'gotify', url: '', token: '', events: '*', enabled: true });
+  const [tagIds, setTagIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
 
   const chosen = (types.data || []).find((entry: NotificationType) => entry.type === form.type);
@@ -931,8 +1000,10 @@ function NotificationTargets() {
     event.preventDefault();
     setSaving(true);
     try {
-      await api.createNotificationTarget(form);
+      const saved = await api.createNotificationTarget(form);
+      if (saved.id) await api.setEntityTags('notification', saved.id, tagIds);
       setForm({ name: '', type: 'gotify', url: '', token: '', events: '*', enabled: true });
+      setTagIds([]);
       toast('Notification added', 'success');
       targets.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
@@ -1001,6 +1072,7 @@ function NotificationTargets() {
           <input className="input" value={form.events} onChange={(e) => setForm({ ...form, events: e.target.value })} placeholder="* or imported,downloadFailed" />
         </label>
         <p className="muted small field-full">{chosen?.hint}</p>
+        <TagPicker entity="notification" value={tagIds} onChange={setTagIds} />
         <div className="form-actions">
           <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : '+ Add notification'}</button>
         </div>
@@ -1096,6 +1168,9 @@ function PathMappings() {
  * Library and adds the ones that are new.
  */
 function ImportLists() {
+  const sources = useApi(() => api.importSources(), []);
+  const [listForm, setListForm] = useState({ name: '', url: '', kind: 'csv' as 'csv' | 'rss', intervalHours: '24' });
+  const [syncing, setSyncing] = useState(0);
   const [csv, setCsv] = useState('');
   const [preview, setPreview] = useState<ImportListPreview | null>(null);
   const [result, setResult] = useState<ImportListResult | null>(null);
@@ -1139,11 +1214,79 @@ function ImportLists() {
     finally { setBusy(''); }
   };
 
+  const saveSource = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy('save');
+    try {
+      await api.createImportSource({
+        name: listForm.name,
+        url: listForm.url,
+        kind: listForm.kind,
+        intervalHours: Number(listForm.intervalHours) || 24,
+        monitored: monitor,
+      });
+      setListForm({ name: '', url: '', kind: listForm.kind, intervalHours: listForm.intervalHours });
+      sources.reload();
+      toast('List saved. It will be fetched on its interval.', 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const syncSource = async (source: ImportSource) => {
+    setSyncing(source.id);
+    try {
+      const data = await api.syncImportSource(source.id);
+      toast(`Added ${data.added} from ${source.name}`, data.added ? 'success' : 'info');
+      sources.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSyncing(0); }
+  };
+
   const rows = (result?.items ?? preview?.items ?? []) as (ImportListPreviewItem & { error?: string })[];
 
   return (
     <section className="panel">
       <h2>Import lists</h2>
+      <form className="form-grid" onSubmit={saveSource}>
+        <label className="field"><span>Name</span>
+          <input className="input" required value={listForm.name} onChange={(e) => setListForm({ ...listForm, name: e.target.value })} placeholder="Want to read" />
+        </label>
+        <label className="field"><span>URL</span>
+          <input className="input" required type="url" value={listForm.url} onChange={(e) => setListForm({ ...listForm, url: e.target.value })} placeholder="https://example.com/shelf.csv" />
+        </label>
+        <label className="field"><span>Kind</span>
+          <select className="input" value={listForm.kind} onChange={(e) => setListForm({ ...listForm, kind: e.target.value as 'csv' | 'rss' })}>
+            <option value="csv">CSV export</option>
+            <option value="rss">RSS or Atom feed</option>
+          </select>
+        </label>
+        <label className="field"><span>Check every (hours)</span>
+          <input className="input" type="number" min={1} max={168} value={listForm.intervalHours}
+            onChange={(e) => setListForm({ ...listForm, intervalHours: e.target.value })} />
+        </label>
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={!!busy}>Save list</button>
+        </div>
+      </form>
+      {(sources.data || []).length > 0 && (
+        <table className="table">
+          <tbody>
+            {(sources.data || []).map((source) => (
+              <tr key={source.id}>
+                <td>{source.name}<div className="muted small">{source.kind} · {source.url}</div>
+                  {source.last_error && <div className="muted small">{source.last_error}</div>}
+                </td>
+                <td className="row-actions">
+                  <button className="btn btn-sm" type="button" disabled={syncing === source.id} onClick={() => syncSource(source)}>
+                    {syncing === source.id ? 'Fetching…' : 'Fetch now'}
+                  </button>
+                  <button className="btn btn-sm" type="button" onClick={() => api.deleteImportSource(source.id).then(() => sources.reload())}>Remove</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       <p className="muted small">
         Paste a Goodreads or StoryGraph CSV export, or choose the file, to add a shelf as wanted books.
         Preview changes nothing; Import looks each row up on Open Library and adds the ones that are new.
@@ -1208,6 +1351,137 @@ function ImportLists() {
           {rows.length > 100 && <p className="muted small">Showing the first 100 of {rows.length} rows.</p>}
         </div>
       )}
+    </section>
+  );
+}
+
+function TagsSettings() {
+  const tags = useApi(() => api.tags(), []);
+  const [name, setName] = useState('');
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    try {
+      await api.createTag(name.trim());
+      setName('');
+      tags.reload();
+      toast('Tag added', 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+  return (
+    <section className="panel">
+      <h2>Tags</h2>
+      <p className="muted small">Assign tags to authors and books. An indexer, download client, notification or release profile that has tags applies only to books sharing one of them.</p>
+      <form className="search-row" onSubmit={create}>
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="New tag" />
+        <button className="btn btn-primary" type="submit">Add tag</button>
+      </form>
+      <div className="import-file-meta">
+        {(tags.data || []).map((tag) => (
+          <button key={tag.id} className="btn btn-sm" type="button" onClick={async () => { await api.deleteTag(tag.id); tags.reload(); }}>{tag.name} ×</button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function MetadataProfiles() {
+  const profiles = useApi(() => api.metadataProfiles(), []);
+  const [editing, setEditing] = useState<MetadataProfile | null>(null);
+  const add = async () => {
+    try {
+      const created = await api.createMetadataProfile({ name: `Metadata ${(profiles.data || []).length + 1}`, minPages: 0, languages: '' });
+      profiles.reload();
+      setEditing(created);
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+  return (
+    <section className="panel">
+      <h2>Metadata profiles</h2>
+      <p className="muted small">Which catalogue books are worth adding when an author is refreshed. A manual search can still find a book these would hide.</p>
+      <div className="tile-grid">
+        {(profiles.data || []).map((profile) => (
+          <button key={profile.id} type="button" className="profile-tile" onClick={() => setEditing(profile)}>
+            <strong>{profile.name}</strong>
+            <span className="tile-chips">
+              <span className="chip">{profile.media_type === 'audiobook' ? 'Audiobook' : 'E-book'}</span>
+              <span className="chip">{profile.min_pages || 0} pages</span>
+              <span className="chip">{profile.languages || 'any language'}</span>
+            </span>
+          </button>
+        ))}
+        <button type="button" className="profile-tile profile-tile-add" onClick={add}>+</button>
+      </div>
+      {editing && <MetadataProfileModal profile={editing} onClose={() => setEditing(null)} onSaved={() => profiles.reload()} />}
+    </section>
+  );
+}
+
+function CustomFormats() {
+  const formats = useApi(() => api.customFormats(), []);
+  const [editing, setEditing] = useState<{ id: number; name: string; media_type: string; conditions: { type: string; pattern: string }[] } | null>(null);
+  const [adding, setAdding] = useState(false);
+  return (
+    <section className="panel">
+      <h2>Custom formats</h2>
+      <p className="muted small">Conditions such as a narrator, a dramatized release, or a title pattern. Quality profiles give each one a score.</p>
+      <div className="tile-grid">
+        {(formats.data || []).map((format) => (
+          <button key={format.id} type="button" className="profile-tile" onClick={() => setEditing(format)}>
+            <strong>{format.name}</strong>
+            <span className="tile-chips">
+              <span className="chip">{format.conditions?.[0]?.type || 'condition'}</span>
+            </span>
+          </button>
+        ))}
+        <button type="button" className="profile-tile profile-tile-add" onClick={() => setAdding(true)}>+</button>
+      </div>
+      {(adding || editing) && (
+        <CustomFormatModal format={editing || undefined} onClose={() => { setAdding(false); setEditing(null); formats.reload(); }} />
+      )}
+    </section>
+  );
+}
+
+function CalibreSettings() {
+  const settings = useApi(() => api.settings(), []);
+  const [url, setUrl] = useState('');
+  const [library, setLibrary] = useState('');
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    if (!settings.data) return;
+    setUrl(settings.data.calibreUrl || '');
+    setLibrary(settings.data.calibreLibrary || '');
+    setEnabled(settings.data.calibreEnabled === 'true');
+  }, [settings.data]);
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    try {
+      await api.updateSettings({
+        calibreEnabled: enabled ? 'true' : 'false',
+        calibreUrl: url,
+        calibreLibrary: library,
+      });
+      toast('Calibre settings saved', 'success');
+      settings.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+  const test = async () => {
+    const result = await api.testCalibre();
+    toast(result.message, result.ok ? 'success' : 'error');
+  };
+  return (
+    <section className="panel">
+      <h2>Calibre</h2>
+      <p className="muted small">Optional. File metadata is written from Media Management whether or not Calibre is on. Turn this on only to also push a copy to a Calibre content server or a calibredb library.</p>
+      <form className="form-grid" onSubmit={save}>
+        <label className="field checkline"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /><span>Enable Calibre</span></label>
+        <label className="field"><span>Content Server URL</span><input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://127.0.0.1:8080" /></label>
+        <label className="field"><span>calibredb library path</span><input className="input" value={library} onChange={(e) => setLibrary(e.target.value)} placeholder="/entertainment/calibre" /></label>
+        <div className="form-actions">
+          <button className="btn" type="button" onClick={test}>Test connection</button>
+          <button className="btn btn-primary" type="submit">Save</button>
+        </div>
+      </form>
     </section>
   );
 }

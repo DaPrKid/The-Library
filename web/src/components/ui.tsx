@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { coverPlan, coverStep } from '../lib/coverPlan.js';
 
 /** Minimal data hook: fetch on mount and expose a reload function. */
 export function useApi<T>(loader: () => Promise<T>, deps: unknown[] = []) {
@@ -26,6 +27,20 @@ export function useApi<T>(loader: () => Promise<T>, deps: unknown[] = []) {
 
   useEffect(() => reload(), [reload]);
   return { data, error, loading, reload, setData: update };
+}
+
+/** Reload after a library write, and keep reloading while a background catalogue job is still running. */
+export function useLiveLibrary(reload: () => void, pending = false) {
+  useEffect(() => {
+    const onChange = () => reload();
+    window.addEventListener('shelfarr:library-changed', onChange);
+    return () => window.removeEventListener('shelfarr:library-changed', onChange);
+  }, [reload]);
+  useEffect(() => {
+    if (!pending) return undefined;
+    const timer = setInterval(() => reload(), 2000);
+    return () => clearInterval(timer);
+  }, [pending, reload]);
 }
 
 // ---------------- toasts ----------------
@@ -137,13 +152,51 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
   );
 }
 
-export function Cover({ url, title, size = 'md' }: { url?: string; title: string; size?: 'sm' | 'md' | 'lg' }) {
-  const [failed, setFailed] = useState(false);
-  const initials = title.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
-  if (url && !failed) {
-    return <img className={`cover cover-${size}`} src={url} alt="" loading="lazy" onError={() => setFailed(true)} />;
+export function Cover({ url, bookId, title, size = 'md' }: {
+  url?: string; bookId?: number; title: string; size?: 'sm' | 'md' | 'lg';
+}) {
+  const plan = coverPlan({ bookId, url });
+  const planKey = plan.join('\n');
+  const [stage, setStage] = useState(0);
+  const [seen, setSeen] = useState(planKey);
+  const [ready, setReady] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
+  if (seen !== planKey) {
+    const step = coverStep(plan, stage, { previousPlan: seen.split('\n').filter(Boolean) });
+    setSeen(planKey);
+    setReady(false);
+    if (step.index !== stage) setStage(step.index);
   }
-  return <div className={`cover cover-${size} cover-fallback`}>{initials || '?'}</div>;
+  const src = plan[stage];
+  // A cached image can finish before this effect, and then onLoad never fires
+  // again. complete + naturalWidth catches that instead of leaving NO COVER up.
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) setReady(true);
+  }, [src]);
+  const placeholder = (
+    <div className={`cover cover-${size} cover-fallback`} role="img" aria-label={`No cover for ${title}`}>No cover</div>
+  );
+  if (!src) return placeholder;
+  return (
+    <div className={`cover-frame cover-${size}`}>
+      {placeholder}
+      <img
+        key={src}
+        ref={imgRef}
+        className={`cover cover-${size} cover-photo${ready ? '' : ' is-pending'}`}
+        src={src}
+        alt={`Cover of ${title}`}
+        onLoad={(event) => {
+          if (event.currentTarget.naturalWidth > 0) setReady(true);
+        }}
+        onError={() => {
+          setReady(false);
+          setStage((current) => coverStep(plan, current, { failed: true }).index);
+        }}
+      />
+    </div>
+  );
 }
 
 export function Spinner() {
@@ -152,4 +205,24 @@ export function Spinner() {
 
 export function Loading({ label = 'Loading…' }: { label?: string }) {
   return <div className="loading"><Spinner /><span>{label}</span></div>;
+}
+
+/** Long catalogue prose, collapsed at a sentence boundary until asked for. */
+export function Prose({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const limit = 720;
+  const long = text.length > limit + 80;
+  const shown = !long || open
+    ? text
+    : `${text.slice(0, limit).replace(/\s+\S*$/, '').trim()}…`;
+  return (
+    <div className="prose">
+      <p>{shown}</p>
+      {long && (
+        <button type="button" className="btn btn-sm" onClick={() => setOpen((value) => !value)}>
+          {open ? 'less' : 'more'}
+        </button>
+      )}
+    </div>
+  );
 }

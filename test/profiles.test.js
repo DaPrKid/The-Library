@@ -26,10 +26,13 @@ const addBook = (authorId, title, { releaseDate = null, monitored = 1 } = {}) =>
 
 test('the seeded profile follows the global format settings', () => {
   const profiles = quality.listProfiles();
-  assert.equal(profiles.length, 1);
-  assert.deepEqual(profiles[0].formats, ['epub', 'mobi', 'azw3', 'pdf']);
-  assert.equal(profiles[0].is_default, true);
+  const ebooks = profiles.find((profile) => profile.media_type === 'ebook' && profile.is_default);
+  const audio = profiles.find((profile) => profile.media_type === 'audiobook');
+  assert.ok(ebooks);
+  assert.ok(audio);
+  assert.deepEqual(ebooks.formats, ['epub', 'mobi', 'azw3', 'pdf']);
   assert.equal(quality.cutoffFormatOf(quality.defaultProfile()), 'epub');
+  assert.deepEqual(audio.formats, ['m4b', 'mp3', 'm4a', 'flac', 'ogg', 'opus']);
 });
 
 test('a book profile beats the author profile and the default', () => {

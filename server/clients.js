@@ -190,7 +190,11 @@ const sabnzbd = {
 
   async remove(item, client) {
     if (!item.download_id || item.download_id === 'pending') return;
-    await safeFetch(sabUrl(client, { mode: 'queue', name: 'delete', del_files: '1', value: item.download_id })).catch(() => {});
+    // A failed job is usually already in history, so both lists are cleared and
+    // the files SABnzbd kept for it go with them.
+    const value = item.download_id;
+    await safeFetch(sabUrl(client, { mode: 'queue', name: 'delete', del_files: '1', value })).catch(() => {});
+    await safeFetch(sabUrl(client, { mode: 'history', name: 'delete', del_files: '1', value })).catch(() => {});
   },
 };
 

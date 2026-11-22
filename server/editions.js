@@ -32,11 +32,8 @@ const yearOf = (value) => {
 };
 
 const coverOf = (edition) => {
-  if (edition?.covers?.length && edition.covers[0] > 0) {
-    return `https://covers.openlibrary.org/b/id/${edition.covers[0]}-L.jpg`;
-  }
-  const isbn = isbnOf(edition);
-  return isbn ? `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg` : '';
+  const coverId = Array.isArray(edition?.covers) ? edition.covers.find((c) => Number(c) > 0) : null;
+  return coverId ? `https://covers.openlibrary.org/b/id/${coverId}-L.jpg` : '';
 };
 
 /** The work key Shelfarr stores is already an Open Library path. */

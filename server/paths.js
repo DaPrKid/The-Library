@@ -5,7 +5,8 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { all, getSettings } from './db.js';
+import { getSettings } from './db.js';
+import { rootPathFor } from './roots.js';
 
 export const BOOK_EXTENSIONS = ['.epub', '.mobi', '.azw3', '.pdf', '.cbz'];
 // Audiobooks are a folder of tracks as often as a single file, so every track
@@ -23,16 +24,7 @@ export const isAudioFile = (file) => AUDIO_EXTENSIONS.includes(path.extname(file
  * an install that never created a second root keeps working.
  */
 export function libraryRoot(book, author) {
-  const roots = all('SELECT * FROM root_folders ORDER BY is_default DESC, id ASC');
-  const byId = (id) => (id ? roots.find((row) => row.id === Number(id)) : null);
-  const direct = byId(book?.root_folder_id) || byId(author?.root_folder_id);
-  if (direct) return direct.path;
-
-  const wanted = book?.media_type === 'audiobook' ? 'audiobook' : 'ebook';
-  const match = roots.find((row) => row.media_type === wanted && row.is_default)
-    || roots.find((row) => row.media_type === wanted)
-    || roots[0];
-  return match?.path || getSettings().rootFolder;
+  return rootPathFor(book, author) || getSettings().rootFolder;
 }
 
 /** Strips characters that are invalid on Windows/SMB shares and trims trailing dots. */

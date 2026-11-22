@@ -11,12 +11,18 @@ export const FALLBACK_FORMATS = 'epub,mobi,azw3,pdf';
 export const splitFormats = (value) => String(value || '')
   .split(',').map((format) => format.trim().toLowerCase()).filter(Boolean);
 
-const shape = (row) => (row ? {
-  ...row,
-  formats: splitFormats(row.formats),
-  upgrade_allowed: !!row.upgrade_allowed,
-  is_default: !!row.is_default,
-} : null);
+const shape = (row) => {
+  if (!row) return null;
+  let details = {};
+  try { details = row.details ? JSON.parse(row.details) : {}; } catch { details = {}; }
+  return {
+    ...row,
+    formats: splitFormats(row.formats),
+    upgrade_allowed: !!row.upgrade_allowed,
+    is_default: !!row.is_default,
+    details,
+  };
+};
 
 export function listProfiles() {
   return all('SELECT * FROM quality_profiles ORDER BY is_default DESC, name COLLATE NOCASE').map(shape);
@@ -33,11 +39,36 @@ export function defaultProfile() {
     || shape(get('SELECT * FROM quality_profiles ORDER BY id LIMIT 1'));
 }
 
-/** The profile in force for a book: its own, its author's, then the default. */
+const AUDIO_FORMATS = new Set(['mp3', 'm4b', 'm4a', 'flac', 'ogg', 'opus']);
+
+/** True when a profile lists at least one format of this shelf. */
+export function profileFitsMedia(profile, mediaType = 'ebook') {
+  const formats = profile?.formats || [];
+  const audio = formats.some((format) => AUDIO_FORMATS.has(format));
+  return mediaType === 'audiobook' ? audio : formats.some((format) => !AUDIO_FORMATS.has(format));
+}
+
+/** The default profile for one shelf. Ebook stays the install-wide default. */
+export function profileForMedia(mediaType = 'ebook') {
+  const wanted = mediaType === 'audiobook' ? 'audiobook' : 'ebook';
+  return shape(get(
+    'SELECT * FROM quality_profiles WHERE media_type = ? ORDER BY is_default DESC, id LIMIT 1',
+    wanted
+  )) || (wanted === 'ebook' ? defaultProfile() : null);
+}
+
+/**
+ * The profile in force for a book. A profile set on the book itself always wins.
+ * An author profile is used only when it lists formats for this shelf, so an
+ * ebook profile does not hide every audiobook of that author.
+ */
 export function profileFor({ book = null, author = null } = {}) {
-  return findProfile(book?.quality_profile_id)
-    || findProfile(author?.quality_profile_id)
-    || defaultProfile();
+  const media = book?.media_type === 'audiobook' ? 'audiobook' : 'ebook';
+  const own = findProfile(book?.quality_profile_id);
+  if (own) return own;
+  const inherited = findProfile(author?.quality_profile_id);
+  if (inherited && profileFitsMedia(inherited, media)) return inherited;
+  return profileForMedia(media) || inherited || defaultProfile();
 }
 
 /** Ordered format list, falling back to the global settings when there is none. */
@@ -103,12 +134,14 @@ export function updateProfile(id, patch = {}) {
   const isDefault = patch.isDefault === undefined ? profile.is_default : !!patch.isDefault;
   if (isDefault) run('UPDATE quality_profiles SET is_default = 0');
 
-  run('UPDATE quality_profiles SET name = ?, formats = ?, cutoff = ?, upgrade_allowed = ?, is_default = ? WHERE id = ?',
+  const details = patch.details === undefined ? JSON.stringify(profile.details || {}) : JSON.stringify(patch.details);
+  run('UPDATE quality_profiles SET name = ?, formats = ?, cutoff = ?, upgrade_allowed = ?, is_default = ?, details = ? WHERE id = ?',
     String(patch.name ?? profile.name).trim() || profile.name,
     formats.join(','),
     cutoff,
     (patch.upgradeAllowed === undefined ? profile.upgrade_allowed : !!patch.upgradeAllowed) ? 1 : 0,
     isDefault ? 1 : 0,
+    details,
     profile.id);
   return findProfile(profile.id);
 }

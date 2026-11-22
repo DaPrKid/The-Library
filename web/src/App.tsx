@@ -1,4 +1,6 @@
+import { useEffect } from 'react';
 import { NavLink, Route, Routes } from 'react-router-dom';
+import { HeaderSearch } from './components/HeaderSearch';
 import { api } from './lib/api';
 import { ToastHost, useApi } from './components/ui';
 import Library from './pages/Library';
@@ -20,6 +22,11 @@ const nav = [
 export default function App() {
   const health = useApi(() => api.health(), []);
   const me = useApi(() => api.me(), []);
+  useEffect(() => {
+    const refresh = () => health.reload();
+    window.addEventListener('shelfarr:library-changed', refresh);
+    return () => window.removeEventListener('shelfarr:library-changed', refresh);
+  }, [health.reload]);
   const counts = health.data?.counts;
   const username = me.data?.user.username;
   const role = me.data?.user.role;
@@ -29,7 +36,7 @@ export default function App() {
 
   return (
     <div className="shell">
-      <aside className="sidebar">
+      <aside className="sidebar" aria-label="Primary">
         <div className="brand">
           <div className="brand-mark">S</div>
           <div>
@@ -51,7 +58,7 @@ export default function App() {
 
         <div className="sidebar-footer">
           <div className="stat"><span className="stat-value">{counts?.authors ?? '—'}</span><span className="stat-label">authors</span></div>
-          <div className="stat"><span className="stat-value">{counts?.books ?? '—'}</span><span className="stat-label">books</span></div>
+          <div className="stat"><span className="stat-value">{counts?.books ?? '—'}</span><span className="stat-label">on shelf</span></div>
           <div className="stat"><span className="stat-value">{counts?.files ?? '—'}</span><span className="stat-label">files</span></div>
           <div className="account">
             <span className="account-name" title={username ?? ''}>{username ?? 'Signed in'}</span>
@@ -64,6 +71,11 @@ export default function App() {
       </aside>
 
       <main className="main">
+        <header className="app-bar">
+          <div className="app-bar-side" />
+          <HeaderSearch />
+          <div className="app-bar-side" />
+        </header>
         <Routes>
           <Route path="/" element={<Library />} />
           <Route path="/author/:id" element={<AuthorPage />} />

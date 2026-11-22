@@ -49,7 +49,7 @@ export default function Calendar() {
                 <div className="calendar-books">
                   {day.books.map((book: any) => (
                     <Link key={book.id} to={`/book/${book.id}`} className="calendar-book">
-                      <Cover url={book.cover_url} title={book.title} size="sm" />
+                      <Cover bookId={book.id} url={book.cover_url} title={book.title} size="sm" />
                       <div className="calendar-book-info">
                         <div className="link-strong">{book.title}</div>
                         <div className="muted small">{book.author_name}{book.release_date ? ` · ${yearOf(book.release_date)}` : ''}</div>

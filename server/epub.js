@@ -91,6 +91,31 @@ function stripFields(metadata, meta = {}) {
   return drop.reduce((text, pattern) => text.replace(pattern, ''), metadata);
 }
 
+/** Bytes of the cover image already stored in an EPUB, or null. */
+export function readEpubCover(filePath) {
+  let files;
+  try {
+    files = unzipSync(new Uint8Array(fs.readFileSync(filePath)));
+  } catch {
+    return null;
+  }
+  if (files['META-INF/encryption.xml']) return null;
+  let opfPath;
+  try {
+    opfPath = packagePath(files);
+  } catch {
+    return null;
+  }
+  const opfDir = path.posix.dirname(opfPath) === '.' ? '' : path.posix.dirname(opfPath);
+  const opf = decodeText(files[opfPath]);
+  const manifest = /<manifest\b[^>]*>([\s\S]*?)<\/manifest>/i.exec(opf)?.[1] || '';
+  const cover = findCover(files, manifest, opfDir);
+  if (!cover?.exists) return null;
+  const bytes = files[cover.file];
+  if (!bytes?.length) return null;
+  return { bytes: Buffer.from(bytes), mime: cover.mediaType || 'image/jpeg' };
+}
+
 /** Locates the existing cover image, if the package already has one. */
 function findCover(files, manifest, opfDir) {
   const byProperty = /<item\b[^>]*properties="[^"]*cover-image[^"]*"[^>]*>/i.exec(manifest);
@@ -236,10 +261,14 @@ export function writeEpubMetadata(filePath, meta = {}, cover = null) {
   }
   const zipped = zipSync(archive, { level: 6 });
 
+  const previous = fs.statSync(filePath).mtime;
   const temp = `${filePath}.shelfarr-tmp`;
   fs.writeFileSync(temp, zipped);
   try {
+    const check = unzipSync(fs.readFileSync(temp));
+    if (!packagePath(check)) throw new Error('rewritten EPUB has no package document');
     fs.renameSync(temp, filePath);
+    fs.utimesSync(filePath, previous, previous);
   } catch (err) {
     fs.rmSync(temp, { force: true });
     throw err;

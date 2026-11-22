@@ -1,17 +1,26 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ManualImport } from './Library';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
-import type { Book, MatchCandidate } from '../lib/api';
-import { Cover, Loading, Modal, StatusBadge, Toggle, toast, useApi } from '../components/ui';
+import type { Book, BookFile, MatchCandidate } from '../lib/api';
+import { Cover, Loading, Modal, Prose, StatusBadge, toast, useApi, useLiveLibrary } from '../components/ui';
+import { Action, ActionBar } from '../components/ActionBar';
 import { ReleaseSearch } from '../components/AddAuthor';
+import { bookDetailPanels } from '../lib/bookPanels.js';
+import { bySeriesPosition, seriesHeading, seriesPositionLabel, volumeTitle } from '../lib/seriesGroups.js';
+import { dedupeWorks, isCollection } from '../../../server/lib/works.js';
 
 export default function BookPage() {
   const { id } = useParams();
-  const { data, error, loading, reload } = useApi(() => api.book(id!), [id]);
-  const [searching, setSearching] = useState(false);
+  const { data, error, loading, reload, setData } = useApi(() => api.book(id!), [id]);
+  const navigate = useNavigate();
+  const [tab, setTab] = useState<'history' | 'search' | 'matching' | 'files'>('history');
   const [editing, setEditing] = useState(false);
-  const [matching, setMatching] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [preview, setPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const history = useApi(() => api.history(), []);
+  const shelf = useApi(() => api.books(), []);
 
   const toggleMonitor = async () => {
     if (!data) return;
@@ -26,9 +35,9 @@ export default function BookPage() {
     if (!data) return;
     setBusy(true);
     try {
-      await api.refreshBook(data.id);
-      toast('Details refreshed', 'success');
-      reload();
+      const updated = await api.refreshBook(data.id);
+      setData(updated);
+      toast(updated.refreshWarning || 'Details refreshed', updated.refreshWarning ? 'info' : 'success');
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(false); }
   };
@@ -66,14 +75,23 @@ export default function BookPage() {
     finally { setBusy(false); }
   };
 
-  if (loading) return <div className="page"><Loading /></div>;
-  if (error) return <div className="page"><div className="alert alert-error">{error}</div></div>;
+  const detailsPending = data?.enrichment_status === 'pending' || data?.author_enrichment_status === 'pending';
+  useLiveLibrary(reload, !!detailsPending);
+
+  if (loading && !data) return <div className="page"><Loading /></div>;
+  if (error && !data) return <div className="page"><div className="alert alert-error">{error}</div></div>;
   if (!data) return null;
 
   const status = data.hasFile ? 'available' : data.status;
   const locked = !!data.metadata_locked;
   const format = (data.file?.format || '').toLowerCase();
   const canSend = data.hasFile && (format === 'epub' || format === 'pdf');
+
+  const neighbors = (shelf.data || []).filter((book) => book.author_id === data.author_id);
+  const index = neighbors.findIndex((book) => book.id === data.id);
+  const previous = index > 0 ? neighbors[index - 1] : null;
+  const following = index >= 0 && index < neighbors.length - 1 ? neighbors[index + 1] : null;
+  const bookHistory = (history.data || []).filter((item) => item.book_id === data.id);
 
   return (
     <div className="page">
@@ -83,75 +101,110 @@ export default function BookPage() {
         <span>{data.title}</span>
       </nav>
 
-      <header className="book-detail">
-        <Cover url={data.cover_url} title={data.title} size="lg" />
-        <div className="book-detail-info">
+      <div className="command-row">
+        <ActionBar
+          extra={<>
+            <Action label="Rename" icon="rename" disabled={busy || !data.hasFile} onClick={async () => {
+              if (!data.hasFile) { toast('No file to rename yet', 'info'); return; }
+              const result = await api.organizeBook(data.id, true);
+              setPreview(`${result.from} → ${result.to}`);
+            }} />
+            <Action label="Import" icon="import" onClick={() => setImporting(true)} />
+            {data.hasFile && <Action label="Move" icon="files" disabled={busy} onClick={organize} />}
+            {data.hasFile && <Action label="Tags" icon="tag" disabled={busy} onClick={async () => {
+              setBusy(true);
+              try {
+                const result = await api.embedBook(data.id);
+                toast(result.embedded ? 'Metadata written to the file' : (result.reason || 'Nothing was written'), result.embedded ? 'success' : 'error');
+                reload();
+              } catch (err) { toast((err as Error).message, 'error'); }
+              finally { setBusy(false); }
+            }} />}
+            {canSend && <Action label="Kindle" icon="book" disabled={busy} onClick={sendToKindle} />}
+          </>}
+        >
+          <Action label="Search" icon="search" pressed={tab === 'search'} onClick={() => setTab('search')} />
+          <Action label={data.monitored ? 'Monitored' : 'Monitor'} icon="monitor" pressed={data.monitored} onClick={toggleMonitor} />
+          <Action label="Edit" icon="edit" pressed={editing} onClick={() => setEditing((open) => !open)} />
+          <Action label="Delete" icon="trash" disabled={busy} onClick={async () => {
+            if (!confirm(`Remove “${data.title}” from the library?`)) return;
+            await api.deleteBook(data.id, false);
+            navigate(`/author/${data.author_id}`);
+          }} />
+          <span className="action-divider" />
+          <Action label="Refresh" icon="refresh" disabled={busy} onClick={fetchDetails} />
+        </ActionBar>
+        <span className="nav-arrows">
+          <button type="button" className="btn icon-btn" aria-label="Previous book" disabled={!previous} onClick={() => previous && navigate(`/book/${previous.id}`)}>←</button>
+          <button type="button" className="btn icon-btn" aria-label="Author" onClick={() => navigate(`/author/${data.author_id}`)}>↑</button>
+          <button type="button" className="btn icon-btn" aria-label="Next book" disabled={!following} onClick={() => following && navigate(`/book/${following.id}`)}>→</button>
+        </span>
+      </div>
+
+      <header className="hero-card book-detail">
+        {data.cover_url && <div className="hero-backdrop" style={{ backgroundImage: `url(${data.cover_url})` }} />}
+        <div className="hero-shade" />
+        <Cover bookId={data.id} url={data.cover_url} title={data.title} size="lg" />
+        <div className="book-detail-info hero-copy">
           <h1>{data.title}</h1>
           <div className="book-detail-sub">
             <Link to={`/author/${data.author_id}`} className="link-strong">{data.author_name}</Link>
-            {data.release_date && <span>· {yearOf(data.release_date)}</span>}
-            {data.series && <span>· {data.series}{data.series_index ? ` #${data.series_index}` : ''}</span>}
+            {data.page_count ? <span>· {data.page_count} pages</span> : null}
+            {data.popularity ? <span>· {data.popularity.toFixed(1)}</span> : null}
+          </div>
+          <div className="chip-row">
+            <span className="chip">{data.media_type === 'audiobook' ? 'Audiobook' : 'E-book'}</span>
+            <span className="chip">{data.release_date ? formatDate(data.release_date) : 'No date'}</span>
+            <span className="chip">{data.hasFile ? formatBytes(data.file_size) : '0 B'}</span>
+            <span className="chip">{data.monitored ? 'Monitored' : 'Not monitored'}</span>
             <StatusBadge status={status} />
-            {locked && <span className="chip" title="Refreshes will not overwrite your edits">Edited</span>}
+            {locked && <span className="chip">Edited</span>}
           </div>
-          <div className="book-detail-actions">
-            <button className="btn btn-sm" onClick={() => setSearching(true)}>Search releases</button>
-            <button className="btn btn-sm" onClick={() => setEditing(true)}>Edit details</button>
-            <button className="btn btn-sm btn-ghost" onClick={() => setMatching(true)}>Fix match</button>
-            <button className="btn btn-sm btn-ghost" onClick={fetchDetails} disabled={busy}>Refresh</button>
-            {data.hasFile && (
-              <button className="btn btn-sm btn-ghost" onClick={organize} disabled={busy}>Organise file</button>
-            )}
-            {canSend && (
-              <button className="btn btn-sm btn-ghost" onClick={sendToKindle} disabled={busy}>Send to Kindle</button>
-            )}
-            {data.hasFile && <a className="btn btn-sm btn-ghost" href={bookFileUrl(data.id)}>Download file</a>}
-            {data.hasFile && (
-              <button className="btn btn-sm btn-danger-ghost" onClick={removeFile} disabled={busy}>Delete file</button>
-            )}
-            <label className="switchline">
-              <Toggle checked={data.monitored} onChange={toggleMonitor} label="Monitor book" />
-              <span className="small muted">{data.monitored ? 'Monitored' : 'Unmonitored'}</span>
-            </label>
-          </div>
+            {data.enrichment_status === 'pending' && <span className="chip">Updating details…</span>}
+            {data.overview
+              ? <Prose text={data.overview} />
+              : <p className="muted small">{data.enrichment_status === 'pending' ? 'Loading description…' : 'No description yet.'}</p>}
         </div>
       </header>
 
-      <div className="book-detail-body">
-        <section className="panel">
-          <h2>Overview</h2>
-          {data.overview
-            ? <p className="book-overview">{data.overview}</p>
-            : <p className="muted small">No description available for this book yet.</p>}
-        </section>
+      {preview && <p className="muted small">Rename preview: {preview}</p>}
 
-        <section className="panel">
-          <h2>Details</h2>
-          <dl className="detail-list">
-            <div><dt>Status</dt><dd><StatusBadge status={status} /></dd></div>
-            <div><dt>Released</dt><dd>{data.release_date ? formatDate(data.release_date) : '—'}</dd></div>
-            {data.series && <div><dt>Series</dt><dd>{data.series}{data.series_index ? ` #${data.series_index}` : ''}</dd></div>}
-            {data.publisher && <div><dt>Publisher</dt><dd>{data.publisher}</dd></div>}
-            {data.page_count ? <div><dt>Pages</dt><dd>{data.page_count}</dd></div> : null}
-            {data.isbn && <div><dt>ISBN</dt><dd>{data.isbn}</dd></div>}
-            {data.language && <div><dt>Language</dt><dd>{data.language}</dd></div>}
-            <div><dt>Monitored</dt><dd>{data.monitored ? 'Yes' : 'No'}</dd></div>
-            {data.file && <div><dt>Format</dt><dd>{(data.file.format || '').toUpperCase() || '—'}</dd></div>}
-            {data.file && <div><dt>Size</dt><dd>{formatBytes(data.file.size)}</dd></div>}
-            {data.file && <div><dt>Added</dt><dd>{formatDate(data.file.added_at)}</dd></div>}
-          </dl>
-          {data.file && <div className="book-file-path" title={data.file.path}>{data.file.path}</div>}
-        </section>
-
-        <BookExtras book={data} onChanged={reload} />
+      <div className="tabs">
+        <button type="button" className={tab === 'history' ? 'tab active' : 'tab'} onClick={() => setTab('history')}>History</button>
+        <button type="button" className={tab === 'search' ? 'tab active' : 'tab'} onClick={() => setTab('search')}>Search</button>
+        <button type="button" className={tab === 'matching' ? 'tab active' : 'tab'} onClick={() => setTab('matching')}>Matching</button>
+        <button type="button" className={tab === 'files' ? 'tab active' : 'tab'} onClick={() => setTab('files')}>Files ({data.hasFile ? (data.files?.length || 1) : 0})</button>
       </div>
 
-      {searching && (
-        <ReleaseSearch bookId={data.id} bookTitle={data.title}
-          onClose={() => { setSearching(false); reload(); }} />
+      {tab === 'history' && (
+        <ul className="history-list">
+          {bookHistory.length === 0 && <li className="muted small">No history for this book yet.</li>}
+          {bookHistory.map((item) => <li key={item.id}><strong>{item.event_type}</strong> <span className="muted small">{item.message}</span></li>)}
+        </ul>
       )}
-      {editing && <EditBookModal book={data} onClose={() => setEditing(false)} onSaved={reload} />}
-      {matching && <MatchModal book={data} onClose={() => setMatching(false)} onMatched={reload} />}
+      {tab === 'search' && (
+        <div>
+          <div className="library-toolbar">
+            <span className="chip">{data.media_type === 'audiobook' ? 'Audiobook' : 'E-book'}</span>
+          </div>
+          <ReleaseSearch embedded bookId={data.id} bookTitle={data.title} onClose={reload} />
+        </div>
+      )}
+      {tab === 'matching' && <MatchModal book={data} onClose={() => setTab('history')} onMatched={reload} />}
+      {tab === 'files' && (
+        data.hasFile ? (
+          <div className="panel">
+            <p>{(data.file?.format || '').toUpperCase()} · {formatBytes(data.file_size)}</p>
+            <p className="book-file-path">{data.file_path}</p>
+            <a className="btn btn-sm" href={bookFileUrl(data.id)}>Download</a>
+            <button className="btn btn-sm btn-danger-ghost" type="button" onClick={removeFile}>Delete file</button>
+          </div>
+        ) : <p className="muted">No file yet. File details show up after a download.</p>
+      )}
+
+      {editing && <BookExtras book={data} onChanged={reload} />}
+      <SeriesOnBook bookId={data.id} pending={!!detailsPending} revision={`${data.series || ''}|${data.enrichment_status || ''}|${data.author_enrichment_status || ''}`} />
+      {importing && <ManualImport onClose={() => setImporting(false)} onDone={reload} />}
     </div>
   );
 }
@@ -219,96 +272,15 @@ function MatchModal({ book, onClose, onMatched }: { book: Book; onClose: () => v
   );
 }
 
-function EditBookModal({ book, onClose, onSaved }: { book: Book; onClose: () => void; onSaved: () => void }) {
-  const [form, setForm] = useState({
-    title: book.title || '',
-    series: book.series || '',
-    series_index: book.series_index || '',
-    release_date: book.release_date ? book.release_date.slice(0, 10) : '',
-    publisher: book.publisher || '',
-    page_count: book.page_count ? String(book.page_count) : '',
-    isbn: book.isbn || '',
-    language: book.language || '',
-    cover_url: book.cover_url || '',
-    overview: book.overview || '',
-    metadata_locked: !!book.metadata_locked,
-  });
-  const [saving, setSaving] = useState(false);
-
-  const set = (key: keyof typeof form) => (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-    setForm({ ...form, [key]: event.target.value });
-
-  const save = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      await api.updateBook(book.id, { ...form, page_count: form.page_count || null });
-      toast('Book updated, and its file rewritten to match', 'success');
-      onSaved();
-      onClose();
-    } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setSaving(false); }
-  };
-
-  return (
-    <Modal title="Edit details" onClose={onClose} wide
-      footer={<>
-        <button className="btn" type="button" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" form="book-edit" type="submit" disabled={saving}>
-          {saving ? 'Saving…' : 'Save'}
-        </button>
-      </>}>
-      <form id="book-edit" className="form-grid" onSubmit={save}>
-        <label className="field field-full"><span>Title</span>
-          <input className="input" required value={form.title} onChange={set('title')} />
-        </label>
-        <label className="field"><span>Series</span>
-          <input className="input" value={form.series} onChange={set('series')} placeholder="optional" />
-        </label>
-        <label className="field"><span>Series number</span>
-          <input className="input" value={form.series_index} onChange={set('series_index')} placeholder="1" />
-        </label>
-        <label className="field"><span>Publication date</span>
-          <input className="input" type="date" value={form.release_date.slice(0, 10)} onChange={set('release_date')} />
-        </label>
-        <label className="field"><span>Publisher</span>
-          <input className="input" value={form.publisher} onChange={set('publisher')} />
-        </label>
-        <label className="field"><span>Pages</span>
-          <input className="input" type="number" min={1} value={form.page_count} onChange={set('page_count')} />
-        </label>
-        <label className="field"><span>ISBN</span>
-          <input className="input" value={form.isbn} onChange={set('isbn')} placeholder="978…" />
-        </label>
-        <label className="field"><span>Language</span>
-          <input className="input" value={form.language} onChange={set('language')} placeholder="en" />
-        </label>
-        <label className="field field-full"><span>Cover URL</span>
-          <input className="input" value={form.cover_url} onChange={set('cover_url')} />
-        </label>
-        <label className="field field-full"><span>Description</span>
-          <textarea className="input" rows={5} value={form.overview} onChange={set('overview')} />
-        </label>
-        <label className="field checkline field-full">
-          <input type="checkbox" checked={form.metadata_locked}
-            onChange={(e) => setForm({ ...form, metadata_locked: e.target.checked })} />
-          <span>Protect these edits from automatic refreshes</span>
-        </label>
-        <p className="muted small field-full">
-          Saving rewrites the metadata inside the book’s file, so the reader shows what the library shows.
-        </p>
-      </form>
-    </Modal>
-  );
-}
-
-/** Every file on the shelf, the book's own settings, and its printable editions. */
 function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) {
   const profiles = useApi(() => api.qualityProfiles(), []);
   const releaseProfiles = useApi(() => api.releaseProfiles(), []);
-  const editions = useApi(() => api.editions(book.id), [book.id]);
-  const [pinning, setPinning] = useState('');
-  const files = book.files && book.files.length ? book.files : (book.file ? [book.file] : []);
+  const tags = useApi(() => api.tags(), []);
+  const selected = new Set((book.tags || []).map((tag) => tag.id));
+  const panels = bookDetailPanels(book);
+  const files: BookFile[] = panels.showFiles
+    ? (book.files?.length ? book.files : (book.file ? [book.file] : []))
+    : [];
 
   const save = async (patch: Record<string, unknown>) => {
     try {
@@ -318,33 +290,27 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
     } catch (err) { toast((err as Error).message, 'error'); }
   };
 
-  const pin = async (sourceKey: string) => {
-    setPinning(sourceKey);
-    try {
-      await api.pinEdition(book.id, sourceKey);
-      toast('Edition pinned', 'success');
-      editions.reload();
-      onChanged();
-    } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setPinning(''); }
-  };
-
   return (
+    <>
+    {panels.showFiles && (
     <section className="panel">
-      <h2>Files</h2>
-      {files.length === 0 && <p className="muted small">No file on the shelf yet.</p>}
+      <h2>File</h2>
       <div className="detail-list">
-        {files.map((file, index) => (
+        {files.map((file: BookFile, index: number) => (
           <div key={file.id ?? `${file.path}-${index}`}>
             <dt>{(file.format || '').toUpperCase()} · {formatBytes(file.size)}</dt>
             <dd>
               <a className="btn btn-xs" href={bookFileUrl(book.id, file.id)}>Download</a>
+              <div className="book-file-path" title={file.path}>{file.path}</div>
             </dd>
           </div>
         ))}
       </div>
+    </section>
+    )}
 
-      <h2 style={{ marginTop: 18 }}>Book settings</h2>
+    <section className="panel">
+      <h2>Book settings</h2>
       <div className="form-grid">
         <label className="field"><span>Media type</span>
           <select className="input" value={book.media_type || 'ebook'} onChange={(e) => save({ media_type: e.target.value })}>
@@ -367,29 +333,67 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
           </select>
         </label>
       </div>
-
-      <h2 style={{ marginTop: 18 }}>Editions</h2>
-      <p className="muted small">Pin the printing this book is, so refreshes keep its publisher, pages, ISBN and language.</p>
-      {editions.loading && <Loading />}
-      {editions.data?.warning && <p className="muted small">{editions.data.warning}</p>}
-      {(editions.data?.editions || []).slice(0, 30).map((edition) => (
-        <div key={edition.id} className="match-row">
-          <div className="match-info">
-            <div className="link-strong">{edition.title || book.title}</div>
-            <div className="muted small">
-              {[edition.publisher, edition.publish_date, edition.page_count ? `${edition.page_count} pages` : '', edition.isbn, edition.language]
-                .filter(Boolean).join(' · ') || 'No printing details'}
-            </div>
-          </div>
-          <button className="btn btn-sm" disabled={pinning === edition.source_key || book.edition_key === edition.source_key}
-            onClick={() => pin(edition.source_key)}>
-            {book.edition_key === edition.source_key ? 'Pinned' : pinning === edition.source_key ? 'Pinning…' : 'Use this'}
-          </button>
+      {(tags.data || []).length > 0 && (
+        <div className="import-file-meta">
+          {(tags.data || []).map((tag) => (
+            <label key={tag.id} className="checkline">
+              <input type="checkbox" checked={selected.has(tag.id)} onChange={async () => {
+                const next = selected.has(tag.id)
+                  ? [...selected].filter((id) => id !== tag.id)
+                  : [...selected, tag.id];
+                await api.setEntityTags('book', book.id, next);
+                onChanged();
+              }} />
+              <span>{tag.name}</span>
+            </label>
+          ))}
         </div>
-      ))}
-      <div className="form-actions">
-        <button className="btn btn-sm btn-ghost" type="button" onClick={() => editions.reload()}>Refresh editions</button>
-      </div>
+      )}
+
+    </section>
+    </>
+  );
+}
+
+function SeriesOnBook({ bookId, pending, revision }: { bookId: number; pending: boolean; revision: string }) {
+  const series = useApi(() => api.bookSeries(bookId), [bookId, revision]);
+  useLiveLibrary(series.reload, pending);
+  const books = dedupeWorks([...(series.data?.books || [])].filter((item) => !isCollection(item))).sort(bySeriesPosition);
+  const heading = series.data?.series
+    ? seriesHeading(series.data.series, series.data.seriesBy, '')
+    : '';
+  return (
+    <section className="shelf-block">
+      <header className="shelf-block-head">
+        <h2>Series</h2>
+        <p className="muted small">
+          {heading
+            ? `${heading}. Every volume, including ones you do not own yet.`
+            : pending
+              ? 'Loading the series…'
+              : 'This book is not in a series.'}
+        </p>
+      </header>
+      {books.length > 0 && (
+        <div className="series-volumes">
+          {books.map((item) => (
+            <article key={item.id} className="volume-card">
+              <Link to={`/book/${item.id}`} className="volume-link">
+                <Cover bookId={item.id} url={item.cover_url} title={item.title} size="md" />
+                <span className="volume-index">{seriesPositionLabel(item.series_index)}</span>
+                <span className="volume-title">{volumeTitle(item.title)}</span>
+              </Link>
+              <span className={item.hasFile ? 'chip' : 'chip chip-quiet'}>{item.hasFile ? 'Owned' : item.monitored ? 'Missing' : 'Not in library'}</span>
+              {!item.hasFile && (
+                <button className="btn btn-xs" type="button" onClick={async () => {
+                  await api.updateBook(item.id, { monitored: !item.monitored });
+                  series.reload();
+                }}>{item.monitored ? 'Unmonitor' : 'Add'}</button>
+              )}
+            </article>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

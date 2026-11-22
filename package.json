@@ -2,6 +2,7 @@
   "name": "shelfarr",
   "version": "1.12.2",
   "private": true,
+  "license": "MIT",
   "description": "Shelfarr - Book manager and automation (Sonarr for ebooks)",
   "type": "module",
   "engines": {

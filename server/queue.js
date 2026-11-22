@@ -23,6 +23,8 @@ import {
 import { notify } from './notify.js';
 import { backupState } from './backup.js';
 import { translatePath } from './remotepaths.js';
+import { handleFailedDownload, removeConfirmedUsenet } from './failures.js';
+import { noteClient } from './health.js';
 
 const TICK_MS = Number(process.env.QUEUE_TICK_MS || 3000);
 const MAX_ATTEMPTS = Math.max(1, Number(process.env.QUEUE_MAX_ATTEMPTS || 3));
@@ -192,7 +194,7 @@ function recordImport(book, targetPath, size, format, previous) {
   if (previous && path.resolve(previous.path) !== path.resolve(targetPath)) {
     run('DELETE FROM book_files WHERE id = ?', previous.id);
   }
-  run("UPDATE books SET status = 'available' WHERE id = ?", book.id);
+  run("UPDATE books SET status = 'available', failed_grabs = 0, redownload_at = NULL WHERE id = ?", book.id);
   logEvent('imported', book.title, `Imported ${path.basename(targetPath)} (${formatBytes(size)})`, book.id);
   return previous;
 }
@@ -317,7 +319,7 @@ export async function importRelease(queueRow, sourcePath, formatHint) {
     run("UPDATE queue SET status = 'imported', progress = 100, download_path = ?, attempts = 0, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
       imported[0].targetPath, stamp, queueRow.id);
   } else {
-    markFailed(queueRow, kept.length
+    await markFailed(queueRow, kept.length
       ? `No book in this release matched “${primary.title}”. ${kept.length} file${kept.length === 1 ? '' : 's'} kept in downloads/_unmatched.`
       : `No book in this release matched “${primary.title}”.`);
   }
@@ -366,13 +368,9 @@ function formatBytes(bytes) {
   return `${(bytes / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-function markFailed(row, error) {
-  run("UPDATE queue SET status = 'failed', error = ?, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
-    error, now(), row.id);
-  run("UPDATE books SET status = 'wanted' WHERE id = ? AND NOT EXISTS (SELECT 1 FROM book_files WHERE book_id = ?)",
-    row.book_id, row.book_id);
-  logEvent('downloadFailed', row.book_title, error, row.book_id);
-  notify('downloadFailed', { title: row.book_title, message: error, bookId: row.book_id }).catch(() => {});
+async function markFailed(row, error, options) {
+  const outcome = handleFailedDownload(row, error, options);
+  await removeConfirmedUsenet(row, outcome);
 }
 
 let ticking = false;
@@ -396,19 +394,23 @@ export async function tickQueue() {
     );
 
     for (const row of rows) {
-      if (!row.client_type) { markFailed(row, 'Download client no longer exists'); continue; }
+      if (!row.client_type) { await markFailed(row, 'Download client no longer exists', { replace: false }); continue; }
       const impl = getClientImpl(row.client_type);
-      if (!impl) { markFailed(row, `Unsupported client: ${row.client_type}`); continue; }
+      if (!impl) { await markFailed(row, `Unsupported client: ${row.client_type}`, { replace: false }); continue; }
 
       let result;
       try {
         result = await impl.poll(row, row);
       } catch (err) {
         // A thrown poll is a transport problem. Retry a few times with a growing
-        // delay before declaring the release dead.
+        // delay before declaring the release dead. The client, not the release,
+        // is what failed.
+        noteClient(row.client_id, err.message);
         const attempts = Number(row.attempts || 0) + 1;
         if (attempts >= MAX_ATTEMPTS) {
-          markFailed(row, `${err.message} (gave up after ${attempts} attempts)`);
+          // The client never answered. The release itself may be fine, so it is
+          // not blocklisted and no replacement search is started.
+          await markFailed(row, `${err.message} (gave up after ${attempts} attempts)`, { replace: false });
         } else {
           const nextAt = new Date(Date.now() + retryDelayMs(attempts)).toISOString();
           run('UPDATE queue SET attempts = ?, error = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?',
@@ -417,7 +419,8 @@ export async function tickQueue() {
         continue;
       }
 
-      if (result.failed) { markFailed(row, result.error || 'Download failed'); continue; }
+      noteClient(row.client_id, null);
+      if (result.failed) { await markFailed(row, result.error || 'Download failed'); continue; }
       if (result.downloadId && result.downloadId !== row.download_id) {
         run('UPDATE queue SET download_id = ? WHERE id = ?', result.downloadId, row.id);
       }
@@ -433,7 +436,7 @@ export async function tickQueue() {
           }
           await importRelease(row, source, row.format);
         } catch (err) {
-          markFailed(row, `Import failed: ${err.message}`);
+          await markFailed(row, `Import failed: ${err.message}`);
         }
       } else {
         run(
@@ -446,7 +449,7 @@ export async function tickQueue() {
     // Simulated/unknown states should never stick at 100% without importing.
     const stale = all("SELECT * FROM queue WHERE status = 'downloading' AND progress >= 100 AND updated_at < ?",
       new Date(Date.now() - 60_000).toISOString());
-    for (const row of stale) markFailed(row, 'Download stalled at 100% without an importable file');
+    for (const row of stale) await markFailed(row, 'Download stalled at 100% without an importable file');
   } finally {
     ticking = false;
   }

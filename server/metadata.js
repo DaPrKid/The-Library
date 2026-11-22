@@ -1,4 +1,6 @@
 // Metadata lookups backed by the Open Library API (no key required).
+import { cleanProse } from './prose.js';
+
 const OPEN_LIBRARY = process.env.OPEN_LIBRARY_URL || 'https://openlibrary.org';
 const COVERS = 'https://covers.openlibrary.org';
 const TIMEOUT = Number(process.env.METADATA_TIMEOUT || 12000);
@@ -40,8 +42,8 @@ export async function searchAuthors(query) {
   }).filter((a) => a.foreignId && a.name);
 }
 
-export async function searchBooks(query) {
-  const url = `${OPEN_LIBRARY}/search.json?q=${encodeURIComponent(query)}&limit=15&fields=key,title,author_name,author_key,first_publish_year,cover_i,subject,edition_count`;
+export async function searchBooks(query, { limit = 15 } = {}) {
+  const url = `${OPEN_LIBRARY}/search.json?q=${encodeURIComponent(query)}&limit=${Math.min(40, Math.max(1, limit))}&fields=key,title,author_name,author_key,first_publish_year,cover_i,language,subject,edition_count`;
   const data = await fetchJson(url);
   return (data.docs || []).map((d) => ({
     foreignId: (d.key || '').replace(/^\/works\//, ''),
@@ -49,6 +51,7 @@ export async function searchBooks(query) {
     authorKey: d.author_key?.[0] || '',
     authorName: clean(d.author_name?.[0] || ''),      releaseDate: d.first_publish_year ? `${d.first_publish_year}-01-01` : null,
     coverUrl: d.cover_i ? `${COVERS}/b/id/${d.cover_i}-L.jpg` : '',
+    language: Array.isArray(d.language) ? d.language : [],
     overview: '',
   })).filter((b) => b.foreignId && b.title);
 }
@@ -73,14 +76,15 @@ export async function getAuthorWorks(authorKey, { pageSize = WORKS_PAGE, max = W
       const foreignId = (w.key || '').replace(/^\/works\//, '');
       const title = clean(w.title);
       if (!foreignId || !title) continue;
-      const coverId = Array.isArray(w.covers) ? w.covers.find((c) => c > 0) : null;
       works.push({
         foreignId,
         title,
         sortTitle: title.toLowerCase().replace(/^(the|a|an)\s+/, ''),
         releaseDate: normalizeDate(clean(w.first_publish_date || '') || null),
-        overview: typeof w.description === 'string' ? clean(w.description) : (w.description?.value || ''),
-        coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
+        overview: cleanProse(typeof w.description === 'string' ? w.description : (w.description?.value || '')),
+        // The works list only has upload-order scans, often a photograph of the
+        // boards. The cover is filled later from the work's designated edition.
+        coverUrl: '',
       });
     }
     if (entries.length < limit) break;
@@ -100,10 +104,10 @@ export async function findAuthorKey(name) {
   if (!wanted) return '';
   const url = `${OPEN_LIBRARY}/search/authors.json?q=${encodeURIComponent(name)}&limit=10`;
   const data = await fetchJson(url);
-  const docs = (data.docs || []).filter((d) => d.key && d.name);
-  const exact = docs.find((d) => normName(d.name) === wanted);
-  const pick = exact || docs[0];
-  return pick ? String(pick.key).replace(/^\/authors\//, '') : '';
+  const exact = (data.docs || [])
+    .filter((d) => d.key && d.name && normName(d.name) === wanted)
+    .sort((a, b) => (b.work_count || 0) - (a.work_count || 0));
+  return exact[0] ? String(exact[0].key).replace(/^\/authors\//, '') : '';
 }
 
 /** Find a work key from a title (and author), for books stored without a usable key. */
@@ -132,7 +136,7 @@ export async function getAuthorInfo(authorKey) {
     const photoId = Array.isArray(data.photos) ? data.photos.find((p) => p > 0) : null;
     return {
       name: clean(data.name || ''),
-      description: clean(description),
+      description: cleanProse(description),
       imageUrl: photoId ? `${COVERS}/a/id/${photoId}-L.jpg` : '',
     };
   } catch {
@@ -171,15 +175,54 @@ export async function getWorkDetails(workKey) {
   const entry = Array.isArray(data.series) ? data.series.find((s) => s?.series?.key) : null;
   const seriesRef = entry ? String(entry.series.key).replace(/^\/series\//, '') : '';
   const description = typeof data.description === 'string' ? data.description : (data.description?.value || '');
-  const coverId = Array.isArray(data.covers) ? data.covers.find((c) => c > 0) : null;
+  // `covers` is upload order. The first id on a classic is often a photograph
+  // of the binding. The edition the work itself names is the cover we show
+  // until someone pins a printing. With no designated edition, we leave the
+  // cover blank rather than guess.
+  const designated = await designatedEdition(data.cover_edition);
   return {
     title: clean(data.title || ''),
-    overview: clean(description),
+    overview: cleanProse(description),
     releaseDate: normalizeDate(clean(data.first_publish_date || '')),
-    coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
+    coverUrl: designated.coverUrl,
+    workCoverUrl: workCoverFrom(data),
+    publisher: designated.publisher,
+    pageCount: designated.pageCount,
+    isbn: designated.isbn,
+    language: designated.language,
+    publishDate: designated.publishDate,
     series: seriesRef ? await getSeriesName(seriesRef) : '',
     seriesIndex: entry?.position ? clean(String(entry.position)) : '',
     seriesRef,
+  };
+}
+
+function workCoverFrom(data) {
+  const coverId = Array.isArray(data?.covers) ? data.covers.find((id) => Number(id) > 0) : null;
+  return coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '';
+}
+
+/** The printing a work record points at with `cover_edition`, if it has a scan. */
+async function designatedEdition(coverEdition) {
+  const empty = { coverUrl: '', publisher: '', pageCount: null, isbn: '', language: '', publishDate: null };
+  const key = String(coverEdition?.key || '').replace(/^\//, '');
+  if (!key.startsWith('books/')) return empty;
+  let edition;
+  try {
+    edition = await fetchJson(`${OPEN_LIBRARY}/${key}.json`);
+  } catch {
+    return empty;
+  }
+  const coverId = Array.isArray(edition.covers) ? edition.covers.find((c) => Number(c) > 0) : null;
+  const isbn = edition.isbn_13?.[0] || edition.isbn_10?.[0] || '';
+  const languageKey = String(edition.languages?.[0]?.key || '').replace(/^\/languages\//, '');
+  return {
+    coverUrl: coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '',
+    publisher: clean(edition.publishers?.[0] || ''),
+    pageCount: Number(edition.number_of_pages) || null,
+    isbn: clean(String(isbn)),
+    language: LANGUAGE_CODES[languageKey] || clean(languageKey).slice(0, 2),
+    publishDate: normalizeDate(clean(edition.publish_date || '')),
   };
 }
 
@@ -213,32 +256,42 @@ const editionLanguage = (edition) => {
  * with no language yet is one Shelfarr has not placed. Returns null when no
  * printing has a scan.
  */
-export function bestCoveredEdition(editions = [], language = '') {
+const looseTitle = (value) => String(value || '').toLowerCase().replace(/^(the|a|an)\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+export function bestCoveredEdition(editions = [], language = '', title = '') {
   const want = String(language || '').trim().slice(0, 2).toLowerCase() || 'en';
+  const wantedTitle = looseTitle(title);
   const ranked = [];
   for (const edition of editions) {
     const coverId = editionCoverId(edition);
     if (!coverId) continue;
     const lang = editionLanguage(edition);
+    const named = looseTitle(edition.title);
     ranked.push({
       edition,
       // A printing with no language recorded is a guess, and one known to be in
       // another language is worse than no guess at all.
       language: !lang ? 1 : (lang === want ? 2 : 0),
+      // "Dia da Ceifa" must not beat "Threshing Day" when the book is the English title.
+      title: wantedTitle && (named === wantedTitle || named.startsWith(`${wantedTitle} `)) ? 1 : 0,
       complete: (edition.isbn_13?.length || edition.isbn_10?.length ? 1 : 0)
         + (edition.publishers?.length ? 1 : 0)
         + (edition.number_of_pages ? 1 : 0),
       year: Number(String(edition.publish_date || '').match(/\d{4}/)?.[0]) || 0,
     });
   }
-  ranked.sort((a, b) => b.language - a.language || b.complete - a.complete
+  ranked.sort((a, b) => b.language - a.language || b.title - a.title || b.complete - a.complete
     || b.year - a.year || editionCoverId(a.edition) - editionCoverId(b.edition));
-  return ranked[0]?.edition || null;
+  const best = ranked[0];
+  if (!best) return null;
+  // A known foreign jacket loses when any printing in the requested language has a scan.
+  if (best.language === 0 && ranked.some((item) => item.language === 2)) return ranked.find((item) => item.language === 2).edition;
+  return best.edition;
 }
 
 /** That printing's cover, at Open Library's large size; '' when it has none. */
-export function pickEditionCover(editions = [], language = '') {
-  const edition = bestCoveredEdition(editions, language);
+export function pickEditionCover(editions = [], language = '', title = '') {
+  const edition = bestCoveredEdition(editions, language, title);
   const coverId = edition ? editionCoverId(edition) : null;
   return coverId ? `${COVERS}/b/id/${coverId}-L.jpg` : '';
 }
@@ -248,7 +301,7 @@ export function pickEditionCover(editions = [], language = '') {
  * is, its ISBN and language. Open Library keeps these on `/editions`, so the
  * best-covered printing is picked and merged, and its scan becomes the cover.
  */
-export async function getWorkEdition(workKey, { language = '' } = {}) {
+export async function getWorkEdition(workKey, { language = '', title = '' } = {}) {
   const key = String(workKey || '').replace(/^\/works\//, '');
   if (!key || /^local-/.test(key)) return null;
   const data = await fetchJson(`${OPEN_LIBRARY}/works/${key}/editions.json?limit=100`).catch(() => null);
@@ -264,7 +317,7 @@ export async function getWorkEdition(workKey, { language = '' } = {}) {
     + ((edition.isbn_13?.length || edition.isbn_10?.length) ? 2 : 0)
     + (edition.languages?.length ? 1 : 0)
     + (edition.publish_date ? 1 : 0);
-  const best = bestCoveredEdition(editions, language)
+  const best = bestCoveredEdition(editions, language, title)
     || [...editions].sort((a, b) => score(b) - score(a))[0];
 
   const isbn = best.isbn_13?.[0] || best.isbn_10?.[0] || '';
@@ -275,7 +328,7 @@ export async function getWorkEdition(workKey, { language = '' } = {}) {
     isbn: clean(String(isbn)),
     language: LANGUAGE_CODES[languageKey] || clean(languageKey).slice(0, 2),
     publishDate: normalizeDate(clean(best.publish_date || '')),
-    coverUrl: pickEditionCover(editions, language),
+    coverUrl: pickEditionCover(editions, language, title),
   };
 }
 

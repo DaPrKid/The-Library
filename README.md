@@ -2,6 +2,8 @@
 
 **Book manager and automation — a Sonarr/Readarr-style app for ebooks.**
 
+Shelfarr is released under the [MIT License](LICENSE). Copyright 2026 DaPrKid.
+
 Shelfarr watches authors, tracks which books you own, finds releases for the ones you are
 missing and moves finished downloads into a tidy library folder. It ships as a single
 Docker container with a built-in downloader and a public-domain indexer, so it works
@@ -80,7 +82,11 @@ Library → Search release → Download → Import → Available
   rename the whole shelf to your naming template, and re-write the embedded metadata of every
   EPUB already on disk.
 - **Blocklist** — block a bad release from the queue and it is filtered out of every future
-  search, not just logged.
+  search, not just logged. A download the client reports as failed — built-in, Usenet or
+  torrent — is blocklisted, and while automatic search is on Shelfarr looks for a different
+  release without waiting out the normal cooldown. It stops after a few failures (Settings →
+  General → Automation). A client that cannot be reached is not blocklisted. A confirmed
+  SABnzbd or NZBGet failure is removed from that client, files included.
 - **E-readers** — a token-protected OPDS catalogue for Kobo, Kindle, BOOX and KOReader, plus
   Send to Kindle through your own SMTP server.
 - **Accounts** — an administrator who can change settings, plus read-only viewer accounts that
@@ -116,17 +122,32 @@ Library → Search release → Download → Import → Available
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — 139 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
+- **RSS sync** — Newznab, Torznab and Prowlarr recent items are matched to one monitored
+  book and grabbed with the same blocklist and quality rules. Settings → General sets the
+  interval. An indexer can be left out of the feed.
+- **Health** — Settings → Maintenance lists a missing root, a quarantined indexer, a download
+  client that last failed, and a database that is not on a Docker volume.
+- **Live import lists** — save an http(s) CSV or RSS/Atom URL. Shelfarr fetches it on an
+  interval and adds the new books the same way as a pasted export.
+- **Tested** — 172 `node:test` cases cover startup identity, RSS sync, health issues, live import lists, on-disk adoption, single-book adds, failed-download handling, a SIGTERM
+  shutdown, the EPUB writer, import modes and upgrades, moving
   and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
   library scanning, quality and release profiles (including scoping), the scheduled author
   refresh, root folders, remote path mapping, indexer limits, editions, notifications, the extra
   download clients against protocol fakes, SMTP, the viewer/administrator split, the
   Readarr-compatible reads and the HTTP API. CI runs the suite on every push.
 
+## Roadmap
+
+What already matches the way Readarr was used, what does not, and the next few
+batches are in [docs/ROADMAP.md](docs/ROADMAP.md). Readarr's repository is
+archived and its README says the project is retired. Shelfarr is not a drop-in
+replacement, and this tree does not copy Readarr source (that project is GPL-3.0).
+
 ## Quick start
 
 ```bash
-mkdir -p data books downloads   # once, so they are owned by your user
+mkdir -p data books audiobooks downloads   # once, so they are owned by your user
 docker compose up -d --build    # builds locally; `docker compose pull` uses the published image
 ```
 
@@ -135,7 +156,8 @@ Open <http://localhost:8787>. On first launch Shelfarr creates:
 | Path          | Purpose                                   |
 | ------------- | ----------------------------------------- |
 | `./data`      | SQLite database and settings              |
-| `./books`     | Library root (`{Author}/{Title} ({Year})`) |
+| `./books`     | Ebook root (`{Author}/{Title} ({Year})`) |
+| `./audiobooks`| Audiobook root. The same work can live here and in `./books`. |
 | `./downloads` | Scratch space for in-flight downloads      |
 
 The compose file takes its paths from the environment, so an Unraid array (or any absolute path)
@@ -283,8 +305,11 @@ docker run -d --name shelfarr --restart unless-stopped \
   ghcr.io/daprkid/the-library:latest
 ```
 
+Shelfarr listens on `0.0.0.0` and `PORT` (default 8787). The healthcheck calls
+`http://127.0.0.1:$PORT/api/health`, so it does not depend on the container hostname.
 In Unraid, set **Network Type** to `container:Gluetun`, clear the port mapping on Shelfarr and
-publish `8787:8787` on the Gluetun container instead. With Compose the equivalent is
+publish `8787:8787` on the Gluetun container instead. Do not publish the port on Shelfarr
+while it shares Gluetun's network. With Compose the equivalent is
 `network_mode: "service:gluetun"` on the Shelfarr service. Then keep in mind:
 
 - **Reaching the UI** — `http://<server-ip>:8787` works once Gluetun publishes 8787. Docker
@@ -359,7 +384,7 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `AUTHOR_REFRESH_START_DELAY_MS` | `120000` | Wait before the first scheduled refresh at boot |
 | `GOOGLE_BOOKS_KEY`  | empty          | Optional Google Books API key; adds a description/cover source |
 | `SERIES_BUDGET_MS`  | `45000`        | Time per refresh spent filling series gaps from Open Library |
-| `EMBED_METADATA`    | `1`            | Write library metadata into imported EPUB files |
+| `EMBED_METADATA`    | `1`            | Master switch for writing metadata into imported files. Settings → Calibre → Write metadata to files is on by default |
 
 Library root, download folder, naming template, import mode, preferred formats, the automatic
 search interval and the author refresh interval are also editable in **Settings → General** at
@@ -367,24 +392,41 @@ runtime.
 
 ### Prowlarr
 
-Prowlarr can own the indexer definitions: put its URL and API key in
-**Settings → Indexers → Prowlarr** and press **Save & sync indexers**. Each indexer in Prowlarr
-becomes a row here, keeping its own priority, health and quarantine, and every search is sent
-to Prowlarr's `/api/v1/search` rather than to the indexer directly. The download link Prowlarr
-returns carries the API key in its query string, so qBittorrent, NZBGet and the built-in
-downloader can fetch it without extra configuration. Re-syncing updates names and categories
-instead of duplicating rows, and an indexer deleted or disabled in Prowlarr is disabled here
-too. `PROWLARR_TIMEOUT` (seconds × 1000, default `30000`) bounds how long a Prowlarr call may
-take.
+Prowlarr can push its indexers into Shelfarr the same way it pushes them into Readarr.
+
+1. In Shelfarr, open **Settings → General** and copy the API key.
+2. In Prowlarr, open **Settings → Apps → Add** and choose the application type **Readarr**.
+   Shelfarr answers the Readarr API that Prowlarr already speaks. There is no separate
+   Shelfarr application type to pick.
+3. **Prowlarr server** is the address Prowlarr fills in for itself. **Readarr server** is
+   Shelfarr's address, the one published by the VPN container (for example `http://HOST:8787`).
+   **API key** is the key copied from Shelfarr.
+4. Set **Sync level** to **Full Sync**. Sync categories **7000** and **7020** for books, and
+   **3030** for audiobooks.
+5. Test, then save. Prowlarr adds, updates, and deletes those indexers in Shelfarr. They
+   appear under **Settings → Indexers** with a **Prowlarr** mark and are searched as Newznab
+   or Torznab indexers.
+
+Shelfarr can also pull. Put the Prowlarr URL and API key in **Settings → Indexers → Prowlarr**
+and press **Save & sync indexers**. That path searches through Prowlarr's `/api/v1/search`, and
+the download link carries the API key so qBittorrent, NZBGet and the built-in downloader can
+fetch it. `PROWLARR_TIMEOUT` (seconds × 1000, default `30000`) bounds how long a Prowlarr call
+may take.
 
 ## How it works
 
 - **Metadata** comes from [Open Library](https://openlibrary.org) (bibliographies, works,
-  covers), [Wikidata](https://www.wikidata.org) (series membership, volume numbers, publication
-  dates — a single query per author) and [Wikipedia](https://en.wikipedia.org) (author
-  biographies when Open Library has none). Adding an author imports their whole bibliography;
-  each work becomes a monitored book. Set `GOOGLE_BOOKS_KEY` to add Google Books descriptions
-  and covers.
+  covers, and series records at `/series/OL…L`), [Wikidata](https://www.wikidata.org) (series
+  Open Library does not list, including books under a pen name via P742, plus publication
+  dates) and [Wikipedia](https://en.wikipedia.org) (author biographies when Open Library has
+  none). A series is loaded from its Open Library series record so every volume is present,
+  then deduped by normalized title and work id. Wikidata supplies the rest, and a series
+  with no volume numbers is ordered by publication date. A pen name is the Wikidata
+  pseudonym string (P742) when Open Library also lists that name on a volume in the
+  series. Covers try the edition scan, then
+  an ISBN image from Open Library and Google Books, then a title and author search, then
+  the work image. Adding an author imports their whole bibliography; each work becomes a
+  monitored book. Set `GOOGLE_BOOKS_KEY` to add Google Books descriptions.
 - **Releases** come from enabled indexers. The built-in Project Gutenberg indexer uses the
   public [Gutendex](https://gutendex.com) API and serves real, legally distributable EPUBs.
   Newznab/Torznab indexers are queried over their standard `t=search` API.
@@ -476,11 +518,10 @@ can read the library from `/api/v1`. It answers `system/status`, `rootfolder`, `
 (`foreignBookId`, `statistics`, `bookFiles`, …). `system/status` reports itself as `Readarr`
 with Shelfarr's version, which is what makes an \*arr client accept it.
 
-Adding Shelfarr to Prowlarr as a Readarr app works too: the shim answers `indexer/schema` with
-the Newznab and Torznab definitions Prowlarr asks for, accepts its `indexer/test` probe, and
-records the indexers a sync pushes. Those records are bookkeeping only — Shelfarr searches
-Prowlarr directly (Settings → Prowlarr), so they never change which indexers a search uses.
-Every other write is refused with a 501.
+Adding Shelfarr to Prowlarr as a Readarr app uses the same surface: `indexer/schema` offers
+Newznab and Torznab, `indexer/test` accepts the probe, and each pushed indexer is stored and
+mirrored into Settings → Indexers so a later search uses it. Book and author writes stay
+refused with a 501.
 
 Authenticate with the container's `API_KEY`, the key from Settings → General, or an API token,
 as `X-Api-Key`, `?apikey=` or a bearer token. Reads accept a read-only token; the indexer sync
@@ -516,6 +557,19 @@ signed-in browser session is also accepted, so the paths can be opened from the 
   monitored books per run, then waits for *Settings → Automation → interval* (60 minutes by
   default). Books with no release cool down for 24 hours. Adding a book with "search right
   away" grabs it immediately. Turn the setting off to keep grabbing fully manual.
+- **A failed download is not retried forever.** When the client reports the release failed,
+  it goes on the blocklist and a replacement is searched for, up to the attempt limit (3 by
+  default). That includes torrents. A download client that cannot be reached is retried with
+  a growing delay and is not blocklisted. SABnzbd and NZBGet have the failed job deleted.
+- **Ebooks and audiobooks share one app and stay on separate shelves.** The same work can be
+  added as both. Each uses its own root folder, quality profile and search. An author root
+  or profile for ebooks does not pull that author's audiobooks onto the ebook shelf.
+- **Calibre is optional and off by default.** It has its own Settings tab. File metadata is
+  written either way: EPUB (OPF title, creator, Calibre series, description, date, ISBN and
+  cover), MP3 (ID3) and M4B tags. Turn Calibre on only to also push a copy to a content
+  server or calibredb library.
+- **The published image is private.** `ghcr.io/daprkid/the-library` is only pullable by
+  accounts granted access. This tree does not publish it or change that.
 
 ## Project layout
 
@@ -542,6 +596,8 @@ server/
   queue.js      Download polling, import/naming, history
   paths.js      Naming template, path safety, tidying empty folders
   blocklist.js  Releases that must never be grabbed again
+  failures.js   Failed downloads: blocklist and replacement search for Usenet and the built-in client
+  persistence.js Writable paths and whether /data is a mounted volume
   library.js    Scan, rename, metadata backfill, duplicates, series gaps
   backup.js     Scheduled database copies and retention
   opds.js       OPDS 1.2 catalogue for e-readers
@@ -554,7 +610,7 @@ server/
   ratelimit.js  Failed sign-in throttle
 web/            React + TypeScript UI (Vite)
 Dockerfile      Multi-stage build → node:24-alpine runtime
-docker/         entrypoint.sh (PUID/PGID/UMASK handling)
+docker/         entrypoint.sh, sync-gid.sh (PUID/PGID without rewriting the username), healthcheck.sh
 docker-compose.yml
 unraid/         shelfarr.xml Unraid Docker template
 test/           node:test suite (run with `npm test`)

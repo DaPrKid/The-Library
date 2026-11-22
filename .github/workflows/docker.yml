@@ -32,6 +32,33 @@ jobs:
       - name: Typecheck and build the UI
         run: npm --prefix web run build
 
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t shelfarr:smoke .
+
+      - name: Container answers /api/health
+        run: |
+          docker rm -f shelfarr-smoke >/dev/null 2>&1 || true
+          docker run -d --name shelfarr-smoke -p 8787:8787 shelfarr:smoke
+          trap 'docker logs shelfarr-smoke; docker rm -f shelfarr-smoke >/dev/null' EXIT
+          for _ in $(seq 1 30); do
+            code="$(curl -s -o /tmp/shelfarr-health.json -w '%{http_code}' http://127.0.0.1:8787/api/health || true)"
+            if [ "$code" = "200" ]; then
+              echo "health ${code}"
+              cat /tmp/shelfarr-health.json
+              echo
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "health did not return 200 (last code: ${code:-none})"
+          exit 1
+
   build:
     runs-on: ubuntu-latest
     permissions:

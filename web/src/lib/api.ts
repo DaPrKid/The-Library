@@ -1,3 +1,5 @@
+import { shouldRefreshCounts } from './refreshCounts.js';
+
 export interface AuthorLookup {
   foreignId: string;
   name: string;
@@ -22,7 +24,9 @@ export interface Author {
   root_folder_id?: number | null;
   release_profile_id?: number | null;
   monitor_policy?: 'all' | 'future' | 'missing' | 'none';
+  metadata_profile_id?: number | null;
   last_refresh_at?: string | null;
+  enrichment_status?: 'pending' | 'ready' | 'failed' | string;
 }
 
 export interface BookFile {
@@ -39,13 +43,16 @@ export interface Book {
   author_id: number;
   author_name: string;
   title: string;
+  foreign_id?: string;
   release_date: string | null;
   overview?: string;
   cover_url?: string;
   series?: string | null;
   series_index?: string | null;
+  series_by?: string | null;
   publisher?: string | null;
   page_count?: number | null;
+  popularity?: number | null;
   isbn?: string | null;
   language?: string | null;
   metadata_locked?: number | boolean;
@@ -59,12 +66,34 @@ export interface Book {
   root_folder_id?: number | null;
   release_profile_id?: number | null;
   edition_key?: string | null;
+  enrichment_status?: 'pending' | 'ready' | 'failed' | string;
+  author_enrichment_status?: 'pending' | 'ready' | 'failed' | string;
+  narrator?: string | null;
+  duration?: string | null;
+  tags?: { id: number; name: string }[];
   // Why the last automatic search grabbed nothing, when it did not.
   last_search_reason?: string | null;
+  refreshWarning?: string;
   file_path?: string;
   file_size?: number;
   file_format?: string;
   file_added_at?: string;
+}
+
+export interface EditionChoice {
+  sourceKey: string;
+  title: string;
+  publisher: string;
+  year: string;
+  publishDate?: string;
+  pages: number | null;
+  language: string;
+  isbn: string;
+  coverUrl: string;
+  coverSource?: '' | 'edition' | 'isbn' | 'work';
+  format?: string;
+  narrator?: string;
+  duration?: string;
 }
 
 export interface BookLookup {
@@ -74,7 +103,9 @@ export interface BookLookup {
   authorName: string;
   releaseDate: string | null;
   coverUrl: string;
+  overview?: string;
   alreadyAdded?: boolean;
+  audiobookAdded?: boolean;
 }
 
 export interface AutoSearchResult {
@@ -183,6 +214,7 @@ export interface Indexer {
   max_age_days?: number;
   max_size_mb?: number;
   client_id?: number | null;
+  rss_enabled?: boolean | number;
 }
 
 export interface QualityProfile {
@@ -192,6 +224,32 @@ export interface QualityProfile {
   cutoff: string;
   upgrade_allowed: boolean;
   is_default: boolean;
+  media_type?: 'ebook' | 'audiobook';
+  details?: {
+    releasePriority?: string;
+    convertTo?: string;
+    minScore?: number;
+    qualities?: { name: string; enabled: boolean }[];
+    scores?: { name: string; score: number }[];
+  };
+}
+
+export interface MetadataProfile {
+  id: number;
+  name: string;
+  min_pages: number;
+  min_popularity: number;
+  languages: string;
+  skip_missing_date: boolean;
+  skip_missing_isbn: boolean;
+  skip_parts: boolean;
+  skip_missing_asin?: boolean;
+  skip_secondary?: boolean;
+  skip_omnibus_without_id?: boolean;
+  skip_all_omnibus?: boolean;
+  must_not_contain?: string;
+  allowed_formats: string;
+  media_type: string;
 }
 
 export interface RootFolder {
@@ -244,6 +302,21 @@ export interface ManualCandidate {
   format: string;
   size: number;
   guess: { title: string; author: string };
+  identity?: { title: string; author: string; source: string; confidence: number; unmatched?: boolean; isbn?: string };
+  proposal?: {
+    foreignId: string;
+    title: string;
+    authorName: string;
+    authorKey: string;
+    coverUrl: string;
+    confidence: number;
+    high: boolean;
+    edition?: EditionChoice | null;
+  } | null;
+  source?: 'library' | 'downloads';
+  root?: string;
+  mediaType?: string;
+  ambiguous?: boolean;
   suggestions: { id: number; title: string; author: string; mediaType: string; hasFile: boolean; score: number }[];
 }
 
@@ -286,6 +359,11 @@ export interface Settings {
   autoSearchInterval: string;
   autoSearchRetryHours: string;
   refreshIntervalHours: string;
+  failedDownloadBlocklist: string;
+  failedDownloadRedownload: string;
+  failedDownloadLimit: string;
+  rssSync: string;
+  rssSyncInterval: string;
   cutoffFormat: string;
   notifyWebhook: string;
   notifyEmail: string;
@@ -307,6 +385,16 @@ export interface Settings {
   prowlarrUrl: string;
   prowlarrApiKey: string;
   dataFolder?: string;
+  calibreEnabled?: string;
+  calibreUrl?: string;
+  calibreUser?: string;
+  calibrePassword?: string;
+  calibreLibrary?: string;
+  writeMetadata?: string;
+  pathNotice?: string;
+  pathNoticeSeen?: string;
+  matchMode?: string;
+  matchFilenameFallback?: string;
 }
 
 export interface ProwlarrStatus {
@@ -431,7 +519,7 @@ export interface SystemStatus {
   version: string;
   database: { path: string; size: number };
   disk: { free: number; total: number } | null;
-  library: { authors: number; books: number; files: number; blocklisted: number };
+  library: { authors: number; books: number; catalogue?: number; files: number; blocklisted: number };
   queue: { active: number; failed: number; stuck: number };
   recentProblems: { event_type: string; title: string; message: string; created_at: string }[];
   backfill: BackfillState;
@@ -439,6 +527,15 @@ export interface SystemStatus {
   lastBackupAt?: string | null;
   opds: { enabled: boolean };
   cutoffFormat: string;
+  issues?: { level: 'error' | 'warning'; source: string; message: string }[];
+  persistence?: {
+    ok: boolean;
+    inDocker: boolean;
+    data: { path: string; writable: boolean; mounted: boolean };
+    library: { path: string; writable: boolean; mounted: boolean };
+    downloads: { path: string; writable: boolean; mounted: boolean };
+    database: string;
+  };
 }
 
 export interface UserAccount {
@@ -447,6 +544,19 @@ export interface UserAccount {
   username: string;
   role: string;
   created_at?: string;
+}
+
+export interface ImportSource {
+  id: number;
+  name: string;
+  url: string;
+  kind: 'csv' | 'rss';
+  enabled: number;
+  interval_hours: number;
+  monitored: number;
+  last_run_at: string | null;
+  last_error: string | null;
+  last_added: number;
 }
 
 export interface ImportListRecord {
@@ -489,6 +599,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   });
+  if (shouldRefreshCounts(options.method, res.ok)) {
+    window.dispatchEvent(new Event('shelfarr:library-changed'));
+  }
   // The API is session-guarded; an expired cookie sends the browser to the
   // server-rendered sign-in page instead of rendering empty screens.
   if (res.status === 401) {
@@ -512,7 +625,12 @@ const qs = (params: Record<string, string | number | undefined>) => {
 };
 
 export const api = {
-  health: () => request<{ name: string; version: string; counts: Record<string, number> }>('/health'),
+  health: () => request<{
+    name: string;
+    version: string;
+    counts: Record<string, number>;
+    persistence?: { data?: { path?: string; writable?: boolean } };
+  }>('/health'),
   me: () => request<{ user: { id: number; email: string; username: string; role: string } }>('/auth/me'),
 
   authors: () => request<Author[]>('/authors'),
@@ -526,16 +644,35 @@ export const api = {
     request<{ ok: boolean; added: number; key?: string; seriesGrouped?: number; seriesPending?: number; author: Author }>(
       `/authors/${id}/refresh`, { method: 'POST' }
     ),
+  searchAuthor: (id: number) =>
+    request<{ checked: number; grabbed: number; errors: string[] }>(`/authors/${id}/search`, { method: 'POST' }),
   deleteAuthor: (id: number, deleteFiles: boolean) =>
     request<{ ok: boolean }>(`/authors/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
 
   books: (params: { filter?: string; authorId?: number } = {}) => request<Book[]>(`/books${qs(params)}`),
   book: (id: number | string) => request<Book>(`/books/${id}`),
   lookupBooks: (q: string) => request<BookLookup[]>(`/books/lookup${qs({ q })}`),
+  workEditions: (work: string) => request<EditionChoice[]>(`/books/editions${qs({ work })}`),
+  bookSeries: (id: number) => request<{ series: string; seriesBy?: string; books: Book[] }>(`/books/${id}/series`),
+  rematchBook: (id: number, body: Record<string, unknown>) => request<Book>(`/books/${id}/rematch`, { method: 'POST', body: JSON.stringify(body) }),
+  tags: () => request<{ id: number; name: string }[]>('/tags'),
+  createTag: (name: string) => request<{ id: number; name: string }>('/tags', { method: 'POST', body: JSON.stringify({ name }) }),
+  deleteTag: (id: number) => request<{ ok: boolean }>(`/tags/${id}`, { method: 'DELETE' }),
+  setEntityTags: (entity: string, id: number, tagIds: number[]) =>
+    request<{ id: number; name: string }[]>(`/tags/${entity}/${id}`, { method: 'PUT', body: JSON.stringify({ tagIds }) }),
+  entityTags: (entity: string, id: number) => request<{ id: number; name: string }[]>(`/tags/${entity}/${id}`),
+  metadataProfiles: () => request<MetadataProfile[]>('/metadata-profiles'),
+  createMetadataProfile: (body: Record<string, unknown>) => request<MetadataProfile>('/metadata-profiles', { method: 'POST', body: JSON.stringify(body) }),
+  updateMetadataProfile: (id: number, body: Record<string, unknown>) => request<MetadataProfile>(`/metadata-profiles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteMetadataProfile: (id: number) => request<{ ok: boolean }>(`/metadata-profiles/${id}`, { method: 'DELETE' }),
+  testCalibre: () => request<{ ok: boolean; message: string }>('/calibre/test', { method: 'POST', body: '{}' }),
   addBook: (body: {
     foreignId: string; title: string; authorKey?: string; authorName?: string;
-    releaseDate?: string | null; coverUrl?: string; monitored?: boolean; searchNow?: boolean;
-  }) => request<{ id: number; authorId: number; authorCreated: boolean; booksAdded: number; queued: QueueItem | null; warning?: string }>(
+    releaseDate?: string | null; coverUrl?: string; overview?: string; monitored?: boolean; searchNow?: boolean;
+    mediaType?: 'ebook' | 'audiobook';
+    qualityProfileId?: number | null;
+    edition?: EditionChoice | null;
+  }) => request<{ id: number; authorId: number; authorCreated: boolean; booksAdded: number; queued: QueueItem | null; warning?: string; pending?: boolean }>(
     '/books', { method: 'POST', body: JSON.stringify(body) }
   ),
   updateBook: (id: number, body: Record<string, unknown>) =>
@@ -545,10 +682,11 @@ export const api = {
       '/books/monitor', { method: 'POST', body: JSON.stringify({ ids, monitored }) }
     ),
   refreshBook: (id: number) => request<Book>(`/books/${id}/refresh`, { method: 'POST' }),
+  embedBook: (id: number) => request<{ embedded: boolean; reason?: string }>(`/books/${id}/embed`, { method: 'POST' }),
   deleteBookFile: (id: number) => request<{ ok: boolean }>(`/books/${id}/file`, { method: 'DELETE' }),
   deleteBook: (id: number, deleteFiles = false) =>
     request<{ ok: boolean }>(`/books/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
-  releases: (id: number, q?: string) =>
+  releases: (id: number, q?: string, signal?: AbortSignal) =>
     request<{
       book: { id: number; title: string; author: string };
       query: string;
@@ -559,7 +697,8 @@ export const api = {
       profile?: { id: number; name: string } | null;
       errors: { indexer: string; error: string }[];
     }>(
-      `/books/${id}/releases${qs({ q }) }`
+      `/books/${id}/releases${qs({ q })}`,
+      signal ? { signal } : {}
     ),
   grab: (body: { bookId: number; release: Release; clientId?: number }) =>
     request<QueueItem>('/releases/grab', { method: 'POST', body: JSON.stringify(body) }),
@@ -569,7 +708,8 @@ export const api = {
     request<{ ok: boolean }>(`/queue/${id}${blocklist ? '?blocklist=true' : ''}`, { method: 'DELETE' }),
   blocklist: () => request<BlockedRelease[]>('/blocklist'),
   unblock: (id: number) => request<{ ok: boolean }>(`/blocklist/${id}`, { method: 'DELETE' }),
-  organizeBook: (id: number) => request<OrganizeResult>(`/books/${id}/organize`, { method: 'POST' }),
+  organizeBook: (id: number, dryRun = false) =>
+    request<OrganizeResult>(`/books/${id}/organize`, { method: 'POST', body: JSON.stringify({ dryRun }) }),
   organizeAll: () =>
     request<{ checked: number; moved: number; failed: { bookId: number; error: string }[] }>(
       '/library/organize', { method: 'POST' }
@@ -636,8 +776,14 @@ export const api = {
   qualityProfiles: () => request<QualityProfile[]>('/quality-profiles'),
   createProfile: (body: { name: string; formats: string[]; cutoff: string; upgradeAllowed?: boolean; isDefault?: boolean }) =>
     request<QualityProfile>('/quality-profiles', { method: 'POST', body: JSON.stringify(body) }),
-  updateProfile: (id: number, body: { name?: string; formats?: string[]; cutoff?: string; upgradeAllowed?: boolean; isDefault?: boolean }) =>
+  updateProfile: (id: number, body: { name?: string; formats?: string[]; cutoff?: string; upgradeAllowed?: boolean; isDefault?: boolean; details?: QualityProfile['details'] }) =>
     request<QualityProfile>(`/quality-profiles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  customFormats: () => request<{ id: number; name: string; media_type: string; conditions: { type: string; pattern: string }[] }[]>('/custom-formats'),
+  createCustomFormat: (body: { name: string; mediaType?: string; conditions?: { type: string; pattern: string }[] }) =>
+    request<{ id: number; name: string }>('/custom-formats', { method: 'POST', body: JSON.stringify(body) }),
+  updateCustomFormat: (id: number, body: { name: string; mediaType?: string; conditions?: { type: string; pattern: string }[] }) =>
+    request<{ id: number; name: string }>(`/custom-formats/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteCustomFormat: (id: number) => request<{ ok: boolean }>(`/custom-formats/${id}`, { method: 'DELETE' }),
   deleteProfile: (id: number) => request<{ ok: boolean }>(`/quality-profiles/${id}`, { method: 'DELETE' }),
 
   releaseProfiles: () => request<ReleaseProfile[]>('/release-profiles'),
@@ -678,6 +824,10 @@ export const api = {
     request<{ ok: boolean; path: string; format: string; replaced: boolean }>('/manual-import', {
       method: 'POST', body: JSON.stringify({ path, bookId }),
     }),
+  adoptOnDisk: (body: { path: string; title?: string; authorName?: string; authorKey?: string; foreignId?: string; edition?: EditionChoice | null }) =>
+    request<{ ok: boolean; bookId: number; title: string; author: string }>('/manual-import/new', {
+      method: 'POST', body: JSON.stringify(body),
+    }),
 
   editions: (id: number, refresh = false) =>
     request<{ book: Book; editions: Edition[]; warning?: string | null }>(`/books/${id}/editions${refresh ? '?refresh=1' : ''}`),
@@ -696,11 +846,19 @@ export const api = {
   runAutoSearch: (limit = 5) =>
     request<AutoSearchResult>('/automation/search', { method: 'POST', body: JSON.stringify({ limit }) }),
   runAuthorRefresh: () => request<AuthorRefreshResult>('/automation/refresh-authors', { method: 'POST' }),
+  runRssSync: () => request<{ checked: number; grabbed: number; matched: number; skipped?: string; titles: string[] }>(
+    '/automation/rss', { method: 'POST' }
+  ),
 
   previewImportList: (csv: string) =>
     request<ImportListPreview>('/import-lists/preview', { method: 'POST', body: JSON.stringify({ csv }) }),
   applyImportList: (records: ImportListRecord[], monitor = true) =>
     request<ImportListResult>('/import-lists/apply', { method: 'POST', body: JSON.stringify({ records, monitor }) }),
+  importSources: () => request<ImportSource[]>('/import-lists'),
+  createImportSource: (body: { name: string; url: string; kind: 'csv' | 'rss'; intervalHours?: number; monitored?: boolean }) =>
+    request<ImportSource>('/import-lists', { method: 'POST', body: JSON.stringify(body) }),
+  deleteImportSource: (id: number) => request<{ ok: boolean }>(`/import-lists/${id}`, { method: 'DELETE' }),
+  syncImportSource: (id: number) => request<ImportListResult>(`/import-lists/${id}/sync`, { method: 'POST' }),
 
   settings: () => request<Settings>('/settings'),
   updateSettings: (body: Partial<Settings>) => request<Settings>('/settings', { method: 'PUT', body: JSON.stringify(body) }),
@@ -737,4 +895,5 @@ export function relativeTime(value?: string | null): string {
   return `${days}d ago`;
 }
 
-export const yearOf = (date?: string | null) => (date ? date.slice(0, 4) : '');
+export const yearOf = (date?: string | null) => (date ? String(date).slice(0, 4) : '');
+export { cardLine } from './cardLine.js';

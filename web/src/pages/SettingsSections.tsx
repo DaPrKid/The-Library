@@ -216,14 +216,41 @@ export function MaintenanceSettings() {
           <>
             <dl className="detail-list">
               <div><dt>Version</dt><dd>{info.version}</dd></div>
-              <div><dt>Library</dt><dd>{info.library.books} books · {info.library.files} files · {info.library.authors} authors</dd></div>
+              <div><dt>Library</dt><dd>{info.library.books} on the shelf{info.library.catalogue ? ` · ${info.library.catalogue} catalogue only` : ''} · {info.library.files} files · {info.library.authors} authors</dd></div>
               <div><dt>Database</dt><dd>{formatBytes(info.database.size)} at {info.database.path}</dd></div>
+              {info.persistence && (
+                <div>
+                  <dt>Storage</dt>
+                  <dd>
+                    {info.persistence.ok ? 'Writable' : 'Not writable'}
+                    {info.persistence.inDocker
+                      ? (info.persistence.data.mounted ? ' · database volume mounted' : ' · database is not on a volume')
+                      : ''}
+                  </dd>
+                </div>
+              )}
               {info.disk && <div><dt>Disk free</dt><dd>{formatBytes(info.disk.free)} of {formatBytes(info.disk.total)}</dd></div>}
               <div><dt>Queue</dt><dd>{info.queue.active} active · {info.queue.failed} failed{info.queue.stuck ? ` · ${info.queue.stuck} stuck` : ''}</dd></div>
               <div><dt>Blocklist</dt><dd>{info.library.blocklisted} release{info.library.blocklisted === 1 ? '' : 's'} blocked</dd></div>
               <div><dt>Last backup</dt><dd>{info.lastBackupAt ? relativeTime(info.lastBackupAt) : 'never'}</dd></div>
             </dl>
-            {info.recentProblems.length > 0 && (
+              {info.issues && info.issues.length > 0 && (
+                <div className="section-gap">
+                  <h3 className="small muted">Health</h3>
+                  <div className="history-list">
+                    {info.issues.map((issue) => (
+                      <div key={`${issue.source}:${issue.message}`} className="history-row">
+                        <span className={issue.level === 'error' ? 'history-dot history-downloadFailed' : 'history-dot'} />
+                        <div>
+                          <div>{issue.message}</div>
+                          <div className="muted small">{issue.source}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {info.recentProblems.length > 0 && (
               <div className="section-gap">
                 <h3 className="small muted">Recent problems</h3>
                 <div className="history-list">

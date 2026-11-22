@@ -4,7 +4,9 @@ import type { AuthorLookup, Release } from '../lib/api';
 import { Loading, Modal, StatusBadge, toast } from './ui';
 
 /** Manual release search for a single book, with a grab action per release. */
-export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; bookTitle: string; onClose: () => void }) {
+export function ReleaseSearch({ bookId, bookTitle, onClose, embedded = false }: {
+  bookId: number; bookTitle: string; onClose?: () => void; embedded?: boolean;
+}) {
   const [state, setState] = useState<{
     query: string;
     releases: Release[];
@@ -21,11 +23,19 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
     setLoading(true);
     setError(null);
     try {
-      const res = await api.releases(bookId, term);
-      setState(res);
-      setQuery(res.query);
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 40000);
+      try {
+        const res = await api.releases(bookId, term, controller.signal);
+        setState(res);
+        setQuery(res.query);
+      } finally {
+        window.clearTimeout(timer);
+      }
     } catch (err) {
-      setError((err as Error).message);
+      const aborted = err instanceof DOMException && err.name === 'AbortError';
+      setError(aborted ? 'The search took too long. Check Settings → Indexers, then try again.' : (err as Error).message);
+      setState(null);
     } finally {
       setLoading(false);
     }
@@ -38,7 +48,7 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
     try {
       await api.grab({ bookId, release });
       toast(`Sent "${release.title}" to the download client`, 'success');
-      onClose();
+      onClose?.();
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -46,9 +56,8 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
     }
   };
 
-  return (
-    <Modal title={`Search releases — ${bookTitle}`} onClose={onClose} wide
-      footer={<span className="muted">Releases come from the enabled indexers. Grabbing one sends it to your download client.</span>}>
+  const panel = (
+    <>
       <form className="search-row" onSubmit={(e) => { e.preventDefault(); search(query); }}>
         <input className="input" value={query} placeholder="Search terms" onChange={(e) => setQuery(e.target.value)} />
         <button className="btn" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Search'}</button>
@@ -107,6 +116,14 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
           )}
         </>
       )}
+      {!loading && !error && !state && <p className="muted">Search did not return a result.</p>}
+    </>
+  );
+  if (embedded) return <div className="release-panel">{panel}</div>;
+  return (
+    <Modal title={`Search releases — ${bookTitle}`} onClose={onClose || (() => undefined)} wide
+      footer={<span className="muted">Releases come from the enabled indexers. Grabbing one sends it to your download client.</span>}>
+      {panel}
     </Modal>
   );
 }

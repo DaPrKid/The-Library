@@ -16,11 +16,12 @@
 // `X-Api-Key` or `?apikey=`. A browser session is also accepted, which makes
 // the shim inspectable from the UI.
 import express from 'express';
+import { listTags } from './tags.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
-  all, get, findApiToken, touchApiToken, paths, getSettings, setSettings,
+  all, get, run, now, findApiToken, touchApiToken, paths, getSettings, setSettings,
 } from './db.js';
 import { currentUser, appApiKeyMatches, presentedApiKey } from './auth.js';
 import { listRoots, rootFor } from './roots.js';
@@ -546,6 +547,47 @@ function saveIndexers(list) {
   setSettings({ readarrIndexers: JSON.stringify(list) });
 }
 
+function fieldValue(body, name) {
+  const fields = Array.isArray(body?.fields) ? body.fields : [];
+  const found = fields.find((field) => field?.name === name);
+  return found ? found.value : body?.[name];
+}
+
+/** Prowlarr's pushed indexer becomes a real searchable row, marked with its sync id. */
+export function mirrorProwlarrIndexer(body) {
+  const id = Number(body?.id);
+  if (!id) return null;
+  const implementation = String(body.implementation || body.name || '').toLowerCase();
+  const type = implementation.includes('torznab') || body.protocol === 'torrent' ? 'torznab' : 'newznab';
+  const url = String(fieldValue(body, 'baseUrl') || '').trim();
+  const apiKey = String(fieldValue(body, 'apiKey') || '').trim();
+  const rawCategories = fieldValue(body, 'categories');
+  const categories = Array.isArray(rawCategories)
+    ? rawCategories.map((item) => item?.id ?? item).filter(Boolean).join(',')
+    : String(rawCategories || '7000,7020,3030');
+  const enabled = body.enable === false ? 0 : 1;
+  const existing = get('SELECT id FROM indexers WHERE prowlarr_id = ?', id);
+  if (existing) {
+    run('UPDATE indexers SET name = ?, type = ?, url = ?, api_key = ?, categories = ?, enabled = ?, priority = ? WHERE id = ?',
+      body.name || 'Prowlarr', type, url, apiKey, categories, enabled, Number(body.priority) || 25, existing.id);
+    return existing.id;
+  }
+  const info = run(
+    `INSERT INTO indexers(name, type, url, api_key, categories, enabled, priority, added_at, prowlarr_id)
+     VALUES(?,?,?,?,?,?,?,?,?)`,
+    body.name || 'Prowlarr', type, url, apiKey, categories, enabled, Number(body.priority) || 25, now(), id
+  );
+  return Number(info.lastInsertRowid);
+}
+
+readarr.get('/tag', (_req, res) => {
+  res.json(listTags().map((tag) => ({ id: tag.id, label: tag.name })));
+});
+
+readarr.get('/tag/detail', (_req, res) => {
+  res.json(listTags().map((tag) => ({ id: tag.id, label: tag.name })));
+});
+
 readarr.get('/indexer/schema', (_req, res) => {
   // Prowlarr picks Newznab for usenet and Torznab for torrents and throws if
   // either is missing, so both are always offered.
@@ -578,6 +620,7 @@ readarr.post('/indexer', (req, res) => {
   const indexer = { ...(req.body || {}), id: nextId };
   list.push(indexer);
   saveIndexers(list);
+  mirrorProwlarrIndexer(indexer);
   res.status(201).json(indexer);
 });
 
@@ -590,11 +633,14 @@ readarr.put('/indexer/:id', (req, res) => {
   }
   list[index] = { ...list[index], ...(req.body || {}), id: list[index].id };
   saveIndexers(list);
+  mirrorProwlarrIndexer(list[index]);
   res.json(list[index]);
 });
 
 readarr.delete('/indexer/:id', (req, res) => {
-  saveIndexers(storedIndexers().filter((row) => Number(row.id) !== Number(req.params.id)));
+  const id = Number(req.params.id);
+  saveIndexers(storedIndexers().filter((row) => Number(row.id) !== id));
+  run('DELETE FROM indexers WHERE prowlarr_id = ?', id);
   res.json({});
 });
 
@@ -606,7 +652,7 @@ readarr.delete('/indexer/:id', (req, res) => {
 readarr.use((req, res) => {
   const message = `${req.method} ${req.baseUrl}${req.path} is not implemented. `
     + 'The Shelfarr Readarr shim answers system/status, rootfolder, qualityprofile, '
-    + 'metadataprofile, author, book and indexer over GET, and accepts the indexer '
+    + 'metadataprofile, tag, author, book and indexer over GET, and accepts the indexer '
     + 'sync that Prowlarr pushes.';
   res.status(req.method === 'GET' ? 404 : 501).json({ message, description: message });
 });

@@ -7,12 +7,16 @@ import { apiGuard, currentUser } from './auth.js';
 import { authPages } from './login.js';
 import { opds } from './opds.js';
 import { readarr } from './readarr.js';
-import { countUsers, deleteExpiredSessions, paths } from './db.js';
+import { countUsers, deleteExpiredSessions, paths, shutdownDatabase } from './db.js';
+import { migrateLegacyPaths } from './legacy-paths.js';
+import { persistenceWarning } from './persistence.js';
 import { startQueueWorker } from './queue.js';
 import { startAutoSearchWorker } from './autosearch.js';
 import { startAuthorRefreshWorker } from './authorrefresh.js';
 import { startCoverWorker } from './covers.js';
 import { startBackupWorker } from './backup.js';
+import { startRssWorker } from './rss.js';
+import { startImportListWorker } from './importlists.js';
 import { resumeInterruptedJobs } from './library.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -73,6 +77,10 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`Shelfarr listening on http://${HOST}:${PORT}`);
   console.log(`Library:   ${paths.library}`);
   console.log(`Downloads: ${paths.downloads}`);
+  const moved = migrateLegacyPaths();
+  if (moved.length) console.log(`[paths] ${moved.join('; ')}`);
+  const storage = persistenceWarning();
+  if (storage) console.warn(`Shelfarr: ${storage}`);
 
   if (countUsers() === 0) {
     console.warn(`No accounts yet: open http://<host>:${PORT}/setup to create the first administrator.`);
@@ -83,6 +91,8 @@ const server = app.listen(PORT, HOST, () => {
   startAuthorRefreshWorker();
   startCoverWorker();
   startBackupWorker();
+  startRssWorker();
+  startImportListWorker();
 
   // A metadata rewrite that was running when the container stopped continues
   // from its saved offset instead of starting the shelf again.
@@ -95,10 +105,23 @@ const server = app.listen(PORT, HOST, () => {
   }, Number(process.env.RESUME_JOB_DELAY_MS || 10_000)).unref?.();
 });
 
+let stopping = false;
+function shutdown(signal) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`\nReceived ${signal}, shutting down.`);
+  const finish = () => {
+    try { shutdownDatabase(); } catch (err) {
+      console.error(`Database shutdown failed: ${err.message}`);
+    }
+    process.exit(0);
+  };
+  // Stop accepting requests, then checkpoint SQLite. The timer is what Docker's
+  // stop timeout falls back on when a connection is still open.
+  server.close(finish);
+  setTimeout(finish, 3000).unref();
+}
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => {
-    console.log(`\nReceived ${signal}, shutting down.`);
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000).unref();
-  });
+  process.on(signal, shutdown);
 }

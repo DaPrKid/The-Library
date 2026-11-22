@@ -92,6 +92,15 @@ test('a key is required, and can arrive as a header or a query parameter', async
   assert.equal(res.status, 200);
 });
 
+test('tags are an empty list because Shelfarr does not assign them', async () => {
+  const tags = await call('/api/v1/tag');
+  assert.equal(tags.status, 200);
+  assert.deepEqual(tags.body, []);
+  const detail = await call('/api/v1/tag/detail');
+  assert.equal(detail.status, 200);
+  assert.deepEqual(detail.body, []);
+});
+
 test('root folders report their path, accessibility and free space', async () => {
   const { status, body } = await call('/api/v1/rootfolder');
   assert.equal(status, 200);
@@ -255,6 +264,11 @@ test('Prowlarr can test, add, update and remove a synced indexer', async () => {
   assert.equal(created.status, 201);
   assert.equal(typeof created.body.id, 'number');
   assert.equal(created.body.name, 'MyTracker (Prowlarr)');
+  const mirrored = get('SELECT type, url, api_key, categories FROM indexers WHERE prowlarr_id = ?', created.body.id);
+  assert.equal(mirrored.type, 'torznab');
+  assert.equal(mirrored.url, 'http://192.168.5.2:9696/5/');
+  assert.equal(mirrored.api_key, 'prowlarr-key');
+  assert.match(mirrored.categories, /7000/);
 
   const list = (await call('/api/v1/indexer')).body;
   assert.equal(list.length, 1);
@@ -273,6 +287,7 @@ test('Prowlarr can test, add, update and remove a synced indexer', async () => {
   assert.equal((await call('/api/v1/indexer', { key: fullToken, method: 'DELETE' })).status, 501);
 
   assert.equal((await call(`/api/v1/indexer/${created.body.id}`, { key: fullToken, method: 'DELETE' })).status, 200);
+  assert.equal(get('SELECT id FROM indexers WHERE prowlarr_id = ?', created.body.id), undefined);
   assert.deepEqual((await call('/api/v1/indexer')).body, []);
   assert.equal((await call(`/api/v1/indexer/${created.body.id}`)).status, 404);
 });
