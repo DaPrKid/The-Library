@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dedupeWorks, isCollection, languageOf } from '../web/src/lib/works.js';
+import { dedupeWorks, isCollection, languageOf } from '../server/lib/works.js';
 import { groupSeries } from '../web/src/lib/seriesGroups.js';
 
 const row = (title, series = '', seriesIndex = '', extra = {}) => ({

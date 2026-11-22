@@ -9,7 +9,7 @@ import { metadataRejection, profileForBook } from './metaprofiles.js';
 import { notify } from './notify.js';
 import { collectBibliography } from './bibliography.js';
 import { bioMatchesAuthor, liveMetadata, looseTitle, namesAgree } from './identity.js';
-import { allowedLanguages, isCollection, languageOf, positionOf, workKey } from '../web/src/lib/works.js';
+import { allowedLanguages, isCollection, languageOf, positionOf, workKey } from './lib/works.js';
 
 const CHECK_MS = Number(process.env.AUTHOR_REFRESH_CHECK_MS || 600_000);
 const BATCH = Math.max(1, Number(process.env.AUTHOR_REFRESH_BATCH || 3));

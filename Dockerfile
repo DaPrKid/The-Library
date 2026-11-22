@@ -6,6 +6,8 @@ WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/ ./
+# The UI bundles the work-dedupe module that lives with the server.
+COPY server/lib /app/server/lib
 RUN npm run build
 
 # ---------- runtime ----------

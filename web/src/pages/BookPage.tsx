@@ -8,7 +8,7 @@ import { Action, ActionBar } from '../components/ActionBar';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { bookDetailPanels } from '../lib/bookPanels.js';
 import { bySeriesPosition, seriesHeading, seriesPositionLabel, volumeTitle } from '../lib/seriesGroups.js';
-import { dedupeWorks, isCollection } from '../lib/works.js';
+import { dedupeWorks, isCollection } from '../../../server/lib/works.js';
 
 export default function BookPage() {
   const { id } = useParams();

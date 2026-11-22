@@ -7,7 +7,7 @@ import type { Book } from '../lib/api';
 import { Cover, Loading, Prose, StatusBadge, toast, useApi, useLiveLibrary } from '../components/ui';
 import { Action, ActionBar, Icon, Stars } from '../components/ActionBar';
 import { groupSeries, seriesHeading, seriesPositionLabel, volumeTitle } from '../lib/seriesGroups.js';
-import { allowedLanguages, dedupeWorks } from '../lib/works.js';
+import { allowedLanguages, dedupeWorks } from '../../../server/lib/works.js';
 import { ReleaseSearch } from '../components/AddAuthor';
 
 const seriesNameOf = (book: Book) => (book.series || '').trim();
