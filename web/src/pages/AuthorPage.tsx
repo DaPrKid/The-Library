@@ -7,6 +7,7 @@ import type { Book } from '../lib/api';
 import { Cover, Loading, Prose, StatusBadge, toast, useApi, useLiveLibrary } from '../components/ui';
 import { Action, ActionBar, Icon, Stars } from '../components/ActionBar';
 import { groupSeries, seriesHeading, seriesPositionLabel, volumeTitle } from '../lib/seriesGroups.js';
+import { allowedLanguages, dedupeWorks } from '../lib/works.js';
 import { ReleaseSearch } from '../components/AddAuthor';
 
 const seriesNameOf = (book: Book) => (book.series || '').trim();
@@ -97,6 +98,7 @@ export default function AuthorPage() {
   const profiles = useApi(() => api.qualityProfiles(), []);
   const roots = useApi(() => api.rootFolders(), []);
   const releaseProfiles = useApi(() => api.releaseProfiles(), []);
+  const metadataProfiles = useApi(() => api.metadataProfiles(), []);
 
   const refreshPage = useCallback(() => { reload(); roster.reload(); }, [reload, roster.reload]);
   const cataloguePending = data?.enrichment_status === 'pending'
@@ -189,10 +191,12 @@ export default function AuthorPage() {
   if (!data) return null;
 
   const books = [...data.books];
-  const available = books.filter((b) => b.hasFile).length;
-  const { series, ungrouped } = groupSeries(books);
-  const onShelf = ungrouped.filter((book) => book.hasFile || book.monitored);
-  const catalogue = ungrouped.filter((book) => !book.hasFile && !book.monitored);
+  const languageProfile = (metadataProfiles.data || []).find((profile) => profile.id === data.metadata_profile_id);
+  const works = dedupeWorks(
+    books.filter((book) => (book.media_type || 'ebook') === media),
+    { languages: allowedLanguages(languageProfile) },
+  );
+  const { series } = groupSeries(works);
   const initials = data.name.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 
   const row = (book: Book) => (
@@ -270,8 +274,7 @@ export default function AuthorPage() {
   const following = place >= 0 && place < rosterList.length - 1 ? rosterList[place + 1] : null;
   const bytes = books.reduce((sum, book) => sum + (book.file_size || 0), 0);
   const rootPath = (roots.data || []).find((root) => root.id === data.root_folder_id)?.path || 'Default root';
-  const visibleBooks = books
-    .filter((book) => (book.media_type || 'ebook') === media)
+  const visibleBooks = works
     .filter((book) => scope === 'all' || book.hasFile || book.monitored)
     .filter((book) => {
       const q = bookQuery.trim().toLowerCase();
@@ -415,7 +418,7 @@ export default function AuthorPage() {
                   <td className="muted">{book.release_date ? formatDate(book.release_date) : '—'}</td>
                   {showCols.pages && <td className="muted">{book.page_count || '—'}</td>}
                   {showCols.rating && <td><Stars value={book.popularity} /></td>}
-                  <td>{book.hasFile ? <span className="chip">{(book.file_format || 'file').toUpperCase()}</span> : book.monitored ? <span className="status-pill miss">Missing</span> : <span className="status-pill warn">Not monitored</span>}</td>
+                  <td className="status-cell">{book.hasFile ? <span className="chip">{(book.file_format || 'file').toUpperCase()}</span> : book.monitored ? <span className="status-pill miss">Missing</span> : <span className="status-pill warn">Not monitored</span>}</td>
                   <td className="cell-actions">
                     <button className="icon-action" type="button" title={`Search ${book.title}`} aria-label={`Search ${book.title}`} onClick={() => setSearching(book)}><Icon name="search" /></button>
                     <Link className="icon-action" to={`/book/${book.id}`} title="Open details" aria-label="Open details"><Icon name="book" /></Link>

@@ -7,7 +7,8 @@ import { Cover, Loading, Modal, Prose, StatusBadge, toast, useApi, useLiveLibrar
 import { Action, ActionBar } from '../components/ActionBar';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { bookDetailPanels } from '../lib/bookPanels.js';
-import { bySeriesPosition, isCollectedVolume, seriesHeading, seriesPositionLabel, volumeTitle } from '../lib/seriesGroups.js';
+import { bySeriesPosition, seriesHeading, seriesPositionLabel, volumeTitle } from '../lib/seriesGroups.js';
+import { dedupeWorks, isCollection } from '../lib/works.js';
 
 export default function BookPage() {
   const { id } = useParams();
@@ -357,7 +358,7 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
 function SeriesOnBook({ bookId, pending, revision }: { bookId: number; pending: boolean; revision: string }) {
   const series = useApi(() => api.bookSeries(bookId), [bookId, revision]);
   useLiveLibrary(series.reload, pending);
-  const books = [...(series.data?.books || [])].filter((item) => !isCollectedVolume(item)).sort(bySeriesPosition);
+  const books = dedupeWorks([...(series.data?.books || [])].filter((item) => !isCollection(item))).sort(bySeriesPosition);
   const heading = series.data?.series
     ? seriesHeading(series.data.series, series.data.seriesBy, '')
     : '';

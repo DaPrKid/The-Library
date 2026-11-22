@@ -24,6 +24,7 @@ export interface Author {
   root_folder_id?: number | null;
   release_profile_id?: number | null;
   monitor_policy?: 'all' | 'future' | 'missing' | 'none';
+  metadata_profile_id?: number | null;
   last_refresh_at?: string | null;
   enrichment_status?: 'pending' | 'ready' | 'failed' | string;
 }

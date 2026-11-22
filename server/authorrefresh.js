@@ -9,6 +9,7 @@ import { metadataRejection, profileForBook } from './metaprofiles.js';
 import { notify } from './notify.js';
 import { collectBibliography } from './bibliography.js';
 import { bioMatchesAuthor, liveMetadata, looseTitle, namesAgree } from './identity.js';
+import { allowedLanguages, isCollection, languageOf, positionOf, workKey } from '../web/src/lib/works.js';
 
 const CHECK_MS = Number(process.env.AUTHOR_REFRESH_CHECK_MS || 600_000);
 const BATCH = Math.max(1, Number(process.env.AUTHOR_REFRESH_BATCH || 3));
@@ -40,11 +41,21 @@ export function scrubMismatchedAuthor(authorId) {
 
 function rememberWork(author, work, monitored) {
   const rows = all(
-    "SELECT id, title, foreign_id FROM books WHERE author_id = ? AND (media_type IS NULL OR media_type = 'ebook')",
+    "SELECT id, title, foreign_id, series, series_index FROM books WHERE author_id = ? AND (media_type IS NULL OR media_type = 'ebook')",
     author.id,
   );
-  const key = looseTitle(work.title);
-  const existing = rows.find((row) => row.foreign_id === work.foreignId || (key && looseTitle(row.title) === key));
+  const profile = profileForBook({}, author);
+  const languages = new Set(allowedLanguages(profile));
+  const candidate = { ...work, series_index: work.seriesIndex || work.series_index || '' };
+  if (isCollection(candidate) || !languages.has(languageOf(candidate))) return 0;
+  const key = workKey(candidate);
+  const position = positionOf(candidate);
+  const existing = rows.find((row) => {
+    if (row.foreign_id === work.foreignId) return true;
+    if (!key || workKey(row) !== key) return false;
+    const current = positionOf(row);
+    return !position || !current || current === position;
+  });
   if (existing) {
     run(`UPDATE books SET
         series = CASE WHEN series IS NULL OR series = '' THEN ? ELSE series END,
@@ -61,9 +72,14 @@ function rememberWork(author, work, monitored) {
     work.overview || '', work.coverUrl || '',
     work.popularity || null, work.pageCount || null, work.releaseDate || null,
     work.series || '', existing.id);
+    if (work.foreignId && work.foreignId !== existing.foreign_id) {
+      run(`INSERT OR IGNORE INTO book_editions(book_id, source_key, title, publish_date, page_count, isbn, language, cover_url, created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)`,
+      existing.id, work.foreignId, work.title, work.releaseDate || null, work.pageCount || null,
+      work.isbn || null, null, work.coverUrl || '', now());
+    }
     return 0;
   }
-  const profile = profileForBook({}, author);
   const reason = metadataRejection(profile, {
     ...work,
     release_date: work.releaseDate || '',
