@@ -39,31 +39,53 @@ const builtin = {
     const format = item.format || extFromUrl(item.download_url);
     const fileName = `${item.id}-${(item.guid || 'release').replace(/[^a-z0-9]+/gi, '-').slice(0, 60)}.${format}`;
     const filePath = path.join(dir, fileName);
+    // Bytes go to `<name>.part` and only become the real file once the stream
+    // ends, so an interrupted transfer can never be imported as a whole book.
+    const partPath = `${filePath}.part`;
 
     const res = await safeFetch(item.download_url, {}, 0);
     if (!res.ok || !res.body) throw new Error(`Download failed: HTTP ${res.status}`);
     const total = Number(res.headers.get('content-length') || item.size || 0);
 
-    const state = { bytes: 0, total, filePath, done: false, error: null, startedAt: Date.now() };
+    const state = { bytes: 0, total, filePath, partPath, done: false, error: null, startedAt: Date.now() };
     transfers.set(item.id, state);
 
-    const fileStream = fs.createWriteStream(filePath);
+    const fileStream = fs.createWriteStream(partPath);
     const body = Readable.fromWeb(res.body);
     body.on('data', (chunk) => { state.bytes += chunk.length; });
     pipeline(body, fileStream)
-      .then(() => { state.done = true; })
-      .catch((err) => { state.error = err.message; });
+      .then(async () => {
+        await fsp.rename(partPath, filePath);
+        state.done = true;
+      })
+      .catch((err) => {
+        state.error = err.message;
+        fsp.rm(partPath, { force: true }).catch(() => {});
+      });
 
-    return { downloadId: `builtin-${item.id}` };
+    // The queue row records where the finished file will be, so a restart can
+    // tell the difference between "already downloaded" and "nobody is running".
+    return { downloadId: `builtin-${item.id}`, downloadPath: filePath };
   },
 
   async poll(item) {
     const state = transfers.get(item.id);
     if (!state) {
+      // A restart empties this map. The row is all that is left, and waiting for
+      // a transfer that no longer exists is how a book sat at "downloading"
+      // forever: finish if the file is there, otherwise say it was interrupted.
       if (item.download_path && fs.existsSync(item.download_path)) {
         return { progress: 100, complete: true, sourcePath: item.download_path };
       }
-      return { progress: 0, message: 'Waiting for download' };
+      if (item.download_path) await fsp.rm(`${item.download_path}.part`, { force: true }).catch(() => {});
+      return {
+        progress: 0,
+        failed: true,
+        // Nothing was wrong with the release, so it should not sit out the full
+        // search cooldown before the book is tried again.
+        retrySoon: true,
+        error: 'The download was interrupted by a restart — searching for another release',
+      };
     }
     if (state.error) return { progress: 0, failed: true, error: state.error };
     if (state.done) {
@@ -79,8 +101,12 @@ const builtin = {
     if (state) {
       transfers.delete(item.id);
       await fsp.rm(state.filePath, { force: true });
+      await fsp.rm(state.partPath, { force: true });
     }
-    if (item.download_path) await fsp.rm(item.download_path, { force: true });
+    if (item.download_path) {
+      await fsp.rm(item.download_path, { force: true });
+      await fsp.rm(`${item.download_path}.part`, { force: true });
+    }
   },
 };
 

@@ -68,8 +68,11 @@ export async function grabRelease(bookId, release, clientId) {
 
   try {
     const added = await impl.add({ ...queueRow, format }, client);
-    run("UPDATE queue SET download_id = ?, status = 'downloading', updated_at = ? WHERE id = ?",
-      added.downloadId || '', now(), queueId);
+    // A client that downloads into this filesystem reports where the file will
+    // land; storing it now is what lets a restart finish or fail the download
+    // instead of waiting on a transfer that no longer exists.
+    run("UPDATE queue SET download_id = ?, download_path = COALESCE(?, download_path), status = 'downloading', updated_at = ? WHERE id = ?",
+      added.downloadId || '', added.downloadPath || null, now(), queueId);
   } catch (err) {
     run("UPDATE queue SET status = 'failed', error = ?, updated_at = ? WHERE id = ?", err.message, now(), queueId);
     logEvent('grabFailed', book.title, err.message, book.id);

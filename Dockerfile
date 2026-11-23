@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---------- build the web UI ----------
-FROM node:24-alpine AS web
+FROM node:24.22.3-alpine AS web
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -9,7 +9,7 @@ COPY web/ ./
 RUN npm run build
 
 # ---------- runtime ----------
-FROM node:24-alpine
+FROM node:24.22.3-alpine
 ENV NODE_ENV=production \
     PORT=8787 \
     DATA_DIR=/data \

@@ -366,11 +366,16 @@ function formatBytes(bytes) {
   return `${(bytes / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-function markFailed(row, error) {
+function markFailed(row, error, { retrySoon = false } = {}) {
   run("UPDATE queue SET status = 'failed', error = ?, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
     error, now(), row.id);
   run("UPDATE books SET status = 'wanted' WHERE id = ? AND NOT EXISTS (SELECT 1 FROM book_files WHERE book_id = ?)",
     row.book_id, row.book_id);
+  // A restart is not the release's fault: clear the search claim so the next
+  // automatic pass looks again, instead of waiting out the retry window.
+  if (retrySoon && row.book_id) {
+    run('UPDATE books SET last_search_at = NULL WHERE id = ?', row.book_id);
+  }
   logEvent('downloadFailed', row.book_title, error, row.book_id);
   notify('downloadFailed', { title: row.book_title, message: error, bookId: row.book_id }).catch(() => {});
 }
@@ -417,7 +422,10 @@ export async function tickQueue() {
         continue;
       }
 
-      if (result.failed) { markFailed(row, result.error || 'Download failed'); continue; }
+      if (result.failed) {
+        markFailed(row, result.error || 'Download failed', { retrySoon: !!result.retrySoon });
+        continue;
+      }
       if (result.downloadId && result.downloadId !== row.download_id) {
         run('UPDATE queue SET download_id = ? WHERE id = ?', result.downloadId, row.id);
       }

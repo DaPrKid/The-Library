@@ -111,12 +111,14 @@ Library → Search release → Download → Import → Available
 - **Scriptable API** — bearer tokens with read-only or read/write scope, hashed at rest and
   revocable, so automation does not need a browser session.
 - **Honest retries** — a download client that fails to answer is retried with a growing delay
-  before the release is called dead.
+  before the release is called dead. A download the container was running when it stopped is
+  reported as interrupted instead of waited on forever, and the book is searched again on the
+  next pass.
 - **Shelf housekeeping** — duplicate books and the volume numbers missing from a series are
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — 139 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
+- **Tested** — 153 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
   and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
   library scanning, quality and release profiles (including scoping), the scheduled author
   refresh, root folders, remote path mapping, indexer limits, editions, notifications, the extra
@@ -365,6 +367,20 @@ Library root, download folder, naming template, import mode, preferred formats, 
 search interval and the author refresh interval are also editable in **Settings → General** at
 runtime.
 
+### Secrets at rest
+
+The SMTP password, the Prowlarr API key, download-client passwords and the key shown in
+Settings → General are stored in the SQLite database in `/data`, unencrypted — and a database
+backup contains them too. Protect the folder rather than the rows:
+
+- keep `/data` on storage only you and the container can read (on Unraid, the appdata share);
+- set `UMASK=077` if newly created files should be owner-only;
+- treat a database copy like a password file when you move it off the server;
+- give an integration its own `API_KEY` instead of sharing an administrator password.
+
+A leaked backup is the realistic exposure here, not a leaked page: nothing outside the container
+needs to read those values.
+
 ### Prowlarr
 
 Prowlarr can own the indexer definitions: put its URL and API key in
@@ -401,7 +417,13 @@ take.
 
 All endpoints live under `/api` and return JSON. Everything requires a session cookie
 except `/health` (used by the container healthcheck) and `/auth/me` (which reports the
-signed-in user, or 401). `POST /setup`, `/login` and `/logout` are form endpoints on the
+signed-in user, or 401). `/health` also reports whether `/data`, `/books` and `/downloads`
+are writable and are actually mounts, so a missing `-v` shows up as a warning instead of a
+library that vanishes on the next recreate.
+
+List endpoints that can grow (`/books`, `/authors`, the books on an author) accept `?limit=`
+and `?offset=` and send the full count as `X-Total-Count`; without them they return everything,
+which is what the UI does for a normal-sized shelf. `POST /setup`, `/login` and `/logout` are form endpoints on the
 server-rendered pages, not part of this JSON API.
 
 ```
@@ -516,6 +538,10 @@ signed-in browser session is also accepted, so the paths can be opened from the 
   monitored books per run, then waits for *Settings → Automation → interval* (60 minutes by
   default). Books with no release cool down for 24 hours. Adding a book with "search right
   away" grabs it immediately. Turn the setting off to keep grabbing fully manual.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).
 
 ## Project layout
 

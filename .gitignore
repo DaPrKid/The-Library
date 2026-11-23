@@ -12,3 +12,6 @@ web/tsconfig.tsbuildinfo
 
 # local GitHub CLI credentials (never commit)
 .ghconfig/
+
+# Scratch output (downloaded archives, screenshots) never ships
+/artifacts/

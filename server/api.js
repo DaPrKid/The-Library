@@ -37,6 +37,7 @@ import {
 import { sendBookToKindle, sendTestNotification } from './notify.js';
 import { runBackup, backupReport, verifyBackup, restoreBackup } from './backup.js';
 import { pruneEmptyDirs } from './paths.js';
+import { persistenceReport } from './persistence.js';
 
 export const api = express.Router();
 api.use(express.json({ limit: '1mb' }));
@@ -70,6 +71,41 @@ function bookRow(book) {
   return { ...book, monitored: !!book.monitored, file: files[0] || null, files, hasFile: files.length > 0 };
 }
 
+/**
+ * The same shape as `bookRow`, for a list, with one query for every file instead
+ * of one per book. A library page is hundreds of rows, so the per-row version
+ * turned a page load into hundreds of SQLite round trips.
+ */
+function booksWithFiles(rows) {
+  if (!rows.length) return [];
+  const ids = rows.map((row) => row.id);
+  const files = all(
+    `SELECT * FROM book_files WHERE book_id IN (${ids.map(() => '?').join(',')}) ORDER BY id ASC`,
+    ...ids
+  );
+  const byBook = new Map();
+  for (const file of files) {
+    const list = byBook.get(file.book_id);
+    if (list) list.push(file);
+    else byBook.set(file.book_id, [file]);
+  }
+  return rows.map((book) => {
+    const list = byBook.get(book.id) || [];
+    return { ...book, monitored: !!book.monitored, file: list[0] || null, files: list, hasFile: list.length > 0 };
+  });
+}
+
+/**
+ * Optional paging for list endpoints. `?limit=` and `?offset=` are honoured when
+ * present and the full count is sent as `X-Total-Count`, so a client can page
+ * without a second request. Without them the response is what it always was.
+ */
+function pageOf(req, rows) {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 0, 0), 500);
+  const offset = Math.max(Number(req.query.offset) || 0, 0);
+  return { total: rows.length, page: limit ? rows.slice(offset, offset + limit) : rows };
+}
+
 const bookWithFile = `
   SELECT b.*, a.name AS author_name,
     f.path AS file_path, f.size AS file_size, f.format AS file_format, f.added_at AS file_added_at
@@ -88,13 +124,18 @@ api.get('/health', (_req, res) => {
       files: get('SELECT COUNT(*) AS n FROM book_files').n,
       queued: get("SELECT COUNT(*) AS n FROM queue WHERE status IN ('queued','downloading')").n,
     },
+    // A container that answers but cannot write its volumes is not healthy: a
+    // missing mount is how a library "disappears" on the next recreate.
+    storage: persistenceReport(),
   });
 });
 
 // ---------------- authors ----------------
-api.get('/authors', (_req, res) => {
+api.get('/authors', (req, res) => {
   const authors = all(`${authorWithCounts} ORDER BY a.sort_name COLLATE NOCASE`);
-  res.json(authors.map((a) => ({ ...a, monitored: !!a.monitored })));
+  const { total, page } = pageOf(req, authors);
+  res.set('X-Total-Count', String(total));
+  res.json(page.map((a) => ({ ...a, monitored: !!a.monitored })));
 });
 
 api.get('/authors/lookup', wrap(async (req, res) => {
@@ -109,7 +150,9 @@ api.get('/authors/:id', (req, res) => {
   const author = get(`${authorWithCounts} WHERE a.id = ?`, req.params.id);
   if (!author) return res.status(404).json({ error: 'Author not found' });
   const books = all(`${bookWithFile} WHERE b.author_id = ? ORDER BY COALESCE(b.release_date, '9999') ASC, b.sort_title`, req.params.id);
-  res.json({ ...author, monitored: !!author.monitored, books: books.map(bookRow) });
+  const { total, page } = pageOf(req, books);
+  res.set('X-Total-Count', String(total));
+  res.json({ ...author, monitored: !!author.monitored, books: booksWithFiles(page) });
 });
 
 api.post('/authors', adminOnly, wrap(async (req, res) => {
@@ -235,7 +278,9 @@ api.get('/books', (req, res) => {
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const rows = all(`${bookWithFile} ${where} ORDER BY COALESCE(b.release_date,'9999') ASC`, ...params);
-  res.json(rows.map(bookRow));
+  const { total, page } = pageOf(req, rows);
+  res.set('X-Total-Count', String(total));
+  res.json(booksWithFiles(page));
 });
 
 api.get('/books/lookup', wrap(async (req, res) => {
@@ -625,7 +670,7 @@ api.get('/calendar', (req, res) => {
   const rows = all(`${bookWithFile} WHERE b.release_date IS NOT NULL AND b.release_date >= ? AND b.release_date <= ?
     ORDER BY b.release_date ASC`, start, end);
   const grouped = {};
-  for (const row of rows.map(bookRow)) {
+  for (const row of booksWithFiles(rows)) {
     const key = row.release_date.slice(0, 10);
     (grouped[key] ||= []).push(row);
   }

@@ -18,6 +18,9 @@ export const dbPath = path.join(DATA_DIR, 'shelfarr.db');
 export let db = new DatabaseSync(dbPath);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
+// A restore replaces the file and a long write can hold the lock; without this a
+// second connection (or the same one, mid-restore) fails with SQLITE_BUSY.
+db.exec('PRAGMA busy_timeout = 5000;');
 
 // Kept as a string because it is re-applied after a backup is restored.
 const SCHEMA = `
@@ -615,6 +618,20 @@ function seed() {
 }
 seed();
 
+/**
+ * Folds the write-ahead log back into the database file. Called on shutdown so a
+ * stop never leaves a `.db-wal` that a later copy or mount could lose.
+ */
+export function checkpointDatabase() {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    return true;
+  } catch (err) {
+    console.error('[db] could not checkpoint the write-ahead log:', err.message);
+    return false;
+  }
+}
+
 /** Closes the handle so the file can be replaced by a restore. */
 export function closeDatabase() {
   try { db.close(); } catch { /* already closed */ }
@@ -626,6 +643,7 @@ export function reopenDatabase() {
   db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
   migrate();
   seed();

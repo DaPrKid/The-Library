@@ -7,7 +7,7 @@ import { apiGuard, currentUser } from './auth.js';
 import { authPages } from './login.js';
 import { opds } from './opds.js';
 import { readarr } from './readarr.js';
-import { countUsers, deleteExpiredSessions, paths } from './db.js';
+import { checkpointDatabase, closeDatabase, countUsers, deleteExpiredSessions, paths } from './db.js';
 import { startQueueWorker } from './queue.js';
 import { startAutoSearchWorker } from './autosearch.js';
 import { startAuthorRefreshWorker } from './authorrefresh.js';
@@ -95,10 +95,32 @@ const server = app.listen(PORT, HOST, () => {
   }, Number(process.env.RESUME_JOB_DELAY_MS || 10_000)).unref?.();
 });
 
+let stopping = false;
+
+/**
+ * Stop the HTTP server, fold the WAL into the database, then exit. A `docker
+ * stop` must leave a database that needs no recovery: the next start opens it
+ * directly, and a copy taken while it is stopped is complete.
+ */
+function shutdown(code = 0) {
+  if (stopping) return;
+  stopping = true;
+  server.close(() => {
+    checkpointDatabase();
+    closeDatabase();
+    process.exit(code);
+  });
+  // An open keep-alive connection must not hold the container hostage.
+  setTimeout(() => {
+    checkpointDatabase();
+    closeDatabase();
+    process.exit(code);
+  }, 3000).unref();
+}
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     console.log(`\nReceived ${signal}, shutting down.`);
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000).unref();
+    shutdown(0);
   });
 }
