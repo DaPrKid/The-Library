@@ -15,7 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      security-events: write
       actions: read
 
     steps:
@@ -28,7 +27,21 @@ jobs:
           languages: javascript-typescript
           queries: security-and-quality
 
+      # The results are kept as a SARIF artifact rather than uploaded: this
+      # repository is private, and publishing to the Security tab needs code
+      # scanning enabled for it (GitHub Advanced Security). With that on, delete
+      # `upload: never` and the artifact step and the alerts appear there.
       - name: Analyze
         uses: github/codeql-action/analyze@v3
         with:
+          upload: never
+          output: codeql-results
           category: /language:javascript-typescript
+
+      - name: Keep the SARIF report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeql-sarif
+          path: codeql-results
+          if-no-files-found: warn
