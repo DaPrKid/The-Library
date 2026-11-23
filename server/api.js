@@ -403,6 +403,19 @@ api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
   }
   if (!info) return res.status(502).json({ error: 'Could not read this book from Open Library' });
 
+  // Open Library's work record carries a series only when someone filled it in;
+  // Wikidata usually knows it, which is what makes the series row appear here.
+  if (!info.series) {
+    const catalogue = await wikidataCatalogue(book.author_name).catch(() => null);
+    const hit = catalogue?.entries?.get(normTitle(book.title));
+    if (hit) {
+      info.series = hit.series || '';
+      info.seriesIndex = hit.seriesIndex || '';
+      info.seriesRef = hit.seriesRef || '';
+      info.releaseDate = info.releaseDate || hit.releaseDate || null;
+    }
+  }
+
   const edition = await getWorkEdition(book.foreign_id, { language: book.language || '' }).catch(() => null);
   // A printing's own scan beats whatever the work record listed first.
   const picked = edition?.coverUrl || info.coverUrl || '';
@@ -902,7 +915,9 @@ api.get('/manual-import', wrap(async (_req, res) => {
 }));
 
 api.post('/manual-import', adminOnly, wrap(async (req, res) => {
-  res.json(await applyManualImport({ path: req.body?.path, bookId: req.body?.bookId }));
+  res.json(await applyManualImport({
+    path: req.body?.path, bookId: req.body?.bookId, work: req.body?.work,
+  }));
 }));
 
 // ---------------- import lists ----------------

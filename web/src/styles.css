@@ -508,3 +508,56 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   .author-header-actions { flex-direction: row; width: 100%; justify-content: flex-start; }
   .table th:nth-child(3), .table td:nth-child(3) { display: none; }
 }
+
+/* ---------------- manual import ---------------- */
+.import-list { display: flex; flex-direction: column; gap: 8px; max-height: 58vh; overflow-y: auto; padding-right: 2px; }
+.import-row {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+  background: var(--panel); border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
+}
+.import-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.import-file { font-weight: 600; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
+.import-select { flex: 0 0 320px; width: 320px; }
+
+@media (max-width: 760px) {
+  .import-row { flex-wrap: wrap; }
+  .import-select { flex: 1 1 100%; width: 100%; }
+}
+
+/* ---------------- series ---------------- */
+.series-head {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  font-weight: 650; font-size: 13.5px; margin-bottom: 12px;
+}
+.series-volumes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.series-volume {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 9px; border-radius: var(--radius-sm); transition: background 120ms;
+}
+.series-volume:hover { background: rgba(255, 255, 255, 0.045); }
+.series-volume:hover .series-volume-title { color: var(--accent); }
+.series-number {
+  flex: 0 0 30px; padding: 2px 0; border-radius: 5px; text-align: center;
+  font-size: 11px; font-weight: 700; color: var(--accent);
+  background: var(--accent-soft); border: 1px solid rgba(232, 163, 61, 0.22);
+}
+.series-volume-title {
+  flex: 1 1 auto; min-width: 0; font-size: 13px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color 120ms;
+}
+.section-title { margin-top: 24px; }
+
+/* ---------------- settings ---------------- */
+.settings-form { gap: 18px; }
+.panel-title { display: flex; flex-direction: column; gap: 5px; margin-bottom: 16px; }
+.panel-title h2 { margin-bottom: 0; }
+.panel-title p { max-width: 740px; line-height: 1.55; }
+.field { gap: 7px; margin-bottom: 16px; }
+.field small { line-height: 1.5; }
+.settings-save {
+  position: sticky; bottom: 14px; z-index: 5;
+  display: flex; align-items: center; gap: 14px; padding: 12px 16px;
+  background: rgba(22, 29, 37, 0.95); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow); backdrop-filter: blur(6px);
+}
+

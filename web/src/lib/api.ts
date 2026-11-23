@@ -225,17 +225,15 @@ export interface NotificationType {
   hint: string;
 }
 
-export interface Edition {
-  id: number;
-  book_id: number;
-  source_key: string;
+/** A work Open Library matched to a filename, offered as an import target. */
+export interface ManualMatch {
+  foreignId: string;
   title: string;
-  publisher: string;
-  publish_date: string;
-  page_count: number | null;
-  isbn: string;
-  language: string;
-  cover_url: string;
+  author: string;
+  authorKey: string;
+  year: string;
+  coverUrl: string;
+  score: number;
 }
 
 export interface ManualCandidate {
@@ -245,7 +243,14 @@ export interface ManualCandidate {
   size: number;
   guess: { title: string; author: string };
   suggestions: { id: number; title: string; author: string; mediaType: string; hasFile: boolean; score: number }[];
+  matches: ManualMatch[];
 }
+
+/** Either an existing book, or an Open Library work to create one from. */
+export type ManualImportTarget = {
+  bookId?: number;
+  work?: { foreignId: string; title: string; author: string; authorKey?: string; year?: string };
+};
 
 export interface ManualImportListing {
   root: string;
@@ -674,15 +679,10 @@ export const api = {
     ),
 
   manualImport: () => request<ManualImportListing>('/manual-import'),
-  applyManualImport: (path: string, bookId: number) =>
-    request<{ ok: boolean; path: string; format: string; replaced: boolean }>('/manual-import', {
-      method: 'POST', body: JSON.stringify({ path, bookId }),
+  applyManualImport: (path: string, target: ManualImportTarget) =>
+    request<{ ok: boolean; bookId: number; path: string; format: string; replaced: boolean }>('/manual-import', {
+      method: 'POST', body: JSON.stringify({ path, ...target }),
     }),
-
-  editions: (id: number, refresh = false) =>
-    request<{ book: Book; editions: Edition[]; warning?: string | null }>(`/books/${id}/editions${refresh ? '?refresh=1' : ''}`),
-  pinEdition: (id: number, sourceKey: string) =>
-    request<{ book: Book; edition: Edition }>(`/books/${id}/edition`, { method: 'POST', body: JSON.stringify({ sourceKey }) }),
 
   clients: () => request<DownloadClient[]>('/clients'),
   clientTypes: () => request<{ type: string; label: string; protocol?: string }[]>('/client-types'),

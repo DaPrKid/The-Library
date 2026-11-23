@@ -51,11 +51,17 @@ Library → Search release → Download → Import → Available
   format at once, and a multi-track audiobook is filed as one folder.
 - **Per-author control** — a monitor policy (everything, only unreleased books, only missing
   files, or nothing), a quality profile, and a root folder, per author and per book.
-- **Editions** — read the printings of a work and pin the one that matches the copy on your
-  shelf, so its publisher, pages, ISBN and language stop moving on the next refresh. Searches
-  then prefer releases in that language.
-- **Manual import** — files sitting in downloads that no book owns are listed with their best
-  guessed book; pick one and the file is moved into the library like a finished download.
+- **Editions** — Shelfarr reads a work's printings, shows the jacket of a real printed copy and
+  describes the book from that same printing, so publisher, pages, ISBN and language belong to
+  the cover above them. There is nothing to pin: refreshes keep following the chosen printing,
+  and searches prefer releases in its language.
+- **Manual import** — files sitting in downloads that no book owns are looked up in Open Library
+  from their filename (author and title, either way round), matched to the best work, and the
+  match is preselected for you. One click creates the book and moves the file in; change the
+  dropdown to import into a book that already exists instead.
+- **Series on the book page** — a series panel lists the volumes on the shelf, so you can see
+  where a book sits and jump to the rest of the run. A book with no series yet says so, and
+  Refresh looks it up in Open Library and Wikidata.
 - **Import lists** — paste a Goodreads or StoryGraph CSV export (or choose the file), preview what
   is new against your shelf, then add the missing rows as wanted books in one go.
 - **Indexer limits** — a minimum seeder count, maximum age and maximum size per indexer, plus
@@ -118,7 +124,7 @@ Library → Search release → Download → Import → Available
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — 153 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
+- **Tested** — 157 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
   and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
   library scanning, quality and release profiles (including scoping), the scheduled author
   refresh, root folders, remote path mapping, indexer limits, editions, notifications, the extra

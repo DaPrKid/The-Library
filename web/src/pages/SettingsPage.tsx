@@ -159,7 +159,11 @@ function GeneralSettings() {
   return (
     <form className="settings-form" onSubmit={save}>
       <section className="panel">
-        <h2>Library</h2>
+        <div className="panel-title">
+          <h2>Library</h2>
+          <p className="muted small">Where books live, and how finished downloads are named and moved in.</p>
+        </div>
+        <div className="form-grid">
         <label className="field">
           <span>Root folder</span>
           <input className="input" value={form.rootFolder} onChange={set('rootFolder')} />
@@ -170,7 +174,7 @@ function GeneralSettings() {
           <input className="input" value={form.downloadsFolder} onChange={set('downloadsFolder')} />
           <small className="muted">Scratch space for in-progress downloads (usually <code>/downloads</code>).</small>
         </label>
-        <label className="field">
+        <label className="field field-full">
           <span>Import mode</span>
           <select className="input" value={form.importMode} onChange={(e) => setForm({ ...form, importMode: e.target.value })}>
             <option value="move">Move — the file leaves the downloads folder</option>
@@ -183,7 +187,7 @@ function GeneralSettings() {
             Copy leaves the download in place even across disks.
           </small>
         </label>
-        <label className="field">
+        <label className="field field-full">
           <span>File naming template</span>
           <input className="input" value={form.namingTemplate} onChange={set('namingTemplate')} />
           <small className="muted">Tokens: <code>{'{Author}'}</code> <code>{'{Title}'}</code> <code>{'{Year}'}</code> <code>{'{Format}'}</code>. Use <code>/</code> for subfolders.</small>
@@ -201,10 +205,14 @@ function GeneralSettings() {
             A shelf full of EPUBs with the cutoff set to <code>epub</code> is left alone.
           </small>
         </label>
+        </div>
       </section>
 
       <section className="panel">
-        <h2>Automation</h2>
+        <div className="panel-title">
+          <h2>Automation</h2>
+          <p className="muted small">Shelfarr searches for what is missing on a schedule, and keeps author catalogues current.</p>
+        </div>
         <label className="field">
           <span>Automatic search</span>
           <select className="input" value={form.autoSearch} onChange={(e) => setForm({ ...form, autoSearch: e.target.value })}>
@@ -263,13 +271,15 @@ function GeneralSettings() {
       </section>
 
       <section className="panel">
-        <h2>API key</h2>
-        <p className="muted small">
-          Other apps — Prowlarr, dashboards, scripts — can use this key instead of a login. Send it as
-          {' '}<code>X-Api-Key: …</code> or <code>Authorization: Bearer …</code>, to either <code>/api</code>
-          {' '}or the Readarr-compatible <code>/api/v1</code>. It can read and write everything, so treat
-          it like your password.
-        </p>
+        <div className="panel-title">
+          <h2>API key</h2>
+          <p className="muted small">
+            Other apps — Prowlarr, dashboards, scripts — can use this key instead of a login. Send it as
+            {' '}<code>X-Api-Key: …</code> or <code>Authorization: Bearer …</code>, to either <code>/api</code>
+            {' '}or the Readarr-compatible <code>/api/v1</code>. It can read and write everything, so treat
+            it like your password.
+          </p>
+        </div>
         {apiKey.loading && !apiKey.data && <Loading label="Reading API key…" />}
         {apiKey.error && <div className="alert alert-error">{apiKey.error}</div>}
         {apiKey.data && (
@@ -295,7 +305,7 @@ function GeneralSettings() {
         )}
       </section>
 
-      <div className="form-actions">
+      <div className="settings-save">
         <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
         {form.dataFolder && <span className="muted small">Database: {form.dataFolder}/shelfarr.db</span>}
       </div>

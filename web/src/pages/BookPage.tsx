@@ -143,6 +143,8 @@ export default function BookPage() {
           {data.file && <div className="book-file-path" title={data.file.path}>{data.file.path}</div>}
         </section>
 
+        <SeriesPanel book={data} />
+
         <BookExtras book={data} onChanged={reload} />
       </div>
 
@@ -302,12 +304,59 @@ function EditBookModal({ book, onClose, onSaved }: { book: Book; onClose: () => 
   );
 }
 
-/** Every file on the shelf, the book's own settings, and its printable editions. */
+/**
+ * The series this book belongs to, with the other volumes on the shelf, so the
+ * page answers "what else is in this series" without leaving for the author.
+ */
+function SeriesPanel({ book }: { book: Book }) {
+  const series = useApi(() => api.seriesGaps(), [book.series]);
+  const name = (book.series || '').trim();
+
+  if (!name) {
+    return (
+      <section className="panel">
+        <h2>Series</h2>
+        <p className="muted small">
+          Shelfarr has no series for this book yet. <strong>Refresh</strong> looks it up from Open Library;
+          <strong> Edit details</strong> sets it by hand.
+        </p>
+      </section>
+    );
+  }
+
+  const group = (series.data || []).find((entry) => entry.name.toLowerCase() === name.toLowerCase());
+  const volumes = (group?.books || []).filter((entry) => entry.id !== book.id);
+
+  return (
+    <section className="panel">
+      <h2>Series</h2>
+      <p className="series-head">
+        <span>{name}{book.series_index ? ` #${book.series_index}` : ''}</span>
+        {group && <span className="muted small">{group.owned} of {group.total} on the shelf</span>}
+      </p>
+      {volumes.length === 0 ? (
+        <p className="muted small">No other volumes from this series are in the library yet.</p>
+      ) : (
+        <ol className="series-volumes">
+          {volumes.map((volume) => (
+            <li key={volume.id}>
+              <Link to={`/book/${volume.id}`} className="series-volume">
+                <span className="series-number">{volume.index || '—'}</span>
+                <span className="series-volume-title">{volume.title}</span>
+                <StatusBadge status={volume.hasFile ? 'available' : volume.status} />
+              </Link>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+/** Every file on the shelf and the book's own settings. */
 function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) {
   const profiles = useApi(() => api.qualityProfiles(), []);
   const releaseProfiles = useApi(() => api.releaseProfiles(), []);
-  const editions = useApi(() => api.editions(book.id), [book.id]);
-  const [pinning, setPinning] = useState('');
   const files = book.files && book.files.length ? book.files : (book.file ? [book.file] : []);
 
   const save = async (patch: Record<string, unknown>) => {
@@ -316,17 +365,6 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
       toast('Book settings saved', 'success');
       onChanged();
     } catch (err) { toast((err as Error).message, 'error'); }
-  };
-
-  const pin = async (sourceKey: string) => {
-    setPinning(sourceKey);
-    try {
-      await api.pinEdition(book.id, sourceKey);
-      toast('Edition pinned', 'success');
-      editions.reload();
-      onChanged();
-    } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setPinning(''); }
   };
 
   return (
@@ -344,7 +382,7 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
         ))}
       </div>
 
-      <h2 style={{ marginTop: 18 }}>Book settings</h2>
+      <h2 className="section-title">Book settings</h2>
       <div className="form-grid">
         <label className="field"><span>Media type</span>
           <select className="input" value={book.media_type || 'ebook'} onChange={(e) => save({ media_type: e.target.value })}>
@@ -368,28 +406,6 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
         </label>
       </div>
 
-      <h2 style={{ marginTop: 18 }}>Editions</h2>
-      <p className="muted small">Pin the printing this book is, so refreshes keep its publisher, pages, ISBN and language.</p>
-      {editions.loading && <Loading />}
-      {editions.data?.warning && <p className="muted small">{editions.data.warning}</p>}
-      {(editions.data?.editions || []).slice(0, 30).map((edition) => (
-        <div key={edition.id} className="match-row">
-          <div className="match-info">
-            <div className="link-strong">{edition.title || book.title}</div>
-            <div className="muted small">
-              {[edition.publisher, edition.publish_date, edition.page_count ? `${edition.page_count} pages` : '', edition.isbn, edition.language]
-                .filter(Boolean).join(' · ') || 'No printing details'}
-            </div>
-          </div>
-          <button className="btn btn-sm" disabled={pinning === edition.source_key || book.edition_key === edition.source_key}
-            onClick={() => pin(edition.source_key)}>
-            {book.edition_key === edition.source_key ? 'Pinned' : pinning === edition.source_key ? 'Pinning…' : 'Use this'}
-          </button>
-        </div>
-      ))}
-      <div className="form-actions">
-        <button className="btn btn-sm btn-ghost" type="button" onClick={() => editions.reload()}>Refresh editions</button>
-      </div>
     </section>
   );
 }

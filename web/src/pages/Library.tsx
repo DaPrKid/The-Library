@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, formatBytes, yearOf } from '../lib/api';
-import type { Author, Book, ManualCandidate } from '../lib/api';
+import type { Author, Book, ManualCandidate, ManualImportTarget } from '../lib/api';
 import { AddAuthor } from '../components/AddAuthor';
 import { AddBook } from '../components/AddBook';
 import { ReleaseSearch } from '../components/AddAuthor';
@@ -118,18 +118,36 @@ export default function Library() {
   );
 }
 
-/** Files in downloads that no book owns, each waiting to be pointed at one. */
+/**
+ * Files in downloads that no book owns. Each one is matched against the shelf
+ * and against Open Library, and the best match is chosen before the screen even
+ * opens — importing is one click unless the guess is wrong.
+ */
 function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { data, error, loading, reload } = useApi(() => api.manualImport(), []);
   const [choice, setChoice] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
 
+  const shelf = data?.books || [];
+  const valueOf = (file: ManualCandidate) => choice[file.path]
+    ?? (file.suggestions[0] ? `book:${file.suggestions[0].id}` : file.matches[0] ? `work:${file.matches[0].foreignId}` : '');
+
+  const targetOf = (file: ManualCandidate, value: string): ManualImportTarget | null => {
+    if (value.startsWith('book:')) return { bookId: Number(value.slice('book:'.length)) };
+    if (!value.startsWith('work:')) return null;
+    const match = file.matches.find((entry) => entry.foreignId === value.slice('work:'.length));
+    if (!match) return null;
+    return {
+      work: { foreignId: match.foreignId, title: match.title, author: match.author, authorKey: match.authorKey, year: match.year },
+    };
+  };
+
   const apply = async (file: ManualCandidate) => {
-    const bookId = Number(choice[file.path] || file.suggestions[0]?.id || 0);
-    if (!bookId) { toast('Pick the book this file belongs to', 'error'); return; }
+    const target = targetOf(file, valueOf(file));
+    if (!target) { toast('Pick the book this file belongs to', 'error'); return; }
     setBusy(file.path);
     try {
-      await api.applyManualImport(file.path, bookId);
+      await api.applyManualImport(file.path, target);
       toast('Imported into the library', 'success');
       reload();
       onDone();
@@ -141,39 +159,61 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
     <Modal title="Manual import" onClose={onClose} wide
       footer={<button className="btn" type="button" onClick={onClose}>Close</button>}>
       <p className="muted small">
-        Files in the downloads folder that no book owns. Matching guesses are shown where they exist —
-        pick the book and the file is moved into the library like a finished download.
+        Files in the downloads folder that no book owns. Shelfarr reads each filename, looks the book up
+        in Open Library and picks the match for you — change it before importing if it is wrong.
       </p>
       {loading && <Loading />}
       {error && <div className="alert alert-error">{error}</div>}
       {!loading && (data?.files.length || 0) === 0 && (
         <p className="muted small">Nothing to import — every file in downloads is already in the library.</p>
       )}
-      {(data?.files || []).map((file) => {
-        const options = file.suggestions.length
-          ? file.suggestions.map((entry) => ({ id: entry.id, label: `${entry.title} — ${entry.author}` }))
-          : (data?.books || []).map((book) => ({ id: book.id, label: `${book.title} — ${book.author_name}` }));
-        return (
-          <div key={file.path} className="match-row">
-            <div className="match-info">
-              <div className="link-strong">{file.relative}</div>
-              <div className="muted small">
-                {file.format.toUpperCase()} · {formatBytes(file.size)}
-                {file.guess.title ? ` · guessed “${file.guess.title}”` : ''}
-                {file.guess.author ? ` by ${file.guess.author}` : ''}
+      <div className="import-list">
+        {(data?.files || []).map((file) => {
+          const value = valueOf(file);
+          const target = targetOf(file, value);
+          const match = target?.work ? file.matches.find((entry) => entry.foreignId === target.work!.foreignId) : null;
+          const book = target?.bookId ? shelf.find((entry) => entry.id === target.bookId) : null;
+          const label = match?.title || book?.title || file.guess.title;
+          return (
+            <div key={file.path} className="import-row">
+              <Cover url={match?.coverUrl} title={label} size="sm" />
+              <div className="import-info">
+                <div className="import-file" title={file.relative}>{file.relative}</div>
+                <div className="muted small">
+                  {file.format.toUpperCase()} · {formatBytes(file.size)}
+                  {match ? ` · Open Library${match.year ? ` · ${match.year}` : ''}` : ''}
+                  {book ? ' · in the library' : ''}
+                  {!match && !book ? ' · no match found' : ''}
+                </div>
               </div>
+              <select className="input import-select" value={value}
+                onChange={(e) => setChoice({ ...choice, [file.path]: e.target.value })}>
+                <option value="">Choose a book…</option>
+                {file.matches.length > 0 && (
+                  <optgroup label="From Open Library — creates the book">
+                    {file.matches.map((entry) => (
+                      <option key={entry.foreignId} value={`work:${entry.foreignId}`}>
+                        {entry.title}{entry.author ? ` — ${entry.author}` : ''}{entry.year ? ` (${entry.year})` : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {shelf.length > 0 && (
+                  <optgroup label="Already in the library">
+                    {shelf.map((entry) => (
+                      <option key={entry.id} value={`book:${entry.id}`}>{entry.title} — {entry.author_name}</option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              <button className="btn btn-sm btn-primary" disabled={busy === file.path || !target}
+                onClick={() => apply(file)}>
+                {busy === file.path ? 'Importing…' : 'Import'}
+              </button>
             </div>
-            <select className="input" value={choice[file.path] ?? String(file.suggestions[0]?.id ?? '')}
-              onChange={(e) => setChoice({ ...choice, [file.path]: e.target.value })}>
-              <option value="">Choose a book…</option>
-              {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-            </select>
-            <button className="btn btn-sm btn-primary" disabled={busy === file.path} onClick={() => apply(file)}>
-              {busy === file.path ? 'Importing…' : 'Import'}
-            </button>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </Modal>
   );
 }
