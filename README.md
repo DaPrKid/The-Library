@@ -196,7 +196,7 @@ docker pull ghcr.io/daprkid/the-library:1.1.0
 docker stop shelfarr
 docker rm shelfarr
 docker run -d --name shelfarr --restart unless-stopped -p 8787:8787 \
-  -e PUID=99 -e PGID=100 -e TZ=Europe/London \
+  -e PUID=99 -e PGID=100 -e TZ=America/New_York \
   -v /mnt/user/appdata/shelfarr:/data \
   -v /mnt/user/Entertainment/books:/books \
   -v /mnt/user/Entertainment/downloads:/downloads \
@@ -253,18 +253,22 @@ Only three paths need review before you hit Apply:
 | Books          | `/mnt/user/Entertainment/books`     | Library root; imported books go below this folder.           |
 | Downloads      | `/mnt/user/Entertainment/downloads` | Scratch space; point it at an existing downloads share if you have one. |
 
-Set **PUID=99** and **PGID=100** (Unraid's `nobody:users`) so imported files stay writable
-from other containers and shares, then open `http://<tower-ip>:8787`.
+**PUID=99** and **PGID=100** (Unraid's `nobody:users`) are the template defaults, so imported
+files stay writable from other containers and shares, and the timezone defaults to
+`America/New_York`. The template also runs Shelfarr on the `Gluetun` network stack, which means it
+publishes no port of its own: add `8787:8787` to the Gluetun container's ports and open
+`http://<tower-ip>:8787`.
 
 The container starts as root only to fix ownership of `/data` (recursively) and the top level
 of `/books` and `/downloads`, then runs the app as `PUID:PGID`. It does not recursively chown
 your existing library, so files created by another owner stay untouched.
 
-**Without the template**, one container straight from the published image:
+**Without the template**, one container straight from the published image (with its own network;
+the Gluetun variant drops `-p` and adds `--network container:Gluetun`):
 
 ```bash
 docker run -d --name shelfarr --restart unless-stopped -p 8787:8787 \
-  -e PUID=99 -e PGID=100 -e TZ=Europe/London \
+  -e PUID=99 -e PGID=100 -e TZ=America/New_York \
   -v /mnt/user/appdata/shelfarr:/data \
   -v /mnt/user/Entertainment/books:/books \
   -v /mnt/user/Entertainment/downloads:/downloads \
@@ -281,16 +285,19 @@ reached by container name.
 ```bash
 docker run -d --name shelfarr --restart unless-stopped \
   --network container:Gluetun \
-  -e PUID=99 -e PGID=100 -e TZ=Europe/London \
+  -e PUID=99 -e PGID=100 -e TZ=America/New_York \
   -v /mnt/user/appdata/shelfarr:/data \
   -v /mnt/user/Entertainment/books:/books \
   -v /mnt/user/Entertainment/downloads:/downloads \
   ghcr.io/daprkid/the-library:latest
 ```
 
-In Unraid, set **Network Type** to `container:Gluetun`, clear the port mapping on Shelfarr and
-publish `8787:8787` on the Gluetun container instead. With Compose the equivalent is
-`network_mode: "service:gluetun"` on the Shelfarr service. Then keep in mind:
+The Unraid template ships in this mode — **Network Type** `container:Gluetun` and no port mapping
+of its own — so publish `8787:8787` on the Gluetun container instead. If your VPN container has a
+different name, set the network type to `container:<its name>`; to give Shelfarr its own network
+again, switch to `bridge` and restore the 8787 port mapping. With Compose the equivalent is
+`network_mode: "service:gluetun"` on the Shelfarr service (commented in `docker-compose.yml`).
+Then keep in mind:
 
 - **Reaching the UI** — `http://<server-ip>:8787` works once Gluetun publishes 8787. Docker
   refuses to start Shelfarr while Gluetun is stopped, and recreating Gluetun recreates the
@@ -304,6 +311,8 @@ publish `8787:8787` on the Gluetun container instead. With Compose the equivalen
 - **LAN access** — Gluetun's firewall blocks outbound LAN traffic by default. If Shelfarr has to
   reach something on your own network (a LAN indexer, for instance), add that subnet to
   Gluetun's `FIREWALL_OUTBOUND_SUBNETS`.
+- **Health** — the container healthcheck asks `127.0.0.1:8787` from inside the shared namespace,
+  so it keeps working without a published port; only the browser needs Gluetun's mapping.
 - **Cookies over plain HTTP** — leave `COOKIE_SECURE` unset when you reach the UI over `http://`;
   set it only when a TLS proxy is in front.
 

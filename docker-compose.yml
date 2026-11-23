@@ -17,7 +17,7 @@
 #   DATA_PATH=/mnt/user/appdata/shelfarr
 #   BOOKS_PATH=/mnt/user/books
 #   DOWNLOADS_PATH=/mnt/user/downloads
-#   TZ=Europe/London
+#   TZ=America/New_York
 #   SHELFARR_PORT=8787
 
 name: shelfarr
@@ -34,6 +34,12 @@ services:
     ports:
       # The UI and the API share one port.
       - "${SHELFARR_PORT:-8787}:8787"
+
+    # Sharing Gluetun's network stack (Unraid: Network Type = Container,
+    # Container Network = Gluetun) replaces the port mapping above: comment out
+    # `ports`, uncomment this line, and publish 8787 on Gluetun instead. Docker
+    # refuses to start while Gluetun is stopped.
+    # network_mode: "service:gluetun"
 
     environment:
       # Where the app keeps its data. These must match the volumes below; they
