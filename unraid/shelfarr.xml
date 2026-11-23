@@ -38,12 +38,12 @@
       <Mode>rw</Mode>
     </Volume>
     <Volume>
-      <HostDir>/mnt/user/books</HostDir>
+      <HostDir>/mnt/user/Entertainment/books</HostDir>
       <ContainerDir>/books</ContainerDir>
       <Mode>rw</Mode>
     </Volume>
     <Volume>
-      <HostDir>/mnt/user/downloads</HostDir>
+      <HostDir>/mnt/user/Entertainment/downloads</HostDir>
       <ContainerDir>/downloads</ContainerDir>
       <Mode>rw</Mode>
     </Volume>
@@ -72,8 +72,8 @@
   </Environment>
   <Config Name="Web UI port" Target="8787" Default="8787" Mode="tcp" Description="Port for the Shelfarr web interface." Type="Port" Display="always" Required="true" Mask="false">8787</Config>
   <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/shelfarr" Mode="rw" Description="SQLite database and settings. Keep this on the cache/appdata share." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/shelfarr</Config>
-  <Config Name="Books" Target="/books" Default="/mnt/user/books" Mode="rw" Description="Library root. Imported books land in {Author}/{Title} ({Year}).{format} below this folder." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/books</Config>
-  <Config Name="Downloads" Target="/downloads" Default="/mnt/user/downloads" Mode="rw" Description="Scratch space for in-flight downloads. Finished files are moved into Books." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/downloads</Config>
+  <Config Name="Books" Target="/books" Default="/mnt/user/Entertainment/books" Mode="rw" Description="Library root. Imported books land in {Author}/{Title} ({Year}).{format} below this folder." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Entertainment/books</Config>
+  <Config Name="Downloads" Target="/downloads" Default="/mnt/user/Entertainment/downloads" Mode="rw" Description="Scratch space for in-flight downloads. Finished files are moved into Books." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Entertainment/downloads</Config>
   <Config Name="PUID" Target="PUID" Default="1000" Mode="" Description="User ID that owns the library. On Unraid use 99 for nobody." Type="Variable" Display="always" Required="true" Mask="false">1000</Config>
   <Config Name="PGID" Target="PGID" Default="1000" Mode="" Description="Group ID that owns the library. On Unraid use 100 for users." Type="Variable" Display="always" Required="true" Mask="false">1000</Config>
   <Config Name="UMASK" Target="UMASK" Default="022" Mode="" Description="File creation mask for imported books." Type="Variable" Display="advanced" Required="false" Mask="false">022</Config>

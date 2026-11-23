@@ -143,7 +143,9 @@ Open <http://localhost:8787>. On first launch Shelfarr creates:
 
 The compose file takes its paths from the environment, so an Unraid array (or any absolute path)
 needs no editing — put `DATA_PATH`, `BOOKS_PATH` and `DOWNLOADS_PATH` in a `.env` file beside
-`docker-compose.yml`, along with `TZ` and `SHELFARR_PORT` if you want them.
+`docker-compose.yml`, along with `TZ` and `SHELFARR_PORT` if you want them. A ready-made
+[`.env.example`](.env.example) uses this array's layout: `/mnt/user/appdata/shelfarr` for the
+database and `/mnt/user/Entertainment/{books,downloads}` for the library and scratch space.
 
 `PUID`/`PGID` default to Unraid's `nobody:users` (`99:100`). On a normal desktop export your own
 ids first, or the container will not be able to write into `./books`:
@@ -196,8 +198,8 @@ docker rm shelfarr
 docker run -d --name shelfarr --restart unless-stopped -p 8787:8787 \
   -e PUID=99 -e PGID=100 -e TZ=Europe/London \
   -v /mnt/user/appdata/shelfarr:/data \
-  -v /mnt/user/books:/books \
-  -v /mnt/user/downloads:/downloads \
+  -v /mnt/user/Entertainment/books:/books \
+  -v /mnt/user/Entertainment/downloads:/downloads \
   ghcr.io/daprkid/the-library:1.1.0
 ```
 
@@ -248,8 +250,8 @@ Only three paths need review before you hit Apply:
 | Template field | Default                   | Notes                                                        |
 | -------------- | ------------------------- | ------------------------------------------------------------ |
 | Appdata        | `/mnt/user/appdata/shelfarr` | Database and settings — keep it on the cache/appdata share. |
-| Books          | `/mnt/user/books`         | Library root; imported books go below this folder.           |
-| Downloads      | `/mnt/user/downloads`     | Scratch space; point it at an existing downloads share if you have one. |
+| Books          | `/mnt/user/Entertainment/books`     | Library root; imported books go below this folder.           |
+| Downloads      | `/mnt/user/Entertainment/downloads` | Scratch space; point it at an existing downloads share if you have one. |
 
 Set **PUID=99** and **PGID=100** (Unraid's `nobody:users`) so imported files stay writable
 from other containers and shares, then open `http://<tower-ip>:8787`.
@@ -264,8 +266,8 @@ your existing library, so files created by another owner stay untouched.
 docker run -d --name shelfarr --restart unless-stopped -p 8787:8787 \
   -e PUID=99 -e PGID=100 -e TZ=Europe/London \
   -v /mnt/user/appdata/shelfarr:/data \
-  -v /mnt/user/books:/books \
-  -v /mnt/user/downloads:/downloads \
+  -v /mnt/user/Entertainment/books:/books \
+  -v /mnt/user/Entertainment/downloads:/downloads \
   ghcr.io/daprkid/the-library:latest
 ```
 
@@ -281,8 +283,8 @@ docker run -d --name shelfarr --restart unless-stopped \
   --network container:Gluetun \
   -e PUID=99 -e PGID=100 -e TZ=Europe/London \
   -v /mnt/user/appdata/shelfarr:/data \
-  -v /mnt/user/books:/books \
-  -v /mnt/user/downloads:/downloads \
+  -v /mnt/user/Entertainment/books:/books \
+  -v /mnt/user/Entertainment/downloads:/downloads \
   ghcr.io/daprkid/the-library:latest
 ```
 
