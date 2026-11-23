@@ -123,7 +123,8 @@ Library → Search release → Download → Import → Available
   library scanning, quality and release profiles (including scoping), the scheduled author
   refresh, root folders, remote path mapping, indexer limits, editions, notifications, the extra
   download clients against protocol fakes, SMTP, the viewer/administrator split, the
-  Readarr-compatible reads and the HTTP API. CI runs the suite on every push.
+  Readarr-compatible reads and the HTTP API. The shared UI components have their own
+  13 Vitest cases in `web/tests`. CI runs both suites on every push.
 
 ## Quick start
 

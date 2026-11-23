@@ -32,6 +32,9 @@ jobs:
       - name: Typecheck and build the UI
         run: npm --prefix web run build
 
+      - name: Run UI tests
+        run: npm --prefix web test
+
   # Nothing above proves the image starts: the Dockerfile could break on main and
   # only the next release would find out. This builds it, runs it with real
   # volumes, and asks the same endpoint the container healthcheck uses.
