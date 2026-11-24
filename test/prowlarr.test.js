@@ -47,7 +47,17 @@ const server = http.createServer((req, res) => {
   }
 
   if (url.pathname === '/api/v1/search') {
-    searches.push(Object.fromEntries(url.searchParams));
+    // Prowlarr takes one parameter per category, so the values are kept as a list.
+    searches.push({ ...Object.fromEntries(url.searchParams), categories: url.searchParams.getAll('categories') });
+    if (String(url.searchParams.get('query') || '').includes('broken')) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({
+        title: 'One or more validation errors occurred.',
+        status: 400,
+        errors: { Categories: ["The value '7000,7020' is not valid."] },
+      }));
+      return;
+    }
     res.end(JSON.stringify([
       {
         guid: 'prowlarr-guid-1',
@@ -108,9 +118,21 @@ test('a search is proxied through Prowlarr and its link is usable by a download 
   assert.equal(searches.length, 1);
   assert.equal(searches[0].indexerIds, '1');
   assert.equal(searches[0].type, 'search');
+  // One parameter per category: a comma-separated list is a 400 from Prowlarr.
+  assert.ok(searches[0].categories.length >= 2);
+  assert.ok(searches[0].categories.includes('7000'));
+  assert.ok(searches[0].categories.includes('7020'));
 
   const tested = await testIndexer(row);
   assert.equal(tested.ok, true);
+});
+
+test('a Prowlarr rejection says what Prowlarr said', async () => {
+  const row = get("SELECT * FROM indexers WHERE type = 'prowlarr' AND prowlarr_id = 1");
+  await assert.rejects(
+    () => searchIndexer(row, 'broken query'),
+    /HTTP 400 — Categories: The value '7000,7020' is not valid/
+  );
 });
 
 test('an indexer disabled in Prowlarr is switched off here too', async () => {

@@ -45,14 +45,50 @@ export function prowlarrStatus() {
   };
 }
 
+/**
+ * Prowlarr's docs describe `categories=7000,7020`, but its API model binder
+ * validates each value as an int and rejects the comma list with HTTP 400
+ * ("The value '7000,7020' is not valid"). The form that works is one parameter
+ * per value, so a comma-separated string is split before it is sent.
+ */
+function appendParam(target, key, value) {
+  if (value === undefined || value === null || value === '') return;
+  if (Array.isArray(value)) {
+    for (const item of value) appendParam(target, key, item);
+    return;
+  }
+  const text = String(value);
+  if (text.includes(',') && /^\s*\d+(\s*,\s*\d+)*\s*$/.test(text)) {
+    for (const part of text.split(',')) appendParam(target, key, part.trim());
+    return;
+  }
+  target.searchParams.append(key, text);
+}
+
+/** Prowlarr's error body says which parameter or indexer it rejected. */
+async function errorDetail(res) {
+  const text = await res.text().catch(() => '');
+  if (!text) return '';
+  try {
+    const body = JSON.parse(text);
+    const parts = [];
+    if (body.message) parts.push(String(body.message));
+    for (const [field, messages] of Object.entries(body.errors || {})) {
+      const list = Array.isArray(messages) ? messages : [messages];
+      parts.push(`${field}: ${list.filter(Boolean).join(' ')}`);
+    }
+    if (!parts.length && body.title) parts.push(String(body.title));
+    if (parts.length) return parts.join(' — ').slice(0, 300);
+  } catch { /* not JSON: the raw body is still useful */ }
+  return text.replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
 async function prowlarrJson(pathname, params = {}) {
   const { url, apiKey } = prowlarrConfig();
   if (!url || !apiKey) throw Object.assign(new Error('Set the Prowlarr URL and API key first'), { status: 400 });
 
   const target = new URL(`${url}${pathname}`);
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null && value !== '') target.searchParams.set(key, String(value));
-  }
+  for (const [key, value] of Object.entries(params)) appendParam(target, key, value);
 
   let res;
   try {
@@ -67,8 +103,13 @@ async function prowlarrJson(pathname, params = {}) {
     throw new Error(`Cannot reach Prowlarr at ${url}: ${err.message}`);
   }
 
-  if (res.status === 401 || res.status === 403) throw new Error('Prowlarr rejected the API key');
-  if (!res.ok) throw new Error(`Prowlarr returned HTTP ${res.status}`);
+  if (!res.ok) {
+    const detail = await errorDetail(res);
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`Prowlarr rejected the API key${detail ? ` — ${detail}` : ''}`);
+    }
+    throw new Error(`Prowlarr returned HTTP ${res.status}${detail ? ` — ${detail}` : ''}`);
+  }
   return res.json();
 }
 

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, formatBytes, relativeTime, systemBackupUrl } from '../lib/api';
 import type {
-  ApiToken, BackfillState, BackupCheck, DuplicateGroup, ScanResult, SeriesGap, Settings, SystemStatus, UserAccount,
+  ApiToken, BackfillState, BackupCheck, DuplicateGroup, RefreshAllState, ScanResult, SeriesGap, SeriesRepairResult,
+  Settings, SystemStatus, UserAccount,
 } from '../lib/api';
 import { Loading, toast, useApi } from '../components/ui';
 
@@ -22,6 +23,8 @@ export function MaintenanceSettings() {
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [createMissing, setCreateMissing] = useState(true);
   const [backfill, setBackfill] = useState<BackfillState | null>(null);
+  const [refreshAll, setRefreshAll] = useState<RefreshAllState | null>(null);
+  const [seriesResult, setSeriesResult] = useState<SeriesRepairResult | null>(null);
   const [token, setToken] = useState('');
   const [backupForm, setBackupForm] = useState({ backupFolder: '', backupKeep: '7', backupIntervalHours: '24' });
 
@@ -49,6 +52,21 @@ export function MaintenanceSettings() {
     }, 1500);
     return () => clearInterval(timer);
   }, [backfill?.running]);
+
+  // Same pattern as the backfill: the job lives in the database, so polling only
+  // while it runs is enough to show progress across a page reload.
+  useEffect(() => {
+    if (!refreshAll?.running) return;
+    const timer = setInterval(() => {
+      api.refreshAllState()
+        .then((next) => {
+          setRefreshAll(next);
+          if (!next.running) status.reload();
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [refreshAll?.running]);
 
   if (settings.loading && !settings.data) return <Loading />;
   const info: SystemStatus | null = status.data;
@@ -102,6 +120,36 @@ export function MaintenanceSettings() {
       setBackfill(await api.cancelBackfill());
       toast('Stopping after the current file', 'info');
     } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const runRefreshAll = async () => {
+    setBusy('refreshAll');
+    try {
+      const next = await api.refreshAll();
+      setRefreshAll(next);
+      toast(next.skipped || 'Refreshing every book — progress is below', next.skipped ? 'info' : 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const stopRefreshAll = async () => {
+    try {
+      setRefreshAll(await api.cancelRefreshAll());
+      toast('Stopping after the current book', 'info');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const repairSeries = async () => {
+    setBusy('series');
+    try {
+      const result = await api.seriesRepair();
+      setSeriesResult(result);
+      toast(result.updated
+        ? `Filled in ${result.updated} series${result.remaining ? `, ${result.remaining} still to check` : ''}`
+        : 'No new series found in this pass', result.updated ? 'success' : 'info');
+      status.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
   };
 
   const rotateToken = async (clear: boolean) => {
@@ -286,6 +334,19 @@ export function MaintenanceSettings() {
               {progress.cancelRequested ? 'Stopping…' : 'Cancel'}
             </button>
           )}
+          <button className="btn" type="button" onClick={runRefreshAll}
+            disabled={!!busy || refreshAll?.running || progress?.running}>
+            {refreshAll?.running ? 'Refreshing books…' : 'Refresh all metadata'}
+          </button>
+          {refreshAll?.running && (
+            <button className="btn btn-danger-ghost" type="button" onClick={stopRefreshAll}
+              disabled={refreshAll.cancelRequested}>
+              {refreshAll.cancelRequested ? 'Stopping…' : 'Cancel'}
+            </button>
+          )}
+          <button className="btn" type="button" onClick={repairSeries} disabled={!!busy || refreshAll?.running}>
+            {busy === 'series' ? 'Checking series…' : 'Repair series'}
+          </button>
         </div>
         {scan && (
           <p className="small">
@@ -300,6 +361,21 @@ export function MaintenanceSettings() {
             {progress.lastError ? ` · ${progress.lastError}` : ''}
           </p>
         )}
+        {refreshAll && (refreshAll.running || refreshAll.total > 0) && (
+          <p className="small muted">
+            Book refresh: {refreshAll.done}/{refreshAll.total} done · {refreshAll.updated} refreshed ·{' '}
+            {refreshAll.failed} failed
+            {refreshAll.state && refreshAll.state !== 'running' ? ` · ${refreshAll.state}` : ''}
+            {refreshAll.lastError ? ` · ${refreshAll.lastError}` : ''}
+          </p>
+        )}
+        {seriesResult && (
+          <p className="small muted">
+            Series: {seriesResult.updated} filled in from {seriesResult.checked} checked
+            {seriesResult.remaining ? ` · ${seriesResult.remaining} still to check` : ''}
+            {seriesResult.failed ? ` · stopped early (${seriesResult.failed} lookup failed)` : ''}
+          </p>
+        )}
       </section>
 
       <section className="panel">
@@ -308,6 +384,9 @@ export function MaintenanceSettings() {
           A scheduled copy of the database, pruned to the newest {backups.data?.keep ?? 7}. Leave the folder empty to
           keep them under the data volume.
         </p>
+        {(backups.data?.warnings || []).map((warning) => (
+          <p key={warning} className="alert alert-warn small">{warning}</p>
+        ))}
         <div className="field-row">
           <label className="field"><span>Folder</span>
             <input className="input" value={backupForm.backupFolder}

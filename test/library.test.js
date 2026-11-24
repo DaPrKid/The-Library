@@ -31,6 +31,27 @@ function makeEpub(file) {
   fs.writeFileSync(file, zip);
 }
 
+function makeRichEpub(file, meta = {}) {
+  const opf = `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+    <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <dc:title>${meta.title}</dc:title>
+      <dc:creator>${meta.author}</dc:creator>
+      <dc:language>en</dc:language>
+      <dc:publisher>Tor</dc:publisher>
+      <dc:date>2005-04-01</dc:date>
+      <dc:identifier>urn:isbn:9780765311327</dc:identifier>
+      <dc:description>A &lt;b&gt;great&lt;/b&gt; book.</dc:description>
+      <meta name="calibre:series" content="Mistborn"/>
+      <meta name="calibre:series_index" content="1"/>
+    </metadata><manifest/><spine/></package>`;
+  const zip = zipSync({
+    mimetype: [strToU8('application/epub+zip'), { level: 0 }],
+    'META-INF/container.xml': strToU8('<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>'),
+    'content.opf': strToU8(opf),
+  });
+  fs.writeFileSync(file, zip);
+}
+
 function seedBook({ title = 'The Long Earth', year = '2012', author = 'Terry Pratchett' } = {}) {
   const authorId = Number(run(
     'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
@@ -132,6 +153,26 @@ test('scan creates an unmonitored book for an unknown file when asked', async ()
   const again = await scanLibrary({ createMissing: true });
   assert.equal(again.created, 0);
   assert.equal(again.adopted, 0);
+});
+
+test('scan seeds a book from the metadata inside the file', async () => {
+  const file = path.join(getSettings().rootFolder, 'flat', 'zz-unknown-file.epub');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  makeRichEpub(file, { title: 'The Final Empire', author: 'Brandon Sanderson' });
+
+  const result = await scanLibrary({ createMissing: true });
+  assert.equal(result.created, 1);
+
+  const book = get('SELECT * FROM books WHERE isbn = ?', '9780765311327');
+  assert.ok(book, 'the ISBN inside the file was not used');
+  assert.equal(book.title, 'The Final Empire');
+  assert.equal(book.series, 'Mistborn');
+  assert.equal(book.series_index, '1');
+  assert.equal(book.language, 'en');
+  assert.equal(book.publisher, 'Tor');
+  assert.equal(book.overview, 'A great book.');
+  assert.equal(book.release_date, '2005-04-01');
+  assert.equal(get('SELECT name FROM authors WHERE id = ?', book.author_id).name, 'Brandon Sanderson');
 });
 
 test('organise renames a file to the current template', async () => {

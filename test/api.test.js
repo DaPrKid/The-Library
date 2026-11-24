@@ -375,3 +375,42 @@ test('the General settings key is readable, usable and rotatable', async () => {
     srv.close();
   }
 });
+
+test('the review queue, manual import and refresh-all endpoints answer', async () => {
+  const queue = await call('/api/review-queue');
+  assert.equal(queue.status, 200);
+  assert.equal(queue.body.count, queue.body.files.length);
+
+  const scanned = await call('/api/review-queue/scan', { method: 'POST' });
+  assert.equal(scanned.status, 200);
+  assert.equal(typeof scanned.body.added, 'number');
+
+  const listing = await call('/api/manual-import');
+  assert.equal(listing.status, 200);
+  assert.equal(listing.body.truncated, false);
+  assert.equal(listing.body.lookupLimited, false);
+  assert.ok(Array.isArray(listing.body.books));
+
+  const empty = await call('/api/manual-import/bulk', {
+    method: 'POST', body: JSON.stringify({ items: [] }),
+  });
+  assert.equal(empty.status, 400);
+
+  const refresh = await call('/api/library/refresh-all');
+  assert.equal(refresh.status, 200);
+  assert.equal(refresh.body.running, false);
+  assert.equal(refresh.body.total, 0);
+});
+
+test('a book with no cover answers 404 instead of redirecting nowhere', async () => {
+  const res = await fetch(`${base}/api/books/${bookId}/cover`, { redirect: 'manual' });
+  assert.equal(res.status, 404);
+  const body = await res.json();
+  assert.match(body.error, /cover/i);
+});
+
+test('a manual-import lookup without a term costs no request upstream', async () => {
+  const empty = await call('/api/manual-import/lookup');
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.body, { matches: [], error: null });
+});

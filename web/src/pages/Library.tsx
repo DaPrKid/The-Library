@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, formatBytes, yearOf } from '../lib/api';
-import type { Author, Book, ManualCandidate, ManualImportTarget } from '../lib/api';
+import type { Author, Book, ManualCandidate, ManualImportTarget, ManualMatch, ReviewFile } from '../lib/api';
 import { AddAuthor } from '../components/AddAuthor';
 import { AddBook } from '../components/AddBook';
 import { ReleaseSearch } from '../components/AddAuthor';
@@ -17,6 +17,8 @@ export default function Library() {
   const [addingBook, setAddingBook] = useState(false);
   const [searching, setSearching] = useState<Book | null>(null);
   const [importing, setImporting] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const review = useApi(() => api.reviewQueue(), []);
 
   const filteredAuthors = useMemo(() => {
     const list = authors.data || [];
@@ -35,7 +37,9 @@ export default function Library() {
 
   const filteredBooks = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    return q ? shelf.filter((b) => `${b.title} ${b.author_name}`.toLowerCase().includes(q)) : shelf;
+    // Series is part of the search: "Mistborn" should find the volumes even when
+    // the word is only in the series field.
+    return q ? shelf.filter((b) => `${b.title} ${b.author_name} ${b.series || ''}`.toLowerCase().includes(q)) : shelf;
   }, [shelf, filter]);
 
   const refresh = () => { authors.reload(); books.reload(); };
@@ -60,6 +64,16 @@ export default function Library() {
           <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add author</button>
         </div>
       </header>
+
+      {(review.data?.count || 0) > 0 && (
+        <div className="alert alert-warn review-banner">
+          <span>
+            <strong>{review.data?.count}</strong> new file{review.data?.count === 1 ? '' : 's'} appeared in downloads
+            and {review.data?.count === 1 ? 'is' : 'are'} waiting to be reviewed.
+          </span>
+          <button className="btn btn-xs" onClick={() => setReviewing(true)}>Review files</button>
+        </div>
+      )}
 
       <div className="tabs">
         <button className={tab === 'authors' ? 'tab active' : 'tab'} onClick={() => setTab('authors')}>Authors</button>
@@ -114,7 +128,65 @@ export default function Library() {
       {addingBook && <AddBook onClose={() => setAddingBook(false)} onAdded={refresh} />}
       {searching && <ReleaseSearch bookId={searching.id} bookTitle={searching.title} onClose={() => { setSearching(null); refresh(); }} />}
       {importing && <ManualImport onClose={() => setImporting(false)} onDone={refresh} />}
+      {reviewing && (
+        <ReviewQueue files={review.data?.files || []} onClose={() => setReviewing(false)}
+          onReview={() => { setReviewing(false); setImporting(true); }} onChanged={review.reload} />
+      )}
     </div>
+  );
+}
+
+/**
+ * The files the downloads watcher noticed. Nothing here is imported
+ * automatically: each row either opens the manual import screen or is dismissed.
+ */
+function ReviewQueue({ files, onClose, onReview, onChanged }: {
+  files: ReviewFile[];
+  onClose: () => void;
+  onReview: () => void;
+  onChanged: () => void;
+}) {
+  const [busy, setBusy] = useState(0);
+
+  const dismiss = async (file: ReviewFile) => {
+    setBusy(file.id);
+    try {
+      await api.dismissReview(file.id);
+      toast('Ignored — it will not be offered again', 'success');
+      onChanged();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(0); }
+  };
+
+  return (
+    <Modal title="New files in downloads" onClose={onClose} wide
+      footer={<>
+        <button className="btn" type="button" onClick={onClose}>Close</button>
+        <button className="btn btn-primary" type="button" onClick={onReview}>Open manual import</button>
+      </>}>
+      <p className="muted small">
+        Files that arrived without Shelfarr grabbing them. They are never filed automatically — pick the book
+        on the manual import screen, or ignore the ones you do not want.
+      </p>
+      {files.length === 0 && <p className="muted small">Nothing waiting. The watcher checks the downloads folder on a timer.</p>}
+      <div className="import-list">
+        {files.map((file) => (
+          <div key={file.id} className="import-row">
+            <Cover title={file.guess.title || file.relative} size="sm" />
+            <div className="import-info">
+              <div className="import-file" title={file.path}>{file.relative}</div>
+              <div className="muted small">
+                {(file.format || '').toUpperCase()} · {formatBytes(file.size)}
+                {file.guess.title ? ` · looks like “${file.guess.title}”` : ''}
+              </div>
+            </div>
+            <button className="btn btn-sm btn-ghost" disabled={busy === file.id} onClick={() => dismiss(file)}>
+              {busy === file.id ? 'Ignoring…' : 'Ignore'}
+            </button>
+          </div>
+        ))}
+      </div>
+    </Modal>
   );
 }
 
@@ -127,15 +199,31 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
   const { data, error, loading, reload } = useApi(() => api.manualImport(), []);
   const [choice, setChoice] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  // Rows past the screen's lookup budget are resolved when their menu is opened.
+  const [extra, setExtra] = useState<Record<string, ManualMatch[]>>({});
+  const [lookingUp, setLookingUp] = useState('');
 
   const shelf = data?.books || [];
+  const matchesOf = (file: ManualCandidate) => extra[file.path] || file.matches;
   const valueOf = (file: ManualCandidate) => choice[file.path]
-    ?? (file.suggestions[0] ? `book:${file.suggestions[0].id}` : file.matches[0] ? `work:${file.matches[0].foreignId}` : '');
+    ?? (file.suggestions[0] ? `book:${file.suggestions[0].id}` : matchesOf(file)[0] ? `work:${matchesOf(file)[0].foreignId}` : '');
+
+  const lookup = async (file: ManualCandidate) => {
+    if (!file.lookupPending || extra[file.path] || lookingUp) return;
+    setLookingUp(file.path);
+    try {
+      const result = await api.lookupManual(file.guess);
+      setExtra((prev) => ({ ...prev, [file.path]: result.matches }));
+      if (result.error) toast(`Open Library: ${result.error}`, 'error');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setLookingUp(''); }
+  };
 
   const targetOf = (file: ManualCandidate, value: string): ManualImportTarget | null => {
     if (value.startsWith('book:')) return { bookId: Number(value.slice('book:'.length)) };
     if (!value.startsWith('work:')) return null;
-    const match = file.matches.find((entry) => entry.foreignId === value.slice('work:'.length));
+    const match = matchesOf(file).find((entry) => entry.foreignId === value.slice('work:'.length));
     if (!match) return null;
     return {
       work: { foreignId: match.foreignId, title: match.title, author: match.author, authorKey: match.authorKey, year: match.year },
@@ -147,21 +235,61 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
     if (!target) { toast('Pick the book this file belongs to', 'error'); return; }
     setBusy(file.path);
     try {
-      await api.applyManualImport(file.path, target);
-      toast('Imported into the library', 'success');
+      const result = await api.applyManualImport(file.path, target, file.paths);
+      toast(result.files && result.files > 1
+        ? `Imported ${result.files} files as one audiobook`
+        : 'Imported into the library', 'success');
       reload();
       onDone();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(''); }
   };
 
+  // Only rows whose match is unambiguous are offered as a batch; everything else
+  // keeps its dropdown so a wrong guess is never filed in bulk.
+  const confident = (data?.files || []).filter((file) => file.confident && targetOf(file, valueOf(file)));
+
+  const importConfident = async () => {
+    if (!confident.length) return;
+    setBulkBusy(true);
+    try {
+      const items = confident.map((file) => ({
+        path: file.path, paths: file.paths, ...(targetOf(file, valueOf(file)) as ManualImportTarget),
+      }));
+      const result = await api.bulkManualImport(items);
+      toast(`Imported ${result.imported}${result.failed ? `, ${result.failed} failed` : ''}`, result.failed ? 'error' : 'success');
+      reload();
+      onDone();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBulkBusy(false); }
+  };
+
   return (
     <Modal title="Manual import" onClose={onClose} wide
-      footer={<button className="btn" type="button" onClick={onClose}>Close</button>}>
+      footer={<>
+        <button className="btn" type="button" onClick={onClose}>Close</button>
+        {confident.length > 0 && (
+          <button className="btn btn-primary" type="button" onClick={importConfident} disabled={bulkBusy}>
+            {bulkBusy ? 'Importing…' : `Import ${confident.length} confident match${confident.length === 1 ? '' : 'es'}`}
+          </button>
+        )}
+      </>}>
       <p className="muted small">
         Files in the downloads folder that no book owns. Shelfarr reads each filename, looks the book up
         in Open Library and picks the match for you — change it before importing if it is wrong.
       </p>
+      {data?.truncated && (
+        <div className="alert alert-warn">
+          There are more files in downloads than one screen lists. Import some of these, then reopen this screen
+          to see the rest.
+        </div>
+      )}
+      {data?.lookupLimited && (
+        <div className="alert alert-warn">
+          Only the first few filenames were looked up in Open Library in this pass. Open a row's book menu to
+          look that file up; everything without a match still has its library suggestions.
+        </div>
+      )}
       {loading && <Loading />}
       {error && <div className="alert alert-error">{error}</div>}
       {!loading && (data?.files.length || 0) === 0 && (
@@ -171,7 +299,7 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
         {(data?.files || []).map((file) => {
           const value = valueOf(file);
           const target = targetOf(file, value);
-          const match = target?.work ? file.matches.find((entry) => entry.foreignId === target.work!.foreignId) : null;
+          const match = target?.work ? matchesOf(file).find((entry) => entry.foreignId === target.work!.foreignId) : null;
           const book = target?.bookId ? shelf.find((entry) => entry.id === target.bookId) : null;
           const label = match?.title || book?.title || file.guess.title;
           return (
@@ -181,17 +309,25 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
                 <div className="import-file" title={file.relative}>{file.relative}</div>
                 <div className="muted small">
                   {file.format.toUpperCase()} · {formatBytes(file.size)}
+                  {file.folder && file.fileCount ? ` · ${file.fileCount} tracks, imported as one audiobook` : ''}
                   {match ? ` · Open Library${match.year ? ` · ${match.year}` : ''}` : ''}
                   {book ? ' · in the library' : ''}
-                  {!match && !book ? ' · no match found' : ''}
+                  {!match && !book && (!file.lookupPending || extra[file.path]) ? ' · no match found' : ''}
+                  {file.lookupPending && !extra[file.path]
+                    ? (lookingUp === file.path ? ' · looking up…' : ' · open the book menu to look it up')
+                    : ''}
+                  {file.confident ? ' · confident' : ''}
                 </div>
+                {file.lookupError && (
+                  <div className="muted small lookup-error">Lookup failed: {file.lookupError} — pick the book below.</div>
+                )}
               </div>
-              <select className="input import-select" value={value}
+              <select className="input import-select" value={value} onFocus={() => lookup(file)}
                 onChange={(e) => setChoice({ ...choice, [file.path]: e.target.value })}>
                 <option value="">Choose a book…</option>
-                {file.matches.length > 0 && (
+                {matchesOf(file).length > 0 && (
                   <optgroup label="From Open Library — creates the book">
-                    {file.matches.map((entry) => (
+                    {matchesOf(file).map((entry) => (
                       <option key={entry.foreignId} value={`work:${entry.foreignId}`}>
                         {entry.title}{entry.author ? ` — ${entry.author}` : ''}{entry.year ? ` (${entry.year})` : ''}
                       </option>

@@ -42,6 +42,9 @@ export interface Book {
   release_date: string | null;
   overview?: string;
   cover_url?: string;
+  // The remote jacket, when cover_url points at the local cache instead.
+  cover_source_url?: string;
+  cover_local?: string | null;
   series?: string | null;
   series_index?: string | null;
   publisher?: string | null;
@@ -238,12 +241,23 @@ export interface ManualMatch {
 
 export interface ManualCandidate {
   path: string;
+  /** Every track, when the candidate is an audiobook folder. */
+  paths?: string[];
+  folder?: boolean;
+  fileCount?: number;
   relative: string;
   format: string;
   size: number;
-  guess: { title: string; author: string };
+  guess: { title: string; author: string; isbn?: string };
   suggestions: { id: number; title: string; author: string; mediaType: string; hasFile: boolean; score: number }[];
   matches: ManualMatch[];
+  /** Why the Open Library lookup failed, when it did — not the same as "no match". */
+  lookupError?: string | null;
+  /** Beyond this screen's lookup budget, so Open Library was not asked yet. */
+  lookupPending?: boolean;
+  /** The target the screen preselects, and whether it is safe enough to bulk import. */
+  target?: ManualImportTarget | null;
+  confident?: boolean;
 }
 
 /** Either an existing book, or an Open Library work to create one from. */
@@ -256,6 +270,52 @@ export interface ManualImportListing {
   root: string;
   files: ManualCandidate[];
   books: { id: number; title: string; author_name: string; media_type: string }[];
+  /** The downloads folder holds more files than one screen walks. */
+  truncated?: boolean;
+  /** More distinct filenames than one screen asks Open Library about. */
+  lookupLimited?: boolean;
+}
+
+export interface ManualBulkResult {
+  imported: number;
+  failed: number;
+  results: { path: string; ok: boolean; error?: string; bookId?: number; target?: string; files?: number }[];
+}
+
+export interface SeriesRepairResult {
+  checked: number;
+  updated: number;
+  failed: number;
+  remaining: number;
+}
+
+export interface RefreshAllState {
+  running: boolean;
+  state?: 'idle' | 'running' | 'done' | 'cancelled' | 'failed';
+  total: number;
+  done: number;
+  updated: number;
+  failed: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  lastError: string | null;
+  cancelRequested?: boolean;
+  skipped?: string;
+}
+
+export interface ReviewFile {
+  id: number;
+  path: string;
+  relative: string;
+  size: number;
+  format: string;
+  discovered_at: string;
+  guess: { title: string; author: string };
+}
+
+export interface ReviewListing {
+  files: ReviewFile[];
+  count: number;
 }
 
 export interface DownloadClient {
@@ -405,6 +465,8 @@ export interface BackupReport {
   lastBackupAt: string | null;
   files: { name: string; path: string; size: number; modifiedAt: string }[];
   safety: string[];
+  /** Plain-language warnings about where the copy lands and what is inside it. */
+  warnings?: string[];
 }
 
 export interface BackupCheck {
@@ -523,8 +585,15 @@ export const api = {
   authors: () => request<Author[]>('/authors'),
   lookupAuthors: (q: string) => request<AuthorLookup[]>(`/authors/lookup${qs({ q })}`),
   author: (id: number | string) => request<Author & { books: Book[] }>(`/authors/${id}`),
-  addAuthor: (body: { foreignId: string; name: string; monitored: boolean; description?: string }) =>
-    request<{ id: number; booksAdded: number; warning?: string }>('/authors', { method: 'POST', body: JSON.stringify(body) }),
+  addAuthor: (body: {
+    foreignId: string; name: string; monitored: boolean; description?: string;
+    monitorPolicy?: string; qualityProfileId?: number | null; rootFolderId?: number | null; releaseProfileId?: number | null;
+  }) =>
+    request<{
+      id: number; booksAdded: number; warning?: string;
+      /** The author is saved; the bibliography is still importing. */
+      pending?: boolean;
+    }>('/authors', { method: 'POST', body: JSON.stringify(body) }),
   updateAuthor: (id: number, body: Record<string, unknown>) =>
     request<Author>(`/authors/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   refreshAuthor: (id: number) =>
@@ -540,7 +609,14 @@ export const api = {
   addBook: (body: {
     foreignId: string; title: string; authorKey?: string; authorName?: string;
     releaseDate?: string | null; coverUrl?: string; monitored?: boolean; searchNow?: boolean;
-  }) => request<{ id: number; authorId: number; authorCreated: boolean; booksAdded: number; queued: QueueItem | null; warning?: string }>(
+    mediaType?: 'ebook' | 'audiobook'; qualityProfileId?: number | null;
+    rootFolderId?: number | null; releaseProfileId?: number | null;
+  }) => request<{
+    id: number; authorId: number; authorCreated: boolean; booksAdded: number;
+    queued: QueueItem | null; warning?: string;
+    /** The row is saved; metadata and the first search are still running. */
+    pending?: boolean;
+  }>(
     '/books', { method: 'POST', body: JSON.stringify(body) }
   ),
   updateBook: (id: number, body: Record<string, unknown>) =>
@@ -679,10 +755,27 @@ export const api = {
     ),
 
   manualImport: () => request<ManualImportListing>('/manual-import'),
-  applyManualImport: (path: string, target: ManualImportTarget) =>
-    request<{ ok: boolean; bookId: number; path: string; format: string; replaced: boolean }>('/manual-import', {
-      method: 'POST', body: JSON.stringify({ path, ...target }),
+  lookupManual: (guess: { title?: string; author?: string; isbn?: string }) =>
+    request<{ matches: ManualMatch[]; error: string | null }>(
+      `/manual-import/lookup${qs({ title: guess.title, author: guess.author, isbn: guess.isbn })}`
+    ),
+  applyManualImport: (path: string, target: ManualImportTarget, paths?: string[]) =>
+    request<{ ok: boolean; bookId: number; path: string; format: string; files?: number; replaced: boolean }>('/manual-import', {
+      method: 'POST', body: JSON.stringify({ path, paths, ...target }),
     }),
+  bulkManualImport: (items: ({ path: string; paths?: string[] } & ManualImportTarget)[]) =>
+    request<ManualBulkResult>('/manual-import/bulk', { method: 'POST', body: JSON.stringify({ items }) }),
+
+  seriesRepair: () => request<SeriesRepairResult>('/library/series/repair', { method: 'POST' }),
+  refreshAll: () => request<RefreshAllState>('/library/refresh-all', { method: 'POST' }),
+  refreshAllState: () => request<RefreshAllState>('/library/refresh-all'),
+  cancelRefreshAll: () => request<RefreshAllState>('/library/refresh-all/cancel', { method: 'POST' }),
+
+  reviewQueue: () => request<ReviewListing>('/review-queue'),
+  scanReviewQueue: () => request<{ found: number; added: number; removed: number; count: number }>(
+    '/review-queue/scan', { method: 'POST' }
+  ),
+  dismissReview: (id: number) => request<{ ok: boolean }>(`/review-queue/${id}`, { method: 'DELETE' }),
 
   clients: () => request<DownloadClient[]>('/clients'),
   clientTypes: () => request<{ type: string; label: string; protocol?: string }[]>('/client-types'),

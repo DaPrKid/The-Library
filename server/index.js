@@ -12,8 +12,12 @@ import { startQueueWorker } from './queue.js';
 import { startAutoSearchWorker } from './autosearch.js';
 import { startAuthorRefreshWorker } from './authorrefresh.js';
 import { startCoverWorker } from './covers.js';
+import { startCoverCacheWorker } from './covercache.js';
+import { startSeriesWorker } from './series.js';
+import { startReviewWorker } from './review.js';
 import { startBackupWorker } from './backup.js';
 import { resumeInterruptedJobs } from './library.js';
+import { resumeInterruptedRefresh } from './refreshall.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -21,6 +25,32 @@ const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '0.0.0.0';
 
 app.disable('x-powered-by');
+
+// The app serves uploaded book files and hosts a sign-in, so it should not be
+// embeddable, sniffable or able to load script from anywhere but itself. The
+// sign-in pages carry their own <style>, hence inline styles are allowed; no
+// page uses an inline script.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "frame-ancestors 'self'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "object-src 'none'",
+].join('; ');
+
+app.use((_req, res, next) => {
+  res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
 
 // Sign-in, first-run setup and sign-out are plain server-rendered pages; the
 // SPA is only reachable once a session exists.
@@ -82,6 +112,9 @@ const server = app.listen(PORT, HOST, () => {
   startAutoSearchWorker();
   startAuthorRefreshWorker();
   startCoverWorker();
+  startCoverCacheWorker();
+  startSeriesWorker();
+  startReviewWorker();
   startBackupWorker();
 
   // A metadata rewrite that was running when the container stopped continues
@@ -89,6 +122,7 @@ const server = app.listen(PORT, HOST, () => {
   setTimeout(() => {
     try {
       resumeInterruptedJobs();
+      resumeInterruptedRefresh();
     } catch (err) {
       console.error('[library] could not resume the interrupted job:', err.message);
     }

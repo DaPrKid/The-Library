@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book } from '../lib/api';
-import { Cover, Empty, Loading, StatusBadge, Toggle, toast, useApi } from '../components/ui';
+import { Cover, Empty, Loading, Modal, StatusBadge, Toggle, toast, useApi } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
+import { AuthorSettingsFields } from '../components/AuthorSettingsFields';
 
 const seriesNameOf = (book: Book) => (book.series || '').trim();
 
@@ -25,9 +26,7 @@ export default function AuthorPage() {
   const [busy, setBusy] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [seriesBusy, setSeriesBusy] = useState<string | null>(null);
-  const profiles = useApi(() => api.qualityProfiles(), []);
-  const roots = useApi(() => api.rootFolders(), []);
-  const releaseProfiles = useApi(() => api.releaseProfiles(), []);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const saveSetting = async (patch: Record<string, unknown>) => {
     if (!data) return;
@@ -221,6 +220,9 @@ export default function AuthorPage() {
             <span className="small">{data.monitored ? 'Monitored' : 'Unmonitored'}</span>
           </label>
           <div className="header-buttons">
+            <button className="btn btn-sm" onClick={() => setSettingsOpen(true)} title="How much of this bibliography is wanted, and where it is filed">
+              Settings
+            </button>
             <button className="btn btn-sm" onClick={refreshBibliography} disabled={busy} title="Import any missing books from Open Library and sort them into series">
               Refresh
             </button>
@@ -228,47 +230,6 @@ export default function AuthorPage() {
           </div>
         </div>
       </header>
-
-      <section className="panel panel-flush">
-        <div className="panel-head">
-          <div>
-            <h2>Author settings</h2>
-            <p className="muted small">How much of this bibliography is wanted, which profile to grab in, and where the books are filed.</p>
-          </div>
-        </div>
-        <div className="form-grid">
-          <label className="field"><span>Monitor</span>
-            <select className="input" value={data.monitor_policy || 'all'}
-              onChange={(e) => saveSetting({ monitorPolicy: e.target.value })}>
-              <option value="all">Everything in the bibliography</option>
-              <option value="future">Only books not released yet</option>
-              <option value="missing">Only books missing a file</option>
-              <option value="none">Nothing</option>
-            </select>
-          </label>
-          <label className="field"><span>Quality profile</span>
-            <select className="input" value={data.quality_profile_id ?? ''}
-              onChange={(e) => saveSetting({ qualityProfileId: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">Default profile</option>
-              {(profiles.data || []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
-            </select>
-          </label>
-          <label className="field"><span>Root folder</span>
-            <select className="input" value={data.root_folder_id ?? ''}
-              onChange={(e) => saveSetting({ rootFolderId: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">Default for the media type</option>
-              {(roots.data || []).map((root) => <option key={root.id} value={root.id}>{root.path} ({root.media_type})</option>)}
-            </select>
-          </label>
-          <label className="field"><span>Release profile</span>
-            <select className="input" value={data.release_profile_id ?? ''}
-              onChange={(e) => saveSetting({ releaseProfileId: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">All enabled profiles</option>
-              {(releaseProfiles.data || []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
-            </select>
-          </label>
-        </div>
-      </section>
 
       {books.length === 0 ? (
         <Empty title="No books for this author" hint="Open Library returned an empty bibliography for this author." />
@@ -298,6 +259,24 @@ export default function AuthorPage() {
       {searching && (
         <ReleaseSearch bookId={searching.id} bookTitle={searching.title}
           onClose={() => { setSearching(null); reload(); }} />
+      )}
+
+      {settingsOpen && (
+        <Modal title={`Author settings — ${data.name}`} onClose={() => setSettingsOpen(false)}
+          footer={<button className="btn btn-primary" type="button" onClick={() => setSettingsOpen(false)}>Done</button>}>
+          <p className="muted small">
+            Applies to every book here unless a book sets its own. Saved as you pick.
+          </p>
+          <AuthorSettingsFields
+            value={{
+              monitorPolicy: data.monitor_policy || 'all',
+              qualityProfileId: data.quality_profile_id ?? null,
+              rootFolderId: data.root_folder_id ?? null,
+              releaseProfileId: data.release_profile_id ?? null,
+            }}
+            onChange={(patch) => saveSetting(patch as Record<string, unknown>)}
+          />
+        </Modal>
       )}
     </div>
   );

@@ -561,3 +561,27 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   border-radius: var(--radius); box-shadow: var(--shadow); backdrop-filter: blur(6px);
 }
 
+
+/* Downloads review banner, lookup failures and the series gap row. */
+.review-banner {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 14px;
+}
+.review-banner .btn { flex: 0 0 auto; }
+.lookup-error { color: #eac17d; }
+.series-missing {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: -2px 0 12px;
+}
+
+/* Settings block above a list of results in the add dialogs. */
+.settings-block {
+  border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
+  padding: 12px 14px; background: rgba(255, 255, 255, 0.015);
+}
+.settings-block h3 { margin: 0 0 2px; font-size: 14px; }
+.settings-block > p { margin: 0 0 10px; }
+.settings-block .field { margin-bottom: 10px; }
+.settings-block .check-row { display: flex; gap: 20px; flex-wrap: wrap; margin-top: 10px; }
+.settings-block .checkline { margin-top: 0; }
+.settings-block > p:last-child { margin: 6px 0 0; }

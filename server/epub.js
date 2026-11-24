@@ -247,4 +247,75 @@ export function writeEpubMetadata(filePath, meta = {}, cover = null) {
   return { embedded: true, fields };
 }
 
+const unescapeXml = (value = '') => String(value)
+  .replace(/&lt;/g, '<')
+  .replace(/&gt;/g, '>')
+  .replace(/&quot;/g, '"')
+  .replace(/&apos;/g, "'")
+  .replace(/&#(\d+);/g, (_match, code) => String.fromCodePoint(Number(code)))
+  .replace(/&amp;/g, '&');
+
+const tagText = (xml, name) => {
+  const match = new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, 'i').exec(xml);
+  return match ? unescapeXml(match[1]).replace(/\s+/g, ' ').trim() : '';
+};
+
+const tagTexts = (xml, name) => [...xml.matchAll(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, 'gi'))]
+  .map((match) => unescapeXml(match[1]).replace(/\s+/g, ' ').trim())
+  .filter(Boolean);
+
+/** A `<meta>` value, whichever order its name/property and content attributes are in. */
+const metaValue = (xml, name) => {
+  const pattern = new RegExp(`<meta\\b[^>]*(?:name|property)="${name}"[^>]*>`, 'i');
+  const tag = pattern.exec(xml)?.[0];
+  if (!tag) return '';
+  const content = /content="([^"]*)"/i.exec(tag)?.[1];
+  if (content !== undefined) return unescapeXml(content).trim();
+  return '';
+};
+
+/**
+ * Reads the metadata an EPUB already carries: title, author, series and volume,
+ * ISBN, language, publisher, date and description. A shelf exported from another
+ * manager already has all of this, so scanning can seed the book from the file
+ * instead of guessing from its name.
+ */
+export function readEpubMetadata(filePath) {
+  const files = unzipSync(new Uint8Array(fs.readFileSync(filePath)));
+  const opfPath = packagePath(files);
+  const opf = decodeText(files[opfPath]);
+  const metadata = /<metadata\b[^>]*>([\s\S]*?)<\/metadata>/i.exec(opf)?.[1] || '';
+
+  const authors = tagTexts(metadata, 'dc:creator');
+  const title = tagText(metadata, 'dc:title');
+  if (!title && !authors.length) return null;
+
+  // Series is written two ways: Calibre's own meta tags, and the EPUB 3
+  // belongs-to-collection property. Both are read; Calibre's wins.
+  const collection = /<meta\b[^>]*property="belongs-to-collection"[^>]*>([\s\S]*?)<\/meta>/i.exec(metadata)?.[1];
+  const series = metaValue(metadata, 'calibre:series') || unescapeXml(collection || '').replace(/\s+/g, ' ').trim();
+  const seriesIndex = metaValue(metadata, 'calibre:series_index')
+    || metaValue(metadata, 'group-position')
+    || /<meta\b[^>]*property="group-position"[^>]*>([\s\S]*?)<\/meta>/i.exec(metadata)?.[1]
+    || '';
+
+  const identifiers = tagTexts(metadata, 'dc:identifier');
+  const isbn = identifiers
+    .map((value) => value.replace(/^urn:isbn:/i, '').replace(/[^0-9Xx]/g, '').toUpperCase())
+    .find((value) => value.length === 13 || value.length === 10) || '';
+
+  return {
+    title,
+    authors,
+    author: authors[0] || '',
+    series,
+    seriesIndex: String(unescapeXml(seriesIndex || '')).trim(),
+    isbn,
+    language: tagText(metadata, 'dc:language').slice(0, 2).toLowerCase(),
+    publisher: tagText(metadata, 'dc:publisher'),
+    date: tagText(metadata, 'dc:date'),
+    description: tagText(metadata, 'dc:description').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+  };
+}
+
 export const __testing = { escapeXml, seriesPosition, packagePath };

@@ -6,9 +6,9 @@ import {
   all, get, run, now, bool, db, getSettings, setSettings, logEvent, paths, createUser, findUserById,
   updateUserPassword, createApiToken, listApiTokens, deleteApiToken, appApiKey, rotateAppApiKey,
 } from './db.js';
-import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, getWorkEdition, searchBooks, sortName, findAuthorKey, findWorkKey, normalizeDate } from './metadata.js';
+import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, getWorkEdition, searchBooks, sortName, findAuthorKey, normalizeDate } from './metadata.js';
 import { resolveCover } from './covers.js';
-import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
+import { wikipediaAuthor, googleBookInfo, normTitle } from './sources.js';
 import { searchAll, testIndexer, isFormatAllowed, cleanQuery, clearQuarantine } from './indexers.js';
 import { testClient, clientTypes } from './clients.js';
 import { prowlarrStatus, syncProwlarr } from './prowlarr.js';
@@ -20,11 +20,16 @@ import {
   listReleaseProfiles, createReleaseProfile, updateReleaseProfile, deleteReleaseProfile, releaseProfilesFor,
 } from './releaseprofiles.js';
 import {
-  importAuthorWorks, enrichSeries, googleBooksFill, fillAuthorFromWikipedia,
+  importAuthorWorks, enrichSeries, fillAuthorFromWikipedia,
   refreshStaleAuthors, authorRefreshStatus,
 } from './authorrefresh.js';
 import { parseImportList, previewImportList, applyImportList, existingLibrary } from './importlists.js';
-import { listCandidates, applyManualImport, importTargets } from './manual.js';
+import { listCandidates, lookupWork, applyManualImport, applyManualImportBatch, importTargets } from './manual.js';
+import { repairSeries } from './series.js';
+import { refreshBook, applyEditionFields } from './bookrefresh.js';
+import { startRefreshAll, cancelRefreshAll, refreshAllStatus } from './refreshall.js';
+import { pendingReview, dismissReview, scanDownloadsForReview } from './review.js';
+import { coverFilePath, coverUrlFor } from './covercache.js';
 import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './editions.js';
 import { grabRelease } from './grab.js';
 import { runAutoSearch, automationState } from './autosearch.js';
@@ -40,6 +45,17 @@ import { pruneEmptyDirs } from './paths.js';
 import { persistenceReport } from './persistence.js';
 
 export const api = express.Router();
+
+/** How long adding a book or author waits for upstream metadata before answering. */
+const ADD_WAIT_MS = Math.max(0, Number(process.env.ADD_WAIT_MS || 6000));
+
+/** Resolves with the promise's value, or null once `ms` has passed. */
+function settleWithin(promise, ms) {
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 api.use(express.json({ limit: '1mb' }));
 
 // The version comes from package.json so the UI never drifts from the release.
@@ -68,7 +84,17 @@ function bookRow(book) {
   const files = all('SELECT * FROM book_files WHERE book_id = ? ORDER BY id ASC', book.id);
   // `file` stays the primary file so older screens keep working; `files` is every
   // format on the shelf, which is what an upgraded library actually holds.
-  return { ...book, monitored: !!book.monitored, file: files[0] || null, files, hasFile: files.length > 0 };
+  return {
+    ...book,
+    monitored: !!book.monitored,
+    // The UI shows the local copy when there is one; the remote URL stays on the
+    // row as `cover_source_url` so editing never saves the proxy path.
+    cover_source_url: book.cover_url || '',
+    cover_url: coverUrlFor(book),
+    file: files[0] || null,
+    files,
+    hasFile: files.length > 0,
+  };
 }
 
 /**
@@ -91,7 +117,15 @@ function booksWithFiles(rows) {
   }
   return rows.map((book) => {
     const list = byBook.get(book.id) || [];
-    return { ...book, monitored: !!book.monitored, file: list[0] || null, files: list, hasFile: list.length > 0 };
+    return {
+      ...book,
+      monitored: !!book.monitored,
+      cover_source_url: book.cover_url || '',
+      cover_url: coverUrlFor(book),
+      file: list[0] || null,
+      files: list,
+      hasFile: list.length > 0,
+    };
   });
 }
 
@@ -158,40 +192,60 @@ api.get('/authors/:id', (req, res) => {
 api.post('/authors', adminOnly, wrap(async (req, res) => {
   const {
     foreignId, name, monitored = true,
-    qualityProfileId = null, rootFolderId = null, monitorPolicy = 'all',
+    qualityProfileId = null, rootFolderId = null, releaseProfileId = null, monitorPolicy = 'all',
   } = req.body || {};
   if (!foreignId || !name) return res.status(400).json({ error: 'foreignId and name are required' });
   if (get('SELECT id FROM authors WHERE foreign_id = ?', foreignId)) {
     return res.status(409).json({ error: 'Author is already in the library' });
   }
 
-  let works = [];
-  let warning = null;
-  try {
-    works = await getAuthorWorks(foreignId);
-  } catch (err) {
-    warning = `Author added, but fetching their bibliography failed: ${err.message}`;
-  }
-
   const policy = ['all', 'future', 'missing', 'none'].includes(monitorPolicy) ? monitorPolicy : 'all';
   const info = run(
-    'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at, quality_profile_id, root_folder_id, monitor_policy) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+    `INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at,
+       quality_profile_id, root_folder_id, release_profile_id, monitor_policy)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
     foreignId, name, sortName(name), req.body.description || '', req.body.imageUrl || '',
     bool(monitored), path.join(getSettings().rootFolder, name.replace(/[<>:"/\\|?*]/g, '')),
     now(), qualityProfileId ? Number(qualityProfileId) : null,
-    rootFolderId ? Number(rootFolderId) : null, policy
+    rootFolderId ? Number(rootFolderId) : null,
+    releaseProfileId ? Number(releaseProfileId) : null, policy
   );
   const authorId = Number(info.lastInsertRowid);
-  const insertBook = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
-  for (const work of works) {
-    run(insertBook, authorId, work.foreignId, work.title, work.sortTitle, work.releaseDate,
-      work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
-  }
-  // A policy other than `all` decides which of those books are actually wanted.
-  if (policy !== 'all') applyMonitorPolicy(authorId, policy);
-  logEvent('authorAdded', name, `Added author with ${works.length} book${works.length === 1 ? '' : 's'}`, null);
-  await fillAuthorFromWikipedia(authorId, name);
-  res.status(201).json({ id: authorId, booksAdded: works.length, warning });
+
+  // A bibliography is a paged Open Library crawl — dozens of requests for a
+  // prolific author — plus a Wikipedia lookup. The author row is committed
+  // first and that work runs behind the response, bounded like adding a book,
+  // so the dialog never sits on "Adding…" waiting for upstream.
+  const finish = (async () => {
+    let works = [];
+    let warning = null;
+    try {
+      works = await getAuthorWorks(foreignId);
+    } catch (err) {
+      warning = `Author added, but fetching their bibliography failed: ${err.message}`;
+    }
+    const insertBook = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
+    for (const work of works) {
+      run(insertBook, authorId, work.foreignId, work.title, work.sortTitle, work.releaseDate,
+        work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
+    }
+    // A policy other than `all` decides which of those books are actually wanted.
+    if (policy !== 'all') applyMonitorPolicy(authorId, policy);
+    logEvent('authorAdded', name, `Added author with ${works.length} book${works.length === 1 ? '' : 's'}`, null);
+    await fillAuthorFromWikipedia(authorId, name);
+    return { booksAdded: works.length, warning };
+  })().catch((err) => {
+    logEvent('metadataFailed', name, `Importing the bibliography failed: ${err.message}`, null);
+    return { booksAdded: 0, warning: `Author added, but importing the bibliography failed: ${err.message}` };
+  });
+
+  const done = await settleWithin(finish, ADD_WAIT_MS);
+  res.status(201).json({
+    id: authorId,
+    booksAdded: done?.booksAdded || 0,
+    warning: done?.warning || null,
+    pending: !done,
+  });
 }));
 
 api.put('/authors/:id', adminOnly, (req, res) => {
@@ -296,7 +350,7 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
   const {
     foreignId, title, authorKey, authorName, releaseDate = null,
     coverUrl = '', overview = '', monitored = true, searchNow = false,
-    mediaType = 'ebook', qualityProfileId = null, rootFolderId = null,
+    mediaType = 'ebook', qualityProfileId = null, rootFolderId = null, releaseProfileId = null,
   } = req.body || {};
   if (!foreignId || !title) return res.status(400).json({ error: 'foreignId and title are required' });
 
@@ -321,64 +375,81 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
   }
 
   const info = run(
-    'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at, media_type, quality_profile_id, root_folder_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    `INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored,
+       status, added_at, media_type, quality_profile_id, root_folder_id, release_profile_id)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     author.id, foreignId, title, sortTitleOf(title), releaseDate, overview, coverUrl, bool(monitored), 'wanted', now(),
     mediaType === 'audiobook' ? 'audiobook' : 'ebook',
     qualityProfileId ? Number(qualityProfileId) : null,
-    rootFolderId ? Number(rootFolderId) : null
+    rootFolderId ? Number(rootFolderId) : null,
+    releaseProfileId ? Number(releaseProfileId) : null
   );
   const bookId = Number(info.lastInsertRowid);
   logEvent('bookAdded', title, `Added to ${author.name}`, bookId);
 
-  // A single-book add has gaps: the search result carries no description, and an
-  // author created on the way has no bibliography. Fill both from Open Library so
-  // the book page is not empty and the author page is not stranded with one title.
-  let booksAdded = 0;
-  const work = await getWorkDetails(foreignId);
-  if (work) {
-    if (work.overview && !overview) run('UPDATE books SET overview = ? WHERE id = ?', work.overview, bookId);
-    if (work.coverUrl && !coverUrl) run('UPDATE books SET cover_url = ? WHERE id = ?', work.coverUrl, bookId);
-    run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1 WHERE id = ?',
-      work.series, work.seriesIndex, work.seriesRef, bookId);
-  }
-
-  // A search result carries the work-level cover; ask the printings for a real
-  // jacket before the book reaches the shelf.
-  await resolveCover(bookId).catch(() => {});
-  if (authorCreated) {
-    const imported = await importAuthorWorks(author, monitored);
-    booksAdded = imported.added;
-    const details = await getAuthorInfo(imported.key || author.foreign_id);
-    if (details) {
-      run('UPDATE authors SET description = COALESCE(NULLIF(?, \'\'), description), image_url = COALESCE(NULLIF(?, \'\'), image_url) WHERE id = ?',
-        details.description || '', details.imageUrl || '', author.id);
+  // A single-book add has gaps: the search result carries no description, an
+  // author created on the way has no bibliography, and the cover is work-level.
+  // All of that is upstream work, so it is bounded rather than awaited forever:
+  // the row is already committed, and a slow indexer must not hold the dialog on
+  // "Adding…". Whatever does not finish in time is reported as `pending`.
+  const finish = (async () => {
+    let booksAdded = 0;
+    const work = await getWorkDetails(foreignId);
+    if (work) {
+      if (work.overview && !overview) run('UPDATE books SET overview = ? WHERE id = ?', work.overview, bookId);
+      if (work.coverUrl && !coverUrl) run('UPDATE books SET cover_url = ? WHERE id = ?', work.coverUrl, bookId);
+      run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1 WHERE id = ?',
+        work.series, work.seriesIndex, work.seriesRef, bookId);
     }
-    await fillAuthorFromWikipedia(author.id, author.name);
-  }
 
-  // The book is committed before any search so a failed grab never loses the add.
-  let queued = null;
-  let warning = null;
-  if (searchNow) {
-    try {
-      const settings = getSettings();
-      const created = get('SELECT * FROM books WHERE id = ?', bookId);
-      const { releases, errors } = await searchAll(indexerRows(), cleanQuery(title), {
-        profile: profileFor({ book: created }),
-        settings,
-        mediaType: created?.media_type || 'ebook',
-        releaseProfiles: releaseProfilesFor({ book: created, author }),
-      });
-      const allowed = releases;
-      if (allowed.length) queued = await grabRelease(bookId, allowed[0], null);
-      else if (errors.length) warning = `Book added, but the search failed: ${errors[0].indexer}: ${errors[0].error}`;
-      else warning = 'Book added, but no releases were found yet — it is in Wanted.';
-    } catch (err) {
-      warning = `Book added, but the release search failed: ${err.message}`;
+    // A search result carries the work-level cover; ask the printings for a real
+    // jacket before the book reaches the shelf.
+    await resolveCover(bookId).catch(() => {});
+    if (authorCreated) {
+      const imported = await importAuthorWorks(author, monitored);
+      booksAdded = imported.added;
+      const details = await getAuthorInfo(imported.key || author.foreign_id);
+      if (details) {
+        run("UPDATE authors SET description = COALESCE(NULLIF(?, ''), description), image_url = COALESCE(NULLIF(?, ''), image_url) WHERE id = ?",
+          details.description || '', details.imageUrl || '', author.id);
+      }
+      await fillAuthorFromWikipedia(author.id, author.name);
     }
-  }
 
-  res.status(201).json({ id: bookId, authorId: author.id, authorCreated, booksAdded, monitored: !!monitored, queued, warning });
+    // The book is committed before any search so a failed grab never loses the add.
+    let queued = null;
+    let warning = null;
+    if (searchNow) {
+      try {
+        const settings = getSettings();
+        const created = get('SELECT * FROM books WHERE id = ?', bookId);
+        const { releases, errors } = await searchAll(indexerRows(), cleanQuery(title), {
+          profile: profileFor({ book: created }),
+          settings,
+          mediaType: created?.media_type || 'ebook',
+          releaseProfiles: releaseProfilesFor({ book: created, author }),
+        });
+        if (releases.length) queued = await grabRelease(bookId, releases[0], null);
+        else if (errors.length) warning = `Book added, but the search failed: ${errors[0].indexer}: ${errors[0].error}`;
+        else warning = 'Book added, but no releases were found yet — it is in Wanted.';
+      } catch (err) {
+        warning = `Book added, but the release search failed: ${err.message}`;
+      }
+    }
+    return { queued, warning, booksAdded };
+  })().catch((err) => {
+    logEvent('metadataFailed', title, `Finishing the add failed: ${err.message}`, bookId);
+    return { queued: null, warning: null, booksAdded: 0 };
+  });
+
+  const done = await settleWithin(finish, ADD_WAIT_MS);
+  res.status(201).json({
+    id: bookId, authorId: author.id, authorCreated, monitored: !!monitored,
+    booksAdded: done?.booksAdded || 0,
+    queued: done?.queued || null,
+    warning: done?.warning || null,
+    pending: !done,
+  });
 }));
 
 api.get('/books/:id', (req, res) => {
@@ -387,89 +458,10 @@ api.get('/books/:id', (req, res) => {
   res.json(bookRow(book));
 });
 
-/** Fill in a book's description and cover from its Open Library work record. */
+/** Fill in a book's description, cover, series and edition from Open Library. */
 api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
-  const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
-  if (!book) return res.status(404).json({ error: 'Book not found' });
-  let info = await getWorkDetails(book.foreign_id);
-  if (!info) {
-    const key = await findWorkKey(book.title, book.author_name).catch(() => '');
-    if (key) {
-      info = await getWorkDetails(key);
-      // Do not re-point this row at a work another row already holds.
-      const clash = get('SELECT id FROM books WHERE author_id = ? AND foreign_id = ? AND id <> ?', book.author_id, key, book.id);
-      if (info && !clash) run('UPDATE books SET foreign_id = ? WHERE id = ?', key, book.id);
-    }
-  }
-  if (!info) return res.status(502).json({ error: 'Could not read this book from Open Library' });
-
-  // Open Library's work record carries a series only when someone filled it in;
-  // Wikidata usually knows it, which is what makes the series row appear here.
-  if (!info.series) {
-    const catalogue = await wikidataCatalogue(book.author_name).catch(() => null);
-    const hit = catalogue?.entries?.get(normTitle(book.title));
-    if (hit) {
-      info.series = hit.series || '';
-      info.seriesIndex = hit.seriesIndex || '';
-      info.seriesRef = hit.seriesRef || '';
-      info.releaseDate = info.releaseDate || hit.releaseDate || null;
-    }
-  }
-
-  const edition = await getWorkEdition(book.foreign_id, { language: book.language || '' }).catch(() => null);
-  // A printing's own scan beats whatever the work record listed first.
-  const picked = edition?.coverUrl || info.coverUrl || '';
-  if (book.metadata_locked) {
-    // Edited by hand: a refresh may fill blanks, never overwrite a decision.
-    run(`UPDATE books SET overview = COALESCE(NULLIF(overview, ''), ?),
-           cover_url = COALESCE(NULLIF(cover_url, ''), ?), release_date = COALESCE(release_date, ?),
-           series = COALESCE(NULLIF(series, ''), ?), series_index = COALESCE(NULLIF(series_index, ''), ?),
-           series_checked = 1 WHERE id = ?`,
-      info.overview || '', info.coverUrl || '', info.releaseDate,
-      info.series || '', info.seriesIndex || '', book.id);
-  } else {
-    // A cover chosen by hand is kept; one Shelfarr picked follows the printing it
-    // describes, so a language correction also corrects the cover.
-    const byHand = book.cover_checked === 2;
-    const cover = byHand ? (book.cover_url || picked) : (picked || book.cover_url || '');
-    run('UPDATE books SET overview = ?, cover_url = ?, release_date = ?, series_checked = 1, cover_checked = ? WHERE id = ?',
-      info.overview || book.overview || '', cover, book.release_date || info.releaseDate,
-      byHand ? 2 : 1, book.id);
-    if (info.series) {
-      run('UPDATE books SET series = ?, series_index = ?, series_ref = ? WHERE id = ?',
-        info.series, info.seriesIndex, info.seriesRef, book.id);
-    }
-  }
-  applyEdition(book.id, edition, !!book.metadata_locked);
-  if (!info.overview) await googleBooksFill(book, book.author_name);
-
-  // Keep the file's own metadata in step with what the library just learned.
-  let fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
-  if (fresh?.file_path) {
-    await embedBookMetadata(fresh, fresh.file_path);
-    fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
-  }
-  res.json(bookRow(fresh));
+  res.json(bookRow(await refreshBook(Number(req.params.id))));
 }));
-
-/**
- * Edition fields are per-printing, so they are merged in separately from the
- * work record. A locked book only ever gains missing values.
- */
-function applyEdition(bookId, edition, locked) {
-  if (!edition) return;
-  if (locked) {
-    run(`UPDATE books SET publisher = COALESCE(NULLIF(publisher, ''), ?), page_count = COALESCE(page_count, ?),
-           isbn = COALESCE(NULLIF(isbn, ''), ?), language = COALESCE(NULLIF(language, ''), ?) WHERE id = ?`,
-      edition.publisher || '', edition.pageCount ?? null, edition.isbn || '', edition.language || '', bookId);
-    return;
-  }
-  run(`UPDATE books SET publisher = COALESCE(NULLIF(?, ''), publisher), page_count = COALESCE(?, page_count),
-         isbn = COALESCE(NULLIF(?, ''), isbn), language = COALESCE(NULLIF(?, ''), language),
-         release_date = COALESCE(release_date, ?) WHERE id = ?`,
-    edition.publisher || '', edition.pageCount ?? null, edition.isbn || '', edition.language || '',
-    edition.publishDate || null, bookId);
-}
 
 /** Any field a person can fix by hand, plus the lock that protects those fixes. */
 api.put('/books/:id', adminOnly, wrap(async (req, res) => {
@@ -512,8 +504,10 @@ api.put('/books/:id', adminOnly, wrap(async (req, res) => {
   if (body.overview !== undefined) changes.overview = text(body.overview) || '';
   if (body.cover_url !== undefined) {
     changes.cover_url = text(body.cover_url) || '';
-    // Chosen by hand, so the cover resolver must leave it alone.
+    // Chosen by hand, so the cover resolver must leave it alone — and the local
+    // copy belongs to the old jacket.
     changes.cover_checked = 2;
+    changes.cover_local = null;
   }
   if (body.publisher !== undefined) changes.publisher = text(body.publisher);
   if (body.language !== undefined) changes.language = text(body.language);
@@ -579,6 +573,23 @@ api.get('/books/:id/file', (req, res) => {
     : get('SELECT * FROM book_files WHERE book_id = ? ORDER BY id LIMIT 1', req.params.id);
   if (!file || !fs.existsSync(file.path)) return res.status(404).json({ error: 'File not found on disk' });
   res.download(file.path, path.basename(file.path));
+});
+
+/**
+ * The book's jacket. A locally cached copy is served from /data; a book whose
+ * copy has not been fetched yet redirects to Open Library, so a cover always
+ * shows while the cache catches up.
+ */
+api.get('/books/:id/cover', (req, res) => {
+  const book = get('SELECT id, cover_url, cover_local FROM books WHERE id = ?', Number(req.params.id));
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+  const cached = coverFilePath(book);
+  if (cached && fs.existsSync(cached)) {
+    res.set('Cache-Control', 'private, max-age=604800');
+    return res.sendFile(cached);
+  }
+  if (/^https?:\/\//i.test(book.cover_url || '')) return res.redirect(302, book.cover_url);
+  res.status(404).json({ error: 'No cover for this book' });
 });
 
 // ---------------- search + grab ----------------
@@ -910,14 +921,37 @@ api.post('/notification-targets/test', adminOnly, wrap(async (req, res) => {
 
 // ---------------- manual import ----------------
 api.get('/manual-import', wrap(async (_req, res) => {
-  const { root, files } = await listCandidates();
-  res.json({ root, files, books: importTargets() });
+  const { root, files, truncated, lookupLimited } = await listCandidates();
+  res.json({ root, files, truncated, lookupLimited, books: importTargets() });
+}));
+
+/**
+ * One filename, looked up when its row is opened. The screen only asks about a
+ * few guesses up front, so a big downloads folder stays quick and the rest are
+ * resolved on demand rather than all at once.
+ */
+api.get('/manual-import/lookup', wrap(async (req, res) => {
+  const guess = {
+    title: String(req.query.title || '').trim(),
+    author: String(req.query.author || '').trim(),
+    isbn: String(req.query.isbn || '').trim(),
+  };
+  if (!guess.title && !guess.isbn) return res.json({ matches: [], error: null });
+  res.json(await lookupWork(guess));
 }));
 
 api.post('/manual-import', adminOnly, wrap(async (req, res) => {
   res.json(await applyManualImport({
-    path: req.body?.path, bookId: req.body?.bookId, work: req.body?.work,
+    path: req.body?.path, paths: req.body?.paths,
+    bookId: req.body?.bookId, work: req.body?.work,
   }));
+}));
+
+/** Imports the rows the screen already showed, in one request. */
+api.post('/manual-import/bulk', adminOnly, wrap(async (req, res) => {
+  const items = Array.isArray(req.body?.items) ? req.body.items : [];
+  if (!items.length) return res.status(400).json({ error: 'Nothing to import' });
+  res.json(await applyManualImportBatch(items));
 }));
 
 // ---------------- import lists ----------------
@@ -1199,6 +1233,41 @@ api.post('/library/series/search', adminOnly, wrap(async (req, res) => {
   res.json(summary);
 }));
 
+/** Works through the books whose series was never looked up, once. */
+api.post('/library/series/repair', adminOnly, wrap(async (_req, res) => {
+  res.json(await repairSeries());
+}));
+
+// ---------------- metadata refresh ----------------
+/** Re-runs the book refresh for the whole shelf, as a resumable job. */
+api.post('/library/refresh-all', adminOnly, (req, res) => {
+  res.json(startRefreshAll({ resume: req.body?.resume === true }));
+});
+
+api.post('/library/refresh-all/cancel', adminOnly, (_req, res) => {
+  res.json(cancelRefreshAll());
+});
+
+api.get('/library/refresh-all', (_req, res) => {
+  res.json(refreshAllStatus());
+});
+
+// ---------------- downloads review queue ----------------
+/** Files that appeared in downloads without Shelfarr grabbing them. */
+api.get('/review-queue', (_req, res) => {
+  const files = pendingReview();
+  res.json({ files, count: files.length });
+});
+
+api.post('/review-queue/scan', adminOnly, wrap(async (_req, res) => {
+  res.json({ ...await scanDownloadsForReview(), count: pendingReview().length });
+}));
+
+api.delete('/review-queue/:id', adminOnly, (req, res) => {
+  if (!dismissReview(req.params.id)) return res.status(404).json({ error: 'That file is not in the queue' });
+  res.json({ ok: true });
+});
+
 /** Candidates for correcting a wrong automatic match. */
 api.get('/books/:id/matches', wrap(async (req, res) => {
   const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
@@ -1234,7 +1303,7 @@ api.post('/books/:id/match', adminOnly, wrap(async (req, res) => {
     foreignId, info.title || book.title, sortTitleOf(info.title || book.title),
     info.overview || book.overview || '', edition?.coverUrl || info.coverUrl || book.cover_url || '',
     info.releaseDate || book.release_date, info.series || '', info.seriesIndex || '', info.seriesRef || '', book.id);
-  applyEdition(book.id, edition, false);
+  applyEditionFields(book.id, edition, false);
   logEvent('bookMatched', info.title || book.title, `Matched to Open Library work ${foreignId}`, book.id);
 
   let fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);

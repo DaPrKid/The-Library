@@ -50,18 +50,34 @@ Library → Search release → Download → Import → Available
   library can store EPUBs on `/books` and audio on `/audiobooks`. A book may hold more than one
   format at once, and a multi-track audiobook is filed as one folder.
 - **Per-author control** — a monitor policy (everything, only unreleased books, only missing
-  files, or nothing), a quality profile, and a root folder, per author and per book.
+  files, or nothing), a quality profile, a root folder and a release profile, per author and per
+  book. The author's answers live behind a **Settings** button in their header, and the same
+  questions are asked when an author or a single book is added, so nothing has to be edited in
+  afterwards.
 - **Editions** — Shelfarr reads a work's printings, shows the jacket of a real printed copy and
   describes the book from that same printing, so publisher, pages, ISBN and language belong to
   the cover above them. There is nothing to pin: refreshes keep following the chosen printing,
   and searches prefer releases in its language.
 - **Manual import** — files sitting in downloads that no book owns are looked up in Open Library
-  from their filename (author and title, either way round), matched to the best work, and the
-  match is preselected for you. One click creates the book and moves the file in; change the
-  dropdown to import into a book that already exists instead.
-- **Series on the book page** — a series panel lists the volumes on the shelf, so you can see
-  where a book sits and jump to the rest of the run. A book with no series yet says so, and
-  Refresh looks it up in Open Library and Wikidata.
+  from their filename (author and title, either way round, dotted scene names included) or by an
+  ISBN in the name, matched to the best work, and the match is preselected for you. One click
+  creates the book and moves the file in; change the dropdown to import into a book that already
+  exists instead. Lookups are capped and run a few at a time, so opening the screen on a full
+  downloads folder stays quick, and a file whose lookup failed says so instead of looking like
+  "no such book". A folder of audio tracks is one candidate, imported as one audiobook, and a
+  book that is already on the shelf is reused rather than created twice. **Import N confident
+  matches** files everything whose match is unambiguous in one action and leaves the rest for
+  review.
+- **Series on the book page** — a series panel lists the volumes on the shelf, the volume numbers
+  that are missing, and a **Search missing** button. A book with no series yet says so, and
+  Refresh looks it up in Open Library and Wikidata. A background worker fills in series for books
+  that were on the shelf before the panel existed, and **Repair series** runs a pass by hand.
+- **Metadata from the files themselves** — scanning the library reads the package document inside
+  each EPUB, so a shelf exported from another manager arrives with its real title, author, series
+  and volume, ISBN, language, publisher, date and description instead of a filename guess.
+- **Covers served locally** — each jacket is copied under `/data/covers` and served by the app,
+  so the grid is not a dozen requests to Open Library and still renders when it is slow. Books
+  without a copy yet fall back to the remote URL.
 - **Import lists** — paste a Goodreads or StoryGraph CSV export (or choose the file), preview what
   is new against your shelf, then add the missing rows as wanted books in one go.
 - **Indexer limits** — a minimum seeder count, maximum age and maximum size per indexer, plus
@@ -84,7 +100,12 @@ Library → Search release → Download → Import → Available
   or MOBI with a better edition when one appears, deleting the file it replaced.
 - **Library management** — scan the books folder to adopt files Shelfarr did not download,
   rename the whole shelf to your naming template, and re-write the embedded metadata of every
-  EPUB already on disk.
+  EPUB already on disk. **Refresh all metadata** re-runs the book refresh for the whole shelf as
+  a resumable job with progress and a cancel button, so a metadata rule that improves can be
+  re-applied without touching books one at a time.
+- **New downloads are noticed, never filed** — a watcher puts files that appear in downloads
+  untouched into a review queue and the Library says how many are waiting. Nothing is imported
+  automatically: each file opens the manual import screen, or is ignored for good.
 - **Blocklist** — block a bad release from the queue and it is filtered out of every future
   search, not just logged.
 - **E-readers** — a token-protected OPDS catalogue for Kobo, Kindle, BOOX and KOReader, plus
@@ -103,7 +124,10 @@ Library → Search release → Download → Import → Available
 - **Interruptible work** — the metadata rewrite records its progress in the database, can be
   cancelled between files, and resumes after a container restart instead of starting over.
 - **Scheduled backups** — a rolling set of database copies in a folder of your choice, pruned
-  to the newest N, on an interval you set.
+  to the newest N, on an interval you set. Maintenance says plainly that a copy contains every
+  stored credential, and warns when the folder is outside `/data`.
+- **Hardened by default** — a strict content security policy, `nosniff`, same-origin framing and
+  a same-origin referrer policy are sent with every response.
 - **Backups you can go back to** — every copy is checked with SQLite's own integrity check as
   it is written, can be re-checked from Maintenance, and can be restored there. The database
   in use is saved as a `pre-restore-*.db` copy first, so a restore chosen in haste can itself
@@ -124,13 +148,14 @@ Library → Search release → Download → Import → Available
   listed in Maintenance, and a series can be searched for its missing books in one click.
 - **Correctable matching** — a wrong automatic match can be searched and replaced from the
   book page, which re-applies the record and rewrites the file.
-- **Tested** — 157 `node:test` cases cover the EPUB writer, import modes and upgrades, moving
-  and unpacking downloads, multi-format and audiobook imports, manual import, CSV import lists,
-  library scanning, quality and release profiles (including scoping), the scheduled author
-  refresh, root folders, remote path mapping, indexer limits, editions, notifications, the extra
-  download clients against protocol fakes, SMTP, the viewer/administrator split, the
-  Readarr-compatible reads and the HTTP API. The shared UI components have their own
-  13 Vitest cases in `web/tests`. CI runs both suites on every push.
+- **Tested** — 180 `node:test` cases cover the EPUB writer and reader, import modes and upgrades,
+  moving and unpacking downloads, multi-format and audiobook imports, manual import (including
+  duplicate prevention and folder imports), CSV import lists, library scanning, series repair,
+  the cover cache, the downloads review queue, quality and release profiles (including scoping),
+  the scheduled author refresh, root folders, remote path mapping, indexer limits, editions,
+  notifications, the extra download clients against protocol fakes, SMTP, the
+  viewer/administrator split, the Readarr-compatible reads and the HTTP API. The shared UI
+  components have their own 13 Vitest cases in `web/tests`. CI runs both suites on every push.
 
 ## Quick start
 
@@ -379,6 +404,7 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `AUTHOR_REFRESH_START_DELAY_MS` | `120000` | Wait before the first scheduled refresh at boot |
 | `GOOGLE_BOOKS_KEY`  | empty          | Optional Google Books API key; adds a description/cover source |
 | `SERIES_BUDGET_MS`  | `45000`        | Time per refresh spent filling series gaps from Open Library |
+| `ADD_WAIT_MS`       | `6000`         | How long adding a book or author waits for metadata before answering; the rest continues in the background |
 | `EMBED_METADATA`    | `1`            | Write library metadata into imported EPUB files |
 
 Library root, download folder, naming template, import mode, preferred formats, the automatic
@@ -479,7 +505,11 @@ GET|POST /root-folders          PUT|DELETE /root-folders/:id
 GET|POST /path-mappings         PUT|DELETE /path-mappings/:id
 GET      /notification-types
 GET|POST /notification-targets  PUT|DELETE /notification-targets/:id
-GET|POST /manual-import         POST /manual-import
+GET      /manual-import         POST /manual-import        POST /manual-import/bulk
+GET      /review-queue          POST /review-queue/scan    DELETE /review-queue/:id
+GET      /library/refresh-all   POST /library/refresh-all  POST /library/refresh-all/cancel
+POST     /library/series/repair
+GET      /books/:id/cover
 POST   /import-lists/preview  POST /import-lists/apply
 GET      /books/:id/editions    POST /books/:id/edition
 ```

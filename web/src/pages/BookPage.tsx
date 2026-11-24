@@ -231,7 +231,8 @@ function EditBookModal({ book, onClose, onSaved }: { book: Book; onClose: () => 
     page_count: book.page_count ? String(book.page_count) : '',
     isbn: book.isbn || '',
     language: book.language || '',
-    cover_url: book.cover_url || '',
+    // The remote jacket, not the local cache path, is what belongs in the field.
+    cover_url: book.cover_source_url || book.cover_url || '',
     overview: book.overview || '',
     metadata_locked: !!book.metadata_locked,
   });
@@ -310,7 +311,20 @@ function EditBookModal({ book, onClose, onSaved }: { book: Book; onClose: () => 
  */
 function SeriesPanel({ book }: { book: Book }) {
   const series = useApi(() => api.seriesGaps(), [book.series]);
+  const [searching, setSearching] = useState(false);
   const name = (book.series || '').trim();
+
+  const searchMissing = async (author: string) => {
+    setSearching(true);
+    try {
+      const result = await api.searchSeries(name, author);
+      toast(result.checked
+        ? `Searched ${result.checked} missing volume${result.checked === 1 ? '' : 's'}: grabbed ${result.grabbed}`
+        : 'No missing volumes of this series are monitored', result.grabbed ? 'success' : 'info');
+      series.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSearching(false); }
+  };
 
   if (!name) {
     return (
@@ -334,6 +348,15 @@ function SeriesPanel({ book }: { book: Book }) {
         <span>{name}{book.series_index ? ` #${book.series_index}` : ''}</span>
         {group && <span className="muted small">{group.owned} of {group.total} on the shelf</span>}
       </p>
+      {group && group.missing.length > 0 && (
+        <div className="series-missing">
+          <span className="muted small">Not on the shelf:</span>
+          {group.missing.map((number) => <span key={number} className="chip chip-warn">#{number}</span>)}
+          <button className="btn btn-xs" onClick={() => searchMissing(group.author)} disabled={searching}>
+            {searching ? 'Searching…' : 'Search missing'}
+          </button>
+        </div>
+      )}
       {volumes.length === 0 ? (
         <p className="muted small">No other volumes from this series are in the library yet.</p>
       ) : (

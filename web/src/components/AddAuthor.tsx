@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, formatBytes } from '../lib/api';
 import type { AuthorLookup, Release } from '../lib/api';
-import { Loading, Modal, StatusBadge, toast } from './ui';
+import { Loading, Modal, toast } from './ui';
+import { AuthorSettingsFields, DEFAULT_AUTHOR_SETTINGS } from './AuthorSettingsFields';
+import type { AuthorSettingsValue } from './AuthorSettingsFields';
 
 /** Manual release search for a single book, with a grab action per release. */
 export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; bookTitle: string; onClose: () => void }) {
@@ -118,8 +120,10 @@ export function AddAuthor({ onClose, onAdded }: { onClose: () => void; onAdded: 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
-  const [monitored, setMonitored] = useState(true);
   const [searched, setSearched] = useState(false);
+  // Asked up front, because the answer decides what gets searched for as soon as
+  // the bibliography is imported.
+  const [settings, setSettings] = useState<AuthorSettingsValue>(DEFAULT_AUTHOR_SETTINGS);
 
   const search = async (event?: React.FormEvent) => {
     event?.preventDefault();
@@ -139,8 +143,14 @@ export function AddAuthor({ onClose, onAdded }: { onClose: () => void; onAdded: 
   const add = async (author: AuthorLookup) => {
     setAdding(author.foreignId);
     try {
-      const res = await api.addAuthor({ foreignId: author.foreignId, name: author.name, monitored, description: author.description });
+      const res = await api.addAuthor({
+        foreignId: author.foreignId, name: author.name, description: author.description,
+        // "Nothing" is the same decision as an unmonitored author.
+        monitored: settings.monitorPolicy !== 'none',
+        ...settings,
+      });
       if (res.warning) toast(res.warning, 'error');
+      else if (res.pending) toast(`Added ${author.name} — importing their bibliography in the background`, 'success');
       else toast(`Added ${author.name} with ${res.booksAdded} book${res.booksAdded === 1 ? '' : 's'}`, 'success');
       onAdded();
       onClose();
@@ -159,6 +169,12 @@ export function AddAuthor({ onClose, onAdded }: { onClose: () => void; onAdded: 
         <button className="btn btn-primary" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Search'}</button>
       </form>
       <p className="muted small">Metadata is provided by Open Library. Adding an author also imports their bibliography.</p>
+
+      <section className="settings-block">
+        <h3>Author settings</h3>
+        <p className="muted small">How much of this bibliography is wanted, which profile to grab in, and where the books are filed.</p>
+        <AuthorSettingsFields value={settings} onChange={(patch) => setSettings({ ...settings, ...patch })} />
+      </section>
 
       {error && <div className="alert alert-error">{error}</div>}
       {loading && <Loading label="Looking up authors…" />}
@@ -185,13 +201,6 @@ export function AddAuthor({ onClose, onAdded }: { onClose: () => void; onAdded: 
           </div>
         ))}
       </div>
-
-      <label className="checkline">
-        <input type="checkbox" checked={monitored} onChange={(e) => setMonitored(e.target.checked)} />
-        Monitor this author and their books
-      </label>
-      <p className="muted small">Monitored books appear in Wanted and can be found automatically.</p>
-      <div className="muted small">Status legend: <StatusBadge status="available" /> <StatusBadge status="downloading" /> <StatusBadge status="wanted" /></div>
     </Modal>
   );
 }

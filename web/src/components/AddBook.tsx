@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { api, yearOf } from '../lib/api';
 import type { BookLookup } from '../lib/api';
 import { Cover, Loading, Modal, toast } from './ui';
+import { AuthorSettingsFields, DEFAULT_AUTHOR_SETTINGS } from './AuthorSettingsFields';
+import type { AuthorSettingsValue } from './AuthorSettingsFields';
 
 /** Add one book from Open Library, creating its author if needed. */
 export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
@@ -13,6 +15,11 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
   const [monitored, setMonitored] = useState(true);
   const [searchNow, setSearchNow] = useState(true);
   const [searched, setSearched] = useState(false);
+  // The same questions the author screen asks, answered for this one book. They
+  // sit above the results so the answer is there before the Add button is reached.
+  const [settings, setSettings] = useState<AuthorSettingsValue>({
+    ...DEFAULT_AUTHOR_SETTINGS, mediaType: 'ebook',
+  });
 
   const search = async (event?: React.FormEvent) => {
     event?.preventDefault();
@@ -41,9 +48,14 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
         coverUrl: book.coverUrl,
         monitored,
         searchNow,
+        mediaType: settings.mediaType || 'ebook',
+        qualityProfileId: settings.qualityProfileId,
+        rootFolderId: settings.rootFolderId,
+        releaseProfileId: settings.releaseProfileId,
       });
       if (res.warning) toast(res.warning, 'error');
       else if (res.queued) toast(`Added “${book.title}” and grabbed ${String(res.queued.format || 'epub').toUpperCase()}`, 'success');
+      else if (res.pending) toast(`Added “${book.title}” — filling in metadata and searching in the background`, 'success');
       else toast(`Added “${book.title}”`, 'success');
       onAdded();
       onClose();
@@ -62,6 +74,24 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
         <button className="btn btn-primary" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Search'}</button>
       </form>
       <p className="muted small">Metadata comes from Open Library. If the author is not in your library yet they are added with this book only.</p>
+
+      <section className="settings-block">
+        <h3>Book settings</h3>
+        <p className="muted small">Anything left on its default follows the author.</p>
+        <AuthorSettingsFields value={settings} showMonitor={false} showMediaType
+          onChange={(patch) => setSettings({ ...settings, ...patch })} />
+        <div className="check-row">
+          <label className="checkline">
+            <input type="checkbox" checked={monitored} onChange={(e) => setMonitored(e.target.checked)} />
+            Monitor this book
+          </label>
+          <label className="checkline">
+            <input type="checkbox" checked={searchNow} onChange={(e) => setSearchNow(e.target.checked)} />
+            Search for a release right away
+          </label>
+        </div>
+        <p className="muted small">Books added without a release stay in Wanted and are picked up by automatic search.</p>
+      </section>
 
       {error && <div className="alert alert-error">{error}</div>}
       {loading && <Loading label="Looking up books…" />}
@@ -89,16 +119,6 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
           </div>
         ))}
       </div>
-
-      <label className="checkline">
-        <input type="checkbox" checked={monitored} onChange={(e) => setMonitored(e.target.checked)} />
-        Monitor this book
-      </label>
-      <label className="checkline">
-        <input type="checkbox" checked={searchNow} onChange={(e) => setSearchNow(e.target.checked)} />
-        Search for a release right away
-      </label>
-      <p className="muted small">Books added without a release stay in Wanted and are picked up by automatic search.</p>
     </Modal>
   );
 }

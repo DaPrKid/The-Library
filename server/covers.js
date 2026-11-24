@@ -51,8 +51,10 @@ export async function resolveCover(bookId, {
 
   const previous = book.cover_url || '';
   const changed = !!coverUrl && coverUrl !== previous;
-  run("UPDATE books SET cover_url = COALESCE(NULLIF(?, ''), cover_url), cover_checked = 1 WHERE id = ?",
-    coverUrl, book.id);
+  // A new jacket invalidates the cached copy; the cache worker fetches it again.
+  run(`UPDATE books SET cover_url = COALESCE(NULLIF(?, ''), cover_url), cover_checked = 1,
+         cover_local = CASE WHEN cover_url = COALESCE(NULLIF(?, ''), cover_url) THEN cover_local ELSE NULL END
+       WHERE id = ?`, coverUrl, coverUrl, book.id);
   return { changed, coverUrl: coverUrl || previous, previous, reason: changed ? 'updated' : 'kept' };
 }
 

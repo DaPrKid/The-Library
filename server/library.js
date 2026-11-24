@@ -15,6 +15,8 @@ import {
 import { listRootPaths } from './roots.js';
 import { normTitle } from './sources.js';
 import { embedBookMetadata } from './embed.js';
+import { readEpubMetadata } from './epub.js';
+import { normalizeDate } from './metadata.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -76,6 +78,22 @@ async function walk(root) {
 
 const authoredKey = (title, author) => `${normTitle(title)}|${normTitle(author)}`;
 
+/** ISBNs arrive hyphenated, spaced and with an `urn:` prefix; compare digits only. */
+const normaliseIsbn = (value = '') => String(value).replace(/^urn:isbn:/i, '').replace(/[^0-9Xx]/g, '').toUpperCase();
+
+// Reading an EPUB's package document means unzipping it. That is worth doing for
+// a file the library does not know yet, but not for thousands of them in a row.
+const OPF_LIMIT = Math.max(0, Number(process.env.SCAN_OPF_LIMIT || 300));
+
+/**
+ * Some files carry a placeholder title (`X`, `Unknown`, `Untitled`). Those are
+ * worse than the folder name, so the scan keeps its own guess for them.
+ */
+const usableTitle = (value = '') => {
+  const text = String(value).trim();
+  return text.length >= 2 && !/^(unknown|untitled|title|book|document|ebook)$/i.test(text);
+};
+
 /**
  * Reads `Author/Title (Year).epub` — the layout Shelfarr itself writes. A file
  * dropped straight into the root still works; the author then comes from the
@@ -116,13 +134,16 @@ export async function scanLibrary({ createMissing = false } = {}) {
     const known = new Set(all('SELECT path FROM book_files').map((r) => path.resolve(r.path)));
     const books = all(`SELECT b.*, a.name AS author_name FROM books b JOIN authors a ON a.id = b.author_id`);
     const byTitle = new Map();
+    const byIsbn = new Map();
     for (const book of books) {
       const key = normTitle(book.title);
       if (!byTitle.has(key)) byTitle.set(key, []);
       byTitle.get(key).push(book);
+      if (book.isbn) byIsbn.set(normaliseIsbn(book.isbn), book);
     }
 
     const result = { scanned: files.length, adopted: 0, created: 0, skipped: 0, unmatched: [], createdBooks: [] };
+    let opfReads = 0;
 
     for (const filePath of files) {
       const resolved = path.resolve(filePath);
@@ -159,12 +180,49 @@ export async function scanLibrary({ createMissing = false } = {}) {
         continue;
       }
 
+      // A file carries its own answer: an EPUB has title, author, series and ISBN
+      // inside it. Reading that is what lets a flat Calibre-style folder arrive
+      // with real metadata instead of a filename guess.
+      let embedded = null;
+      if (!book && parsed.format === 'epub' && opfReads < OPF_LIMIT) {
+        opfReads += 1;
+        // A corrupt or DRM-protected file is not a scan failure; it just has no
+        // metadata to offer.
+        try { embedded = readEpubMetadata(filePath); } catch { embedded = null; }
+                  if (embedded) {
+            if (embedded.isbn) book = byIsbn.get(normaliseIsbn(embedded.isbn)) || null;
+            if (!book && usableTitle(embedded.title)) {
+            const byMetaTitle = byTitle.get(normTitle(embedded.title)) || [];
+            book = byMetaTitle.length === 1
+              ? byMetaTitle[0]
+              : byMetaTitle.find((row) => normTitle(row.author_name) === normTitle(embedded.author)) || null;
+          }
+          if (book) {
+            const existing = get('SELECT * FROM book_files WHERE book_id = ? AND format = ?', book.id, parsed.format);
+            if (existing) { result.skipped += 1; continue; }
+            run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
+              book.id, resolved, stat.size, parsed.format, 'scanned', now());
+            run("UPDATE books SET status = 'available' WHERE id = ?", book.id);
+            logEvent('scanned', book.title, `Adopted ${parsed.relative} from its embedded metadata`, book.id);
+            known.add(resolved);
+            result.adopted += 1;
+            continue;
+          }
+        }
+      }
+
       if (!createMissing) {
-        result.unmatched.push({ path: parsed.relative, reason: 'No book in the library has this title' });
+        result.unmatched.push({
+          path: parsed.relative,
+          reason: usableTitle(embedded?.title)
+            ? `The file says it is “${embedded.title}” by ${embedded.author || 'an unknown author'}, which is not in the library`
+            : 'No book in the library has this title',
+        });
         continue;
       }
 
-      const authorName = parsed.authorFolder || 'Unknown Author';
+      const title = (usableTitle(embedded?.title) ? embedded.title : parsed.title).trim();
+      const authorName = (embedded?.author || parsed.authorFolder || 'Unknown Author').trim() || 'Unknown Author';
       let author = get('SELECT * FROM authors WHERE lower(name) = lower(?)', authorName);
       if (!author) {
         const info = run(
@@ -175,24 +233,33 @@ export async function scanLibrary({ createMissing = false } = {}) {
         author = get('SELECT * FROM authors WHERE id = ?', Number(info.lastInsertRowid));
       }
 
-      const foreignId = `local-file-${crypto.createHash('sha1').update(parsed.relative).digest('hex').slice(0, 12)}`;
+      // An ISBN identifies the book no matter what the file is called; without
+      // one the path is the identity, which is what an older scan recorded.
+      const identity = embedded?.isbn ? `isbn-${normaliseIsbn(embedded.isbn)}` : parsed.relative;
+      const foreignId = `local-file-${crypto.createHash('sha1').update(identity).digest('hex').slice(0, 12)}`;
       if (get('SELECT id FROM books WHERE author_id = ? AND foreign_id = ?', author.id, foreignId)) {
         result.skipped += 1;
         continue;
       }
+      const releaseDate = embedded?.date ? normalizeDate(embedded.date) : (parsed.year ? `${parsed.year}-01-01` : null);
       const info = run(
-        'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-        author.id, foreignId, parsed.title,
-        parsed.title.toLowerCase().replace(/^(the|a|an)\s+/, '').trim(),
-        parsed.year ? `${parsed.year}-01-01` : null, '', '', 0, 'available', now()
+        `INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored,
+           status, added_at, media_type, series, series_index, isbn, language, publisher)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        author.id, foreignId, title,
+        title.toLowerCase().replace(/^(the|a|an)\s+/, '').trim(),
+        releaseDate, embedded?.description || '', '', 0, 'available', now(),
+        ['mp3', 'm4b', 'm4a', 'flac', 'ogg', 'opus'].includes(parsed.format) ? 'audiobook' : 'ebook',
+        embedded?.series || null, embedded?.seriesIndex || null, embedded?.isbn || null,
+        embedded?.language || null, embedded?.publisher || null
       );
       const bookId = Number(info.lastInsertRowid);
       run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
         bookId, resolved, stat.size, parsed.format, 'scanned', now());
-      logEvent('scanned', parsed.title, `Added ${parsed.relative} from disk (unmonitored)`, bookId);
+      logEvent('scanned', title, `Added ${parsed.relative} from disk (unmonitored)`, bookId);
       known.add(resolved);
       result.created += 1;
-      result.createdBooks.push({ id: bookId, title: parsed.title, author: authorName });
+      result.createdBooks.push({ id: bookId, title, author: authorName, series: embedded?.series || '', isbn: embedded?.isbn || '' });
     }
 
     if (result.adopted || result.created) {

@@ -200,6 +200,24 @@ export async function restoreBackup(name) {
   }
 }
 
+/**
+ * A backup is a copy of the whole database, which means it is also a copy of
+ * every credential Shelfarr stores. Saying so next to the folder is cheaper than
+ * discovering it when a copy ends up somewhere shared.
+ */
+function backupWarnings(settings, folder) {
+  const warnings = [
+    'A backup contains the database in plain text: the SMTP password, the Prowlarr API key, '
+      + 'download client passwords and the app API key are all inside it. Keep the folder private.',
+  ];
+  const dataFolder = path.resolve(paths.data);
+  const resolved = path.resolve(folder);
+  if (resolved !== dataFolder && !resolved.startsWith(`${dataFolder}${path.sep}`)) {
+    warnings.unshift(`Backups are written to ${folder}, outside the data folder. That copy is not protected by whatever protects ${paths.data}.`);
+  }
+  return warnings;
+}
+
 /** One status payload for the Maintenance tab. */
 export async function backupReport() {
   const settings = getSettings();
@@ -212,6 +230,7 @@ export async function backupReport() {
     lastBackupAt: settings.lastBackupAt || null,
     files,
     safety: await safetyCopies(settings),
+    warnings: backupWarnings(settings, folder),
   };
 }
 

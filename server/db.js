@@ -210,6 +210,11 @@ ensureColumn('books', 'language', 'language TEXT');
 // Set when a person edits a book by hand: refreshes must not undo their work.
 ensureColumn('books', 'metadata_locked', 'metadata_locked INTEGER NOT NULL DEFAULT 0');
 
+// A local copy of the jacket, so the grid is not a dozen third-party requests
+// and the shelf still renders when Open Library is slow. NULL means "not tried",
+// '' means "tried and gave up", a filename means the file is under /data/covers.
+ensureColumn('books', 'cover_local', 'cover_local TEXT');
+
 // A failed poll is usually the network, not a broken release: remember how many
 // times a download has been tried and when it may be tried again.
 ensureColumn('queue', 'attempts', 'attempts INTEGER NOT NULL DEFAULT 0');
@@ -339,6 +344,19 @@ CREATE TABLE IF NOT EXISTS jobs (
   cancel_requested INTEGER NOT NULL DEFAULT 0,
   started_at TEXT,
   finished_at TEXT
+);
+`);
+
+// Files that appeared in downloads without Shelfarr grabbing them. They wait here
+// for a person; nothing is ever filed automatically from this table.
+db.exec(`
+CREATE TABLE IF NOT EXISTS review_queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL UNIQUE,
+  size INTEGER NOT NULL DEFAULT 0,
+  format TEXT,
+  discovered_at TEXT NOT NULL,
+  dismissed_at TEXT
 );
 `);
 
