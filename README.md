@@ -11,6 +11,14 @@ end-to-end on first run without any external accounts.
 Library → Search release → Download → Import → Available
 ```
 
+## What it looks like
+
+| The library | A book |
+| --- | --- |
+| ![The library, with authors on the shelf](docs/library.png) | ![A book page, with its series and files](docs/book.png) |
+
+The same library on a phone: ![The library on a phone](docs/library-mobile.png)
+
 ## Features
 
 - **Author & book library** — search authors, import their full bibliography (every work, not
@@ -258,7 +266,9 @@ Sessions live in the database and last 7 days (`SESSION_TTL_HOURS`), so restarti
 container keeps you signed in; signing out deletes the session server-side. Passwords are
 hashed with scrypt and stored as `scrypt$<salt>$<hash>` — never in plain text — and the
 cookie is `HttpOnly`, `SameSite=Lax`, and marked `Secure` when the request arrives over
-HTTPS. Failed sign-ins are rate limited to 8 per 15 minutes per address.
+HTTPS. Failed sign-ins are rate limited to 8 per 15 minutes per address; set `TRUST_PROXY=1`
+when a reverse proxy sits in front, so the limit counts the client and not the proxy. Changing
+a password ends that account's other sessions.
 
 Prefer no browser step? Set `ADMIN_PASSWORD` (plus optionally `ADMIN_EMAIL` and
 `ADMIN_USERNAME`) and the administrator is seeded into the empty database at boot; `/setup`
@@ -388,6 +398,9 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `QUEUE_TICK_MS`     | `3000`         | How often the queue worker polls clients      |
 | `QUEUE_MAX_ATTEMPTS` | `3`           | Tries before a failing download is given up on |
 | `QUEUE_MAX_ARCHIVE_BOOKS` | `50`      | Books imported from one archive before the rest are ignored |
+| `QUEUE_MAX_ARCHIVE_MB` | `1024`     | Largest zip a download may hold; bigger archives fail instead of filling memory |
+| `QUEUE_MAX_ENTRY_MB` | `512`      | Largest single file unpacked from an archive |
+| `TRUST_PROXY`       | `false`        | Set to `1` behind a reverse proxy, so the sign-in limit counts the real client from `X-Forwarded-For` |
 | `INDEXER_FAIL_THRESHOLD` | `5`        | Failed searches in a row before an indexer is switched off |
 | `QUEUE_RETRY_MS`    | `60000`        | Base delay for retries; doubles each attempt up to 30 minutes |
 | `RESUME_JOB_DELAY_MS` | `10000`      | Wait before resuming an interrupted library job at boot |
@@ -434,7 +447,7 @@ to Prowlarr's `/api/v1/search` rather than to the indexer directly. The download
 returns carries the API key in its query string, so qBittorrent, NZBGet and the built-in
 downloader can fetch it without extra configuration. Re-syncing updates names and categories
 instead of duplicating rows, and an indexer deleted or disabled in Prowlarr is disabled here
-too. `PROWLARR_TIMEOUT` (seconds × 1000, default `30000`) bounds how long a Prowlarr call may
+too. `PROWLARR_TIMEOUT` (milliseconds, default `30000`) bounds how long a Prowlarr call may
 take.
 
 ## How it works
@@ -474,14 +487,17 @@ server-rendered pages, not part of this JSON API.
 GET    /health
 GET    /authors                 GET /authors/:id          POST /authors
 PUT    /authors/:id             DELETE /authors/:id?deleteFiles=true
+POST   /authors/:id/refresh
 GET    /authors/lookup?q=
 GET    /books?filter=wanted|available|downloading
 POST   /books                   GET /books/lookup?q=
 GET    /books/:id               PUT /books/:id            DELETE /books/:id
-GET    /books/:id/file          DELETE /books/:id/file
+POST   /books/:id/refresh       POST /books/monitor
+GET    /books/:id/file          DELETE /books/:id/file?fileId=
 GET    /books/:id/releases?q=
 POST   /releases/grab
 GET    /queue                   DELETE /queue/:id?blocklist=true
+POST   /queue/:id/import
 GET    /history                 GET /calendar
 GET    /blocklist               DELETE /blocklist/:id
 POST   /books/:id/organize      POST /books/:id/send-to-kindle
@@ -494,9 +510,11 @@ POST   /system/backups/verify   POST /system/backups/restore
 GET    /system/tokens           POST /system/tokens           DELETE /system/tokens/:id
 GET|POST /indexers              PUT|DELETE /indexers/:id   POST /indexers/test
 GET|POST /clients               PUT|DELETE /clients/:id    POST /clients/test
+GET      /client-types          GET|POST /prowlarr        POST /prowlarr/sync
 GET|PUT /settings               POST /system/prune
 GET    /automation              POST /automation/search   POST /automation/refresh-authors
 GET    /system/status           GET  /system/backup        POST /system/opds-token
+GET|POST /system/api-key
 GET    /users                   POST /users                PUT /users/:id/password
 DELETE /users/:id               GET  /system/path-check
 GET|POST /quality-profiles      PUT|DELETE /quality-profiles/:id
@@ -505,7 +523,9 @@ GET|POST /root-folders          PUT|DELETE /root-folders/:id
 GET|POST /path-mappings         PUT|DELETE /path-mappings/:id
 GET      /notification-types
 GET|POST /notification-targets  PUT|DELETE /notification-targets/:id
+POST     /notification-targets/test
 GET      /manual-import         POST /manual-import        POST /manual-import/bulk
+GET      /manual-import/lookup?q=
 GET      /review-queue          POST /review-queue/scan    DELETE /review-queue/:id
 GET      /library/refresh-all   POST /library/refresh-all  POST /library/refresh-all/cancel
 POST     /library/series/repair

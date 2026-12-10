@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
-import type { Book, MatchCandidate } from '../lib/api';
-import { Cover, Loading, Modal, StatusBadge, Toggle, toast, useApi } from '../components/ui';
+import type { Book, BookFile, MatchCandidate } from '../lib/api';
+import { Cover, Loading, Markdown, Modal, StatusBadge, Toggle, toast, useApi } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
 
 export default function BookPage() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const { data, error, loading, reload } = useApi(() => api.book(id!), [id]);
   const [searching, setSearching] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -66,6 +67,20 @@ export default function BookPage() {
     finally { setBusy(false); }
   };
 
+  /** Takes the book out of the library, and its file only when asked. */
+  const removeBook = async () => {
+    if (!data) return;
+    if (!confirm(`Remove "${data.title}" from the library?`)) return;
+    const deleteFiles = confirm(`Also delete the file for "${data.title}" from disk?\n\nOK = delete the file.\nCancel = keep the file.`);
+    setBusy(true);
+    try {
+      await api.deleteBook(data.id, deleteFiles);
+      toast(`Removed "${data.title}"`, 'success');
+      navigate(`/author/${data.author_id}`);
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(false); }
+  };
+
   if (loading) return <div className="page"><Loading /></div>;
   if (error) return <div className="page"><div className="alert alert-error">{error}</div></div>;
   if (!data) return null;
@@ -109,6 +124,9 @@ export default function BookPage() {
             {data.hasFile && (
               <button className="btn btn-sm btn-danger-ghost" onClick={removeFile} disabled={busy}>Delete file</button>
             )}
+            <button className="btn btn-sm btn-danger-ghost" onClick={removeBook} disabled={busy}>
+              Remove book
+            </button>
             <label className="switchline">
               <Toggle checked={data.monitored} onChange={toggleMonitor} label="Monitor book" />
               <span className="small muted">{data.monitored ? 'Monitored' : 'Unmonitored'}</span>
@@ -121,7 +139,7 @@ export default function BookPage() {
         <section className="panel">
           <h2>Overview</h2>
           {data.overview
-            ? <p className="book-overview">{data.overview}</p>
+            ? <Markdown text={data.overview} />
             : <p className="muted small">No description available for this book yet.</p>}
         </section>
 
@@ -390,6 +408,16 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
     } catch (err) { toast((err as Error).message, 'error'); }
   };
 
+  // A book can hold one file per format, so the button names the file it removes.
+  const removeFile = async (file: BookFile) => {
+    if (!confirm(`Delete the ${(file.format || 'book').toUpperCase()} file from disk?`)) return;
+    try {
+      await api.deleteBookFile(book.id, file.id);
+      toast('File deleted', 'success');
+      onChanged();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
   return (
     <section className="panel">
       <h2>Files</h2>
@@ -398,8 +426,11 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
         {files.map((file, index) => (
           <div key={file.id ?? `${file.path}-${index}`}>
             <dt>{(file.format || '').toUpperCase()} · {formatBytes(file.size)}</dt>
-            <dd>
+            <dd className="file-actions">
               <a className="btn btn-xs" href={bookFileUrl(book.id, file.id)}>Download</a>
+              <button className="btn btn-xs btn-danger-ghost" type="button" onClick={() => removeFile(file)}>
+                Delete
+              </button>
             </dd>
           </div>
         ))}

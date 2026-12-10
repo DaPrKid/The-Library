@@ -7,6 +7,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { all, get, run, paths } from './db.js';
+import { backupState } from './backup.js';
 
 const DIR = path.join(paths.data, 'covers');
 const TIMEOUT = Number(process.env.COVER_FETCH_TIMEOUT || 15000);
@@ -105,9 +106,13 @@ export async function cacheCovers({ limit = BATCH, budgetMs = BUDGET_MS, cache =
 }
 
 export function startCoverCacheWorker() {
-  const tick = () => cacheCovers()
-    .then((summary) => { if (summary.cached) console.log(`[covers] cached ${summary.cached}`); })
-    .catch((err) => console.error('[covers]', err.message));
+  const tick = () => {
+    // A restore swaps the database file, so no worker may touch it mid-swap.
+    if (backupState.running) return;
+    cacheCovers()
+      .then((summary) => { if (summary.cached) console.log(`[covers] cached ${summary.cached}`); })
+      .catch((err) => console.error('[covers]', err.message));
+  };
 
   const timer = setInterval(tick, CHECK_MS);
   timer.unref?.();

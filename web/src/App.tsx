@@ -1,4 +1,5 @@
-import { NavLink, Route, Routes } from 'react-router-dom';
+import { useEffect } from 'react';
+import { NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { api } from './lib/api';
 import { ToastHost, useApi } from './components/ui';
 import Library from './pages/Library';
@@ -20,6 +21,14 @@ const nav = [
 export default function App() {
   const health = useApi(() => api.health(), []);
   const me = useApi(() => api.me(), []);
+  const location = useLocation();
+  // The counts and the queue badge come from health, so it is read again on
+  // every page change and while a page stays open; fetched once it went stale.
+  useEffect(() => { health.reload(); }, [location.pathname, health.reload]);
+  useEffect(() => {
+    const timer = setInterval(() => health.reload(), 30_000);
+    return () => clearInterval(timer);
+  }, [health.reload]);
   const counts = health.data?.counts;
   const username = me.data?.user.username;
   const role = me.data?.user.role;

@@ -1,5 +1,6 @@
 // Automatic search: look for missing monitored books and grab the best release.
 import { all, run, now, getSettings, logEvent } from './db.js';
+import { backupState } from './backup.js';
 import { cleanQuery, searchAll, summarizeRejections } from './indexers.js';
 import { grabRelease } from './grab.js';
 import { profileAllows, profileFor, profileRank, wantsUpgrade } from './quality.js';
@@ -183,6 +184,8 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
 
 export function startAutoSearchWorker() {
   const tick = () => {
+    // A restore swaps the database file, so no worker may touch it mid-swap.
+    if (backupState.running) return;
     const state = automationState();
     if (!state.enabled || autoSearchState.running) return;
     const last = autoSearchState.lastRunAt ? new Date(autoSearchState.lastRunAt).getTime() : 0;

@@ -5,6 +5,7 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { all, get, run, now, getSettings, logEvent } from './db.js';
+import { backupState } from './backup.js';
 import { hasBookExtension } from './paths.js';
 import { guessFromPath } from './manual.js';
 
@@ -94,7 +95,11 @@ export function dismissReview(id) {
 }
 
 export function startReviewWorker() {
-  const tick = () => scanDownloadsForReview().catch((err) => console.error('[review]', err.message));
+  const tick = () => {
+    // A restore swaps the database file, so no worker may touch it mid-swap.
+    if (backupState.running) return;
+    scanDownloadsForReview().catch((err) => console.error('[review]', err.message));
+  };
   const timer = setInterval(tick, CHECK_MS);
   timer.unref?.();
   const kickoff = setTimeout(tick, Number(process.env.REVIEW_START_DELAY_MS || 45_000));

@@ -147,6 +147,13 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-si
 }
 .icon-btn:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
 
+/* A keyboard user must see where they are: every control shows a ring when it
+   is reached with Tab, and the dialog itself takes focus when it opens. */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.modal:focus { outline: none; }
+
 .input {
   width: 100%; padding: 9px 12px; border-radius: var(--radius-sm);
   border: 1px solid var(--border); background: #0f151b; color: var(--text);
@@ -335,7 +342,13 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .book-detail-sub { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
 .book-detail-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
 .book-detail-body { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 14px; align-items: start; }
-.book-overview { color: #c3cedb; font-size: 13.5px; line-height: 1.65; white-space: pre-line; max-height: 420px; overflow-y: auto; }
+.book-overview, .markdown { color: #c3cedb; font-size: 13.5px; line-height: 1.65; white-space: pre-line; max-height: 420px; overflow-y: auto; }
+.markdown p + p, .markdown blockquote + p, .markdown p + blockquote { margin-top: 10px; }
+.markdown blockquote {
+  margin: 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--border); color: #a6b3c1;
+}
+.markdown a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.file-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
 .detail-list { display: flex; flex-direction: column; gap: 10px; margin: 0; }
 .detail-list > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .detail-list dt { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 650; }
@@ -488,24 +501,33 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 /* ---------------- responsive ---------------- */
 @media (max-width: 900px) {
   .shell { flex-direction: column; }
+  /* Two rows: the brand and the sign-out stay in reach, the tabs scroll. */
   .sidebar {
-    width: 100%; flex: none; height: auto; position: static; flex-direction: row;
-    align-items: center; gap: 14px; padding: 12px 14px; border-right: 0; border-bottom: 1px solid var(--border-soft);
-    overflow-x: auto;
+    width: 100%; flex: none; height: auto; position: sticky; top: 0; z-index: 20;
+    flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 10px 14px; border-right: 0; border-bottom: 1px solid var(--border-soft);
+    background: var(--bg-elevated); overflow-x: visible;
   }
-  .brand-sub, .sidebar-footer { display: none; }
-  .nav { flex-direction: row; gap: 2px; }
-  .nav-link { padding: 7px 10px; font-size: 13px; }
+  .brand-sub, .stat, .version { display: none; }
+  /* Wrapping beats a sideways scroll: every tab stays visible on a phone. */
+  .nav { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; gap: 2px; }
+  .nav-link { padding: 7px 10px; font-size: 13px; white-space: nowrap; }
+  .sidebar-footer { display: flex; width: auto; margin: 0 0 0 auto; padding: 0; align-items: center; gap: 8px; }
+  .account { width: auto; margin-top: 0; }
+  .account-name { max-width: 110px; }
   .page { padding: 20px 16px 48px; }
+  .page-actions { flex-wrap: wrap; width: 100%; }
+  .page-actions .input-search { flex: 1 1 100%; width: 100%; min-width: 0; }
   .form-grid { grid-template-columns: 1fr; }
   .book-row { flex-wrap: wrap; }
   .book-row-actions { width: 100%; justify-content: flex-start; }
   .book-detail { flex-wrap: wrap; }
   .book-detail-body { grid-template-columns: 1fr; }
   .author-header { flex-wrap: wrap; }
+  .author-header-actions { flex-direction: row; width: 100%; justify-content: flex-start; flex-wrap: wrap; }
   .series-bar { flex-wrap: wrap; }
   .series-counts { display: none; }
-  .author-header-actions { flex-direction: row; width: 100%; justify-content: flex-start; }
+  .settings-save { bottom: 8px; }
   .table th:nth-child(3), .table td:nth-child(3) { display: none; }
 }
 
@@ -549,6 +571,9 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 
 /* ---------------- settings ---------------- */
 .settings-form { gap: 18px; }
+/* The save bar sticks to the bottom of the window; the padding below the last
+   panel keeps it from covering the last control when the page is scrolled. */
+.page > .settings-form { padding-bottom: 84px; }
 .panel-title { display: flex; flex-direction: column; gap: 5px; margin-bottom: 16px; }
 .panel-title h2 { margin-bottom: 0; }
 .panel-title p { max-width: 740px; line-height: 1.55; }

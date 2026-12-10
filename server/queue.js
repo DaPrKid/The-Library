@@ -29,6 +29,12 @@ const MAX_ATTEMPTS = Math.max(1, Number(process.env.QUEUE_MAX_ATTEMPTS || 3));
 const RETRY_BASE_MS = Number(process.env.QUEUE_RETRY_MS || 60_000);
 // An archive with more than this many books is almost certainly not a release.
 const MAX_IMPORT_FILES = Math.max(1, Number(process.env.QUEUE_MAX_ARCHIVE_BOOKS || 50));
+// A zip is unpacked in memory, so its size and the size of each file inside it
+// are capped: a large archive, or a zip bomb, must not end the process.
+const MAX_ARCHIVE_MB = Math.max(1, Number(process.env.QUEUE_MAX_ARCHIVE_MB || 1024));
+const MAX_ARCHIVE_BYTES = MAX_ARCHIVE_MB * 1024 * 1024;
+const MAX_ENTRY_MB = Math.max(1, Number(process.env.QUEUE_MAX_ENTRY_MB || 512));
+const MAX_ENTRY_BYTES = MAX_ENTRY_MB * 1024 * 1024;
 
 // Import and organise share one definition of where a book belongs.
 export { buildImportPath };
@@ -87,9 +93,16 @@ async function findArchive(root) {
  * entry can never write outside it.
  */
 async function extractArchive(archive) {
+  const info = await fsp.stat(archive);
+  if (info.size > MAX_ARCHIVE_BYTES) {
+    throw new Error(`Archive is ${Math.round(info.size / 1048576)} MB; the limit is ${MAX_ARCHIVE_MB} MB (set QUEUE_MAX_ARCHIVE_MB to change it)`);
+  }
   const dir = path.join(path.dirname(archive), `.shelfarr-extract-${Date.now()}`);
   await fsp.mkdir(dir, { recursive: true });
-  const entries = unzipSync(new Uint8Array(await fsp.readFile(archive)));
+  const entries = unzipSync(new Uint8Array(await fsp.readFile(archive)), {
+    // Only book files below the per-file cap are inflated at all.
+    filter: (file) => file.originalSize <= MAX_ENTRY_BYTES && hasBookExtension(path.basename(file.name)),
+  });
   let written = 0;
   for (const name of Object.keys(entries).sort()) {
     if (written >= MAX_IMPORT_FILES) break;

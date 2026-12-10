@@ -89,7 +89,10 @@ export default function AuthorPage() {
 
   const removeAuthor = async () => {
     if (!data) return;
-    const deleteFiles = confirm(`Remove ${data.name} from the library?\n\nOK = also delete book files from disk.\nCancel = keep files.`);
+    if (!confirm(`Remove ${data.name} from the library?`)) return;
+    // Two questions, so the second Cancel keeps the files instead of deleting
+    // them: one dialog cannot ask about removal and files at the same time.
+    const deleteFiles = confirm(`Also delete ${data.name}'s book files from disk?\n\nOK = delete the files.\nCancel = keep the files.`);
     setBusy(true);
     try {
       await api.deleteAuthor(data.id, deleteFiles);

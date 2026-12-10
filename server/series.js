@@ -4,6 +4,7 @@
 // budgeted worker works through `series_checked = 0` in the background, exactly
 // like the cover resolver does.
 import { all, get, run } from './db.js';
+import { backupState } from './backup.js';
 import { getWorkDetails } from './metadata.js';
 import { normTitle, wikidataCatalogue } from './sources.js';
 
@@ -113,9 +114,13 @@ export async function repairSeries({ limit = BATCH, budgetMs = BUDGET_MS, resolv
 
 /** Runs shortly after startup and then on a slow tick. */
 export function startSeriesWorker() {
-  const tick = () => repairSeries()
-    .then((summary) => { if (summary.updated) console.log(`[series] filled in ${summary.updated}`); })
-    .catch((err) => console.error('[series]', err.message));
+  const tick = () => {
+    // A restore swaps the database file, so no worker may touch it mid-swap.
+    if (backupState.running) return;
+    repairSeries()
+      .then((summary) => { if (summary.updated) console.log(`[series] filled in ${summary.updated}`); })
+      .catch((err) => console.error('[series]', err.message));
+  };
 
   const timer = setInterval(tick, CHECK_MS);
   timer.unref?.();

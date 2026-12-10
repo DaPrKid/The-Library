@@ -66,19 +66,30 @@ export function Modal({ title, onClose, children, footer, wide }: {
   footer?: ReactNode;
   wide?: boolean;
 }) {
+  const panel = useRef<HTMLDivElement>(null);
+  // The parent re-creates onClose on every render; the effect must not restart
+  // for that, or focus is captured again and restored to the wrong place.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panel.current?.focus();
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') closeRef.current(); };
     document.addEventListener('keydown', onKey);
+    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = '';
+      document.body.style.overflow = previousOverflow;
+      // A closed dialog hands the keyboard back to the button that opened it.
+      if (opener?.isConnected) opener.focus();
     };
-  }, [onClose]);
+  }, []);
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={panel} tabIndex={-1} className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <header className="modal-header">
           <h2>{title}</h2>
           <button className="icon-btn" onClick={onClose} aria-label="Close">×</button>
@@ -88,6 +99,54 @@ export function Modal({ title, onClose, children, footer, wide }: {
       </div>
     </div>
   );
+}
+
+/**
+ * Open Library descriptions arrive in Markdown. The app showed the source, so
+ * the tag, the link and the `> ` quote markers were on screen. This renders the
+ * small subset they use, as React nodes: no HTML is injected.
+ */
+export function Markdown({ text }: { text: string }) {
+  const clean = String(text || '').replace(/\r\n/g, '\n').replace(/<[^>]+>/g, '').trim();
+  if (!clean) return <p className="muted small">No description available for this book yet.</p>;
+
+  const blocks = clean.split(/\n{2,}/);
+  return (
+    <div className="markdown">
+      {blocks.map((block, index) => {
+        const quoted = /^>/.test(block.trim());
+        const body = quoted ? block.replace(/^>\s?/gm, '') : block;
+        return quoted
+          ? <blockquote key={index}>{inline(body)}</blockquote>
+          : <p key={index}>{inline(body)}</p>;
+      })}
+    </div>
+  );
+}
+
+const INLINE = /\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*/;
+
+/** Links, bold and italics inside one block of text. */
+function inline(text: string) {
+  const nodes: ReactNode[] = [];
+  let rest = text;
+  let key = 0;
+  for (;;) {
+    const match = INLINE.exec(rest);
+    if (!match) { nodes.push(rest); break; }
+    nodes.push(rest.slice(0, match.index));
+    if (match[1] !== undefined) {
+      nodes.push(
+        <a key={key++} href={match[2]} target="_blank" rel="noreferrer noopener">{match[1]}</a>,
+      );
+    } else if (match[3] !== undefined) {
+      nodes.push(<strong key={key++}>{match[3]}</strong>);
+    } else {
+      nodes.push(<em key={key++}>{match[4]}</em>);
+    }
+    rest = rest.slice(match.index + match[0].length);
+  }
+  return nodes;
 }
 
 export function StatusBadge({ status }: { status: string }) {

@@ -7,6 +7,7 @@ import {
 } from './metadata.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
 import { notify } from './notify.js';
+import { backupState } from './backup.js';
 
 const CHECK_MS = Number(process.env.AUTHOR_REFRESH_CHECK_MS || 600_000);
 const BATCH = Math.max(1, Number(process.env.AUTHOR_REFRESH_BATCH || 3));
@@ -254,6 +255,8 @@ export async function refreshStaleAuthors({ limit = BATCH, force = false, refres
 
 export function startAuthorRefreshWorker() {
   const tick = () => {
+    // A restore swaps the database file, so no worker may touch it mid-swap.
+    if (backupState.running) return;
     const state = authorRefreshStatus();
     if (!state.enabled || authorRefreshRun.running) return;
     const last = authorRefreshRun.lastRunAt ? new Date(authorRefreshRun.lastRunAt).getTime() : 0;

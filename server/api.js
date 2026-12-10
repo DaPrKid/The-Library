@@ -4,8 +4,10 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import {
   all, get, run, now, bool, db, getSettings, setSettings, logEvent, paths, createUser, findUserById,
-  updateUserPassword, createApiToken, listApiTokens, deleteApiToken, appApiKey, rotateAppApiKey,
+  updateUserPassword, deleteOtherSessions, createApiToken, listApiTokens, deleteApiToken, appApiKey,
+  rotateAppApiKey,
 } from './db.js';
+import { sessionToken } from './auth.js';
 import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, getWorkEdition, searchBooks, sortName, findAuthorKey, normalizeDate } from './metadata.js';
 import { resolveCover } from './covers.js';
 import { wikipediaAuthor, googleBookInfo, normTitle } from './sources.js';
@@ -41,7 +43,7 @@ import {
 } from './library.js';
 import { sendBookToKindle, sendTestNotification } from './notify.js';
 import { runBackup, backupReport, verifyBackup, restoreBackup } from './backup.js';
-import { pruneEmptyDirs } from './paths.js';
+import { isInside, pruneEmptyDirs } from './paths.js';
 import { persistenceReport } from './persistence.js';
 
 export const api = express.Router();
@@ -279,11 +281,16 @@ api.delete('/authors/:id', adminOnly, (req, res) => {
   const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
   if (!author) return res.status(404).json({ error: 'Author not found' });
   if (req.query.deleteFiles === 'true') {
+    const root = path.resolve(getSettings().rootFolder);
     for (const file of all('SELECT f.path FROM book_files f JOIN books b ON b.id = f.book_id WHERE b.author_id = ?', author.id)) {
+      // Only a file below the library root is this app's to remove.
+      if (!isInside(root, file.path)) continue;
       try { fs.rmSync(file.path, { force: true }); } catch { /* ignore */ }
     }
-    const folder = path.join(getSettings().rootFolder, author.folder || author.name);
-    if (folder.startsWith(getSettings().rootFolder) && fs.existsSync(folder)) {
+    const folder = path.join(root, author.folder || author.name);
+    // A prefix test accepted `/books-old` for `/books`; isInside compares the
+    // whole path, and the root itself is never removed.
+    if (folder !== root && isInside(root, folder) && fs.existsSync(folder)) {
       fs.rmSync(folder, { recursive: true, force: true });
     }
   }
@@ -547,24 +554,37 @@ api.post('/books/monitor', adminOnly, (req, res) => {
 api.delete('/books/:id', adminOnly, wrap(async (req, res) => {
   const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
-  const file = get('SELECT * FROM book_files WHERE book_id = ?', book.id);
+  const files = all('SELECT * FROM book_files WHERE book_id = ? ORDER BY id', book.id);
   run('DELETE FROM books WHERE id = ?', book.id);
-  if (file && req.query.deleteFiles === 'true') {
-    try { fs.rmSync(file.path, { force: true }); } catch { /* already gone */ }
-    await pruneEmptyDirs(path.dirname(file.path), getSettings().rootFolder);
+  if (files.length && req.query.deleteFiles === 'true') {
+    const root = getSettings().rootFolder;
+    for (const file of files) {
+      try { fs.rmSync(file.path, { force: true }); } catch { /* already gone */ }
+      await pruneEmptyDirs(path.dirname(file.path), root);
+    }
   }
   res.json({ ok: true });
 }));
 
-api.delete('/books/:id/file', adminOnly, (req, res) => {
-  const file = get('SELECT * FROM book_files WHERE book_id = ?', req.params.id);
+api.delete('/books/:id/file', adminOnly, wrap(async (req, res) => {
+  const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+  // A book can hold one file per format. `fileId` picks one; without it the
+  // oldest file goes, so the answer is the same on every call.
+  const file = req.query.fileId
+    ? get('SELECT * FROM book_files WHERE id = ? AND book_id = ?', Number(req.query.fileId), book.id)
+    : get('SELECT * FROM book_files WHERE book_id = ? ORDER BY id LIMIT 1', book.id);
   if (!file) return res.status(404).json({ error: 'Book has no file' });
   try { fs.rmSync(file.path, { force: true }); } catch { /* ignore */ }
   run('DELETE FROM book_files WHERE id = ?', file.id);
-  run("UPDATE books SET status = 'wanted' WHERE id = ?", req.params.id);
-  logEvent('fileDeleted', null, `Deleted ${path.basename(file.path)}`, Number(req.params.id));
-  res.json({ ok: true });
-});
+  await pruneEmptyDirs(path.dirname(file.path), getSettings().rootFolder);
+  const left = get('SELECT COUNT(*) AS n FROM book_files WHERE book_id = ?', book.id).n;
+  // The status is about wanting the book: an unmonitored one is not wanted again
+  // just because its last file went.
+  if (!left) run("UPDATE books SET status = ? WHERE id = ?", book.monitored ? 'wanted' : 'missing', book.id);
+  logEvent('fileDeleted', null, `Deleted ${path.basename(file.path)}`, Number(book.id));
+  res.json({ ok: true, remaining: left });
+}));
 
 api.get('/books/:id/file', (req, res) => {
   // A book can hold several formats now, so a specific one can be asked for.
@@ -748,7 +768,7 @@ api.delete('/indexers/:id', adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
-api.post('/indexers/test', wrap(async (req, res) => {
+api.post('/indexers/test', adminOnly, wrap(async (req, res) => {
   const existing = req.body.id ? get('SELECT * FROM indexers WHERE id = ?', req.body.id) : null;
   const candidate = {
     id: existing?.id || 0,
@@ -809,7 +829,7 @@ api.delete('/clients/:id', adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
-api.post('/clients/test', wrap(async (req, res) => {
+api.post('/clients/test', adminOnly, wrap(async (req, res) => {
   const existing = req.body.id ? get('SELECT * FROM clients WHERE id = ?', req.body.id) : null;
   const candidate = {
     type: req.body.type || existing?.type,
@@ -1364,8 +1384,13 @@ api.put('/users/:id/password', adminOnly, (req, res) => {
   const password = String(req.body?.password ?? '');
   if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
   updateUserPassword(user.id, password);
-  logEvent('userPassword', user.username, 'Password reset by an administrator');
-  res.json({ ok: true });
+  // A new password ends the old sessions: whoever knew the old one is signed out.
+  // The administrator who made the change keeps their own session.
+  const kept = user.id === req.user?.id ? sessionToken(req) : null;
+  const ended = deleteOtherSessions(user.id, kept || '');
+  logEvent('userPassword', user.username,
+    `Password reset by an administrator${ended ? `; ${ended} other sign-in${ended === 1 ? '' : 's'} ended` : ''}`);
+  res.json({ ok: true, endedSessions: ended });
 });
 
 api.delete('/users/:id', adminOnly, (req, res) => {

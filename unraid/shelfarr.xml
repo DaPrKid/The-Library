@@ -3,7 +3,7 @@
   <Name>Shelfarr</Name>
   <Repository>ghcr.io/daprkid/the-library:latest</Repository>
   <Registry>https://github.com/DaPrKid/The-Library/pkgs/container/the-library</Registry>
-  <Network>container:Gluetun</Network>
+  <Network>bridge</Network>
   <MyIP/>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
@@ -21,10 +21,19 @@
   <DonateText/>
   <DonateLink/>
   <Description>Shelfarr keeps a library of authors and books, knows which monitored books are missing, and can search for releases automatically in the background (Settings → Automation). Finished downloads are imported as {Author}/{Title} ({Year}).{format} into your books share. The container runs as PUID/PGID so files on the array stay owned by your user.</Description>
-  <!-- Shares the VPN container's network stack: no port mapping here, publish
-       8787 on Gluetun instead. Change to bridge to give Shelfarr its own. -->
+  <!-- Own network stack on port 8787. To route Shelfarr through a VPN, set the
+       network to `container:Gluetun` (your VPN container's name) and publish
+       8787 on that container instead: a container that shares another's network
+       stack cannot map ports of its own. -->
   <Networking>
-    <Mode>container:Gluetun</Mode>
+    <Mode>bridge</Mode>
+    <Publish>
+      <Port>
+        <HostPort>8787</HostPort>
+        <ContainerPort>8787</ContainerPort>
+        <Protocol>tcp</Protocol>
+      </Port>
+    </Publish>
   </Networking>
   <Data>
     <Volume>
@@ -65,6 +74,7 @@
       <Mode/>
     </Variable>
   </Environment>
+  <Config Name="WebUI" Target="8787" Default="8787" Mode="tcp" Description="Port for the Shelfarr web interface." Type="Port" Display="always" Required="true" Mask="false">8787</Config>
   <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/shelfarr" Mode="rw" Description="SQLite database and settings. Keep this on the cache/appdata share." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/shelfarr</Config>
   <Config Name="Books" Target="/books" Default="/mnt/user/Entertainment/books" Mode="rw" Description="Library root. Imported books land in {Author}/{Title} ({Year}).{format} below this folder." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Entertainment/books</Config>
   <Config Name="Downloads" Target="/downloads" Default="/mnt/user/Entertainment/downloads" Mode="rw" Description="Scratch space for in-flight downloads. Finished files are moved into Books." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Entertainment/downloads</Config>

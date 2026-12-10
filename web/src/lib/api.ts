@@ -626,7 +626,8 @@ export const api = {
       '/books/monitor', { method: 'POST', body: JSON.stringify({ ids, monitored }) }
     ),
   refreshBook: (id: number) => request<Book>(`/books/${id}/refresh`, { method: 'POST' }),
-  deleteBookFile: (id: number) => request<{ ok: boolean }>(`/books/${id}/file`, { method: 'DELETE' }),
+  deleteBookFile: (id: number, fileId?: number) =>
+    request<{ ok: boolean }>(`/books/${id}/file${fileId ? `?fileId=${fileId}` : ''}`, { method: 'DELETE' }),
   deleteBook: (id: number, deleteFiles = false) =>
     request<{ ok: boolean }>(`/books/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
   releases: (id: number, q?: string) =>

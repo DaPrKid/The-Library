@@ -35,9 +35,18 @@ export function createRateLimiter({ windowMs, max }) {
   };
 }
 
+// A reverse proxy may name the real client in X-Forwarded-For, but anyone can
+// send that header. Trusting it by default let one caller change it on every
+// attempt and never meet the limit, so it is read only when TRUST_PROXY says a
+// proxy sits in front of this app.
+const TRUST_PROXY = ['1', 'true', 'yes'].includes(String(process.env.TRUST_PROXY ?? '').toLowerCase());
+
 export function clientKey(req) {
-  const forwarded = String(req.headers['x-forwarded-for'] ?? '')
-    .split(',')[0]
-    .trim();
-  return forwarded || req.socket?.remoteAddress || 'unknown';
+  if (TRUST_PROXY) {
+    const forwarded = String(req.headers['x-forwarded-for'] ?? '')
+      .split(',')[0]
+      .trim();
+    if (forwarded) return forwarded;
+  }
+  return req.socket?.remoteAddress || 'unknown';
 }

@@ -3,6 +3,7 @@
 // is the better answer, so every book resolves its cover from its editions once,
 // in the language the library holds it in, and stays put afterwards.
 import { all, get, run } from './db.js';
+import { backupState } from './backup.js';
 import { getWorkDetails, getWorkEdition } from './metadata.js';
 
 const BATCH = Math.max(1, Number(process.env.COVER_BATCH || 5));
@@ -97,9 +98,13 @@ export async function repairCovers({ limit = BATCH, budgetMs = BUDGET_MS, resolv
  * server runs still ends up with a jacket nobody asked for by hand.
  */
 export function startCoverWorker() {
-  const tick = () => repairCovers()
-    .then((summary) => { if (summary.updated) console.log(`[covers] updated ${summary.updated}`); })
-    .catch((err) => console.error('[covers]', err.message));
+  const tick = () => {
+    // A restore swaps the database file, so no worker may touch it mid-swap.
+    if (backupState.running) return;
+    repairCovers()
+      .then((summary) => { if (summary.updated) console.log(`[covers] updated ${summary.updated}`); })
+      .catch((err) => console.error('[covers]', err.message));
+  };
 
   const timer = setInterval(tick, CHECK_MS);
   timer.unref?.();

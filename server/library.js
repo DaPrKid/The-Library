@@ -425,7 +425,14 @@ export function startBackfill({ resume = false } = {}) {
   if (existing?.state === 'running') return backfillStatus();
 
   const release = acquire('A metadata rewrite');
-  const rows = backfillQuery();
+  let rows;
+  try {
+    rows = backfillQuery();
+  } catch (err) {
+    // The worker never started, so the lock must not outlive the failure.
+    release();
+    throw err;
+  }
   const offset = resume ? Math.min(Number(existing?.done) || 0, rows.length) : 0;
 
   if (existing) {
