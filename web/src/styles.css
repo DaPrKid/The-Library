@@ -546,6 +546,20 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 @media (max-width: 760px) {
   .import-row { flex-wrap: wrap; }
   .import-select { flex: 1 1 100%; width: 100%; }
+  /* The tab strip scrolls sideways instead of pushing the page wider. */
+  .tabs { overflow-x: auto; padding-bottom: 2px; }
+  .tab { flex: none; white-space: nowrap; }
+  /* The role select adds a column, so each account becomes a small card. */
+  .accounts-table thead { display: none; }
+  .accounts-table, .accounts-table tbody, .accounts-table tr, .accounts-table td { display: block; width: 100%; }
+  .accounts-table tr { padding: 12px 14px; border-bottom: 1px solid var(--border-soft); }
+  .accounts-table tr:last-child { border-bottom: 0; }
+  .accounts-table td { padding: 0; border: 0; }
+  .accounts-table td:nth-child(1) { font-weight: 600; font-size: 13.5px; }
+  .accounts-table td:nth-child(2) { display: block; margin: 2px 0 8px; font-size: 12px; overflow-wrap: anywhere; }
+  .accounts-table td:nth-child(3) { display: block; margin-bottom: 8px; }
+  .accounts-table .role-select { width: 100%; max-width: 190px; min-width: 0; }
+  .accounts-table .cell-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-start; }
 }
 
 /* ---------------- series ---------------- */

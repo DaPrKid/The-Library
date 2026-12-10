@@ -768,7 +768,7 @@ export function UserSettings() {
         </div>
         {loading && <Loading />}
         {error && <div className="alert alert-error">{error}</div>}
-        <table className="table">
+        <table className="table accounts-table">
           <thead><tr><th>Username</th><th>Email</th><th>Role</th><th /></tr></thead>
           <tbody>
             {(data || []).map((user) => (
