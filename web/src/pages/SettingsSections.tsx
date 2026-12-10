@@ -712,6 +712,7 @@ export function UserSettings() {
   const { data, error, loading, reload } = useApi(() => api.users(), []);
   const [form, setForm] = useState({ email: '', username: '', password: '', role: 'user' });
   const [busy, setBusy] = useState(false);
+  const [roleBusy, setRoleBusy] = useState<number | null>(null);
 
   const add = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -729,6 +730,22 @@ export function UserSettings() {
     if (!confirm(`Delete the account ${user.username}?`)) return;
     try { await api.deleteUser(user.id); toast('Account deleted', 'success'); reload(); }
     catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  /** Promotes a viewer or demotes an administrator, without a new account. */
+  const changeRole = async (user: UserAccount, role: 'admin' | 'user') => {
+    if (role === user.role) return;
+    if (role === 'user' && user.role === 'admin'
+      && !confirm(`Make ${user.username} a viewer? They lose access to settings, indexers and accounts.`)) {
+      reload();
+      return;
+    }
+    setRoleBusy(user.id);
+    try {
+      await api.updateUserRole(user.id, role);
+      toast(`${user.username} is now ${role === 'admin' ? 'an administrator' : 'a viewer'}`, 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setRoleBusy(null); reload(); }
   };
 
   const reset = async (user: UserAccount) => {
@@ -758,7 +775,18 @@ export function UserSettings() {
               <tr key={user.id}>
                 <td className="cell-strong">{user.username}</td>
                 <td className="muted">{user.email}</td>
-                <td><span className="chip">{user.role}</span></td>
+                <td>
+                  <select
+                    className="input role-select"
+                    value={user.role}
+                    aria-label={`Role for ${user.username}`}
+                    disabled={roleBusy === user.id}
+                    onChange={(e) => changeRole(user, e.target.value as 'admin' | 'user')}
+                  >
+                    <option value="user">User</option>
+                    <option value="admin">Administrator</option>
+                  </select>
+                </td>
                 <td className="cell-actions">
                   <button className="btn btn-sm btn-ghost" onClick={() => reset(user)}>Reset password</button>
                   <button className="btn btn-sm btn-danger-ghost" onClick={() => remove(user)}>Delete</button>

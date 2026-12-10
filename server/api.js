@@ -4,8 +4,8 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import {
   all, get, run, now, bool, db, getSettings, setSettings, logEvent, paths, createUser, findUserById,
-  updateUserPassword, deleteOtherSessions, createApiToken, listApiTokens, deleteApiToken, appApiKey,
-  rotateAppApiKey,
+  updateUserPassword, updateUserRole, deleteOtherSessions, createApiToken, listApiTokens, deleteApiToken,
+  appApiKey, rotateAppApiKey,
 } from './db.js';
 import { sessionToken } from './auth.js';
 import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, getWorkEdition, searchBooks, sortName, findAuthorKey, normalizeDate } from './metadata.js';
@@ -1376,6 +1376,30 @@ api.post('/users', adminOnly, (req, res) => {
     const conflict = /UNIQUE/i.test(err.message);
     res.status(conflict ? 409 : 400).json({ error: conflict ? 'That email or username is already taken' : err.message });
   }
+});
+
+/**
+ * Changes an account's role. The role was fixed when the account was made, so
+ * the only way to correct a wrong one was to delete the account and start over.
+ */
+api.put('/users/:id', adminOnly, (req, res) => {
+  const user = findUserById(req.params.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  const role = req.body?.role;
+  if (role !== 'admin' && role !== 'user') {
+    return res.status(400).json({ error: 'Role must be admin or user' });
+  }
+  const reply = { id: user.id, email: user.email, username: user.username, role };
+  if (role === user.role) return res.json(reply);
+  // Demoting the last administrator would leave nobody who can change settings.
+  if (role === 'user' && user.role === 'admin'
+    && get("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").n <= 1) {
+    return res.status(400).json({ error: 'Keep at least one administrator' });
+  }
+  updateUserRole(user.id, role);
+  logEvent('userRole', user.username,
+    role === 'admin' ? 'Made an administrator' : 'Changed to a viewer');
+  res.json(reply);
 });
 
 api.put('/users/:id/password', adminOnly, (req, res) => {

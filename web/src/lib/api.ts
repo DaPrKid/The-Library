@@ -699,6 +699,8 @@ export const api = {
   users: () => request<UserAccount[]>('/users'),
   createUser: (body: { email: string; username: string; password: string; role: string }) =>
     request<UserAccount>('/users', { method: 'POST', body: JSON.stringify(body) }),
+  updateUserRole: (id: number, role: 'admin' | 'user') =>
+    request<UserAccount>(`/users/${id}`, { method: 'PUT', body: JSON.stringify({ role }) }),
   deleteUser: (id: number) => request<{ ok: boolean }>(`/users/${id}`, { method: 'DELETE' }),
   resetPassword: (id: number, password: string) =>
     request<{ ok: boolean }>(`/users/${id}/password`, { method: 'PUT', body: JSON.stringify({ password }) }),

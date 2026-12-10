@@ -80,6 +80,25 @@ test('an administrator can still make those changes', async () => {
   assert.equal(monitor.body.monitored, false);
 });
 
+test('an administrator can change a role, and the last administrator is kept', async () => {
+  const promote = await call('PUT', '/api/users/2', { role: 'admin' }, 'admin');
+  assert.equal(promote.status, 200);
+  assert.equal(promote.body.role, 'admin');
+
+  const demote = await call('PUT', '/api/users/2', { role: 'user' }, 'admin');
+  assert.equal(demote.status, 200);
+  assert.equal(demote.body.role, 'user');
+
+  // Demoting the only administrator would lock everyone out of settings.
+  const last = await call('PUT', '/api/users/1', { role: 'user' }, 'admin');
+  assert.equal(last.status, 400);
+  assert.match(last.body.error, /administrator/i);
+
+  // A viewer cannot promote themselves.
+  assert.equal((await call('PUT', '/api/users/2', { role: 'admin' })).status, 403);
+  assert.equal((await call('PUT', '/api/users/2', { role: 'owner' }, 'admin')).status, 400);
+});
+
 test('a viewer gets the read-only error from the import-list preview too', async () => {
   const preview = await call('POST', '/api/import-lists/preview', { csv: 'Title\nA\n' });
   assert.equal(preview.status, 403);

@@ -564,6 +564,11 @@ export function updateUserPassword(id, password) {
   run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(String(password ?? '')), Number(id));
 }
 
+/** Promotes a viewer or demotes an administrator; the route guards the last admin. */
+export function updateUserRole(id, role) {
+  run('UPDATE users SET role = ? WHERE id = ?', role === 'admin' ? 'admin' : 'user', Number(id));
+}
+
 export function insertSession(token, userId, expiresAt) {
   run(
     'INSERT INTO sessions(token, user_id, created_at, expires_at) VALUES(?,?,?,?)',
