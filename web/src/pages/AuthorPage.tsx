@@ -62,6 +62,7 @@ export default function AuthorPage() {
   const [busy, setBusy] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [seriesBusy, setSeriesBusy] = useState<string | null>(null);
+  const [seriesFilling, setSeriesFilling] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchingAll, setSearchingAll] = useState(false);
   const [metaPending, setMetaPending] = useState(0);
@@ -257,6 +258,19 @@ export default function AuthorPage() {
     </div>
   );
 
+  /** Asks Open Library and Google Books for every volume, then adds the new ones. */
+  const fillSeries = async (name: string) => {
+    setSeriesFilling(name);
+    try {
+      const res = await api.importSeries(name, data.name);
+      toast(res.added
+        ? `Found ${res.found} volume${res.found === 1 ? '' : 's'} — added ${res.added}`
+        : `Found ${res.found} volume${res.found === 1 ? '' : 's'} — all are in the library`, res.added ? 'success' : 'info');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSeriesFilling(null); }
+  };
+
   const seriesHeader = (name: string, list: Book[], key: string) => {
     const hidden = !!collapsed[key];
     const owned = list.filter((book) => book.hasFile).length;
@@ -277,6 +291,15 @@ export default function AuthorPage() {
             {list.length} book{list.length === 1 ? '' : 's'} · {owned} owned
             {watching ? ` · ${watching} monitored` : ''}
           </span>
+        </button>
+        <button
+          type="button"
+          className="btn btn-xs btn-ghost"
+          disabled={seriesFilling !== null || key === '__standalone'}
+          onClick={() => fillSeries(name)}
+          title={`Look up every volume of ${name} in Open Library and Google Books`}
+        >
+          {seriesFilling === name ? 'Looking…' : 'Find all volumes'}
         </button>
         <button
           type="button"

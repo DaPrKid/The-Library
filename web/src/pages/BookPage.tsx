@@ -277,7 +277,21 @@ function SeriesPanel({ book }: { book: Book }) {
   const series = useApi(() => api.seriesGaps(), [book.series]);
   const [searching, setSearching] = useState(false);
   const [busy, setBusy] = useState(0);
+  const [finding, setFinding] = useState(false);
   const name = (book.series || '').trim();
+
+  /** Asks Open Library and Google Books for every volume of the series. */
+  const findVolumes = async (author: string) => {
+    setFinding(true);
+    try {
+      const res = await api.importSeries(name, author);
+      toast(res.added
+        ? `Found ${res.found} volume${res.found === 1 ? '' : 's'} — added ${res.added}`
+        : `Found ${res.found} volume${res.found === 1 ? '' : 's'} — all are in the library`, res.added ? 'success' : 'info');
+      series.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setFinding(false); }
+  };
 
   /** Watch or unwatch one volume straight from the series list. */
   const toggleMonitor = async (id: number, monitored: boolean) => {
@@ -323,6 +337,13 @@ function SeriesPanel({ book }: { book: Book }) {
       <p className="series-head">
         <span>{name}{book.series_index ? ` #${book.series_index}` : ''}</span>
         {group && <span className="muted small">{group.owned} on the shelf · {group.total} in the library</span>}
+        {group && (
+          <button className="btn btn-xs" type="button" disabled={finding}
+            title="Ask Open Library and Google Books for every volume"
+            onClick={() => findVolumes(group.author)}>
+            {finding ? 'Looking…' : 'Find all volumes'}
+          </button>
+        )}
       </p>
       {group && group.missing.length > 0 && (
         <div className="series-missing">

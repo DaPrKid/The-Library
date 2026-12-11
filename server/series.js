@@ -8,6 +8,8 @@ import { backupState } from './backup.js';
 import { getWorkDetails, seriesFromEditions } from './metadata.js';
 import { normTitle, wikidataCatalogue } from './sources.js';
 import { enrichSeries } from './authorrefresh.js';
+import { fetchSeriesWorks } from './seriescatalogue.js';
+import { queueMetadata } from './metafill.js';
 
 const BATCH = Math.max(1, Number(process.env.SERIES_BATCH || 5));
 const BUDGET_MS = Number(process.env.SERIES_BUDGET_MS || 60000);
@@ -92,6 +94,52 @@ export async function resolveSeries(bookId, {
   }
   run('UPDATE books SET series_checked = 1, series_checked_at = ? WHERE id = ?', now(), book.id);
   return { changed: false, reason: 'no series' };
+}
+
+/**
+ * Adds the volumes of a series that the library does not have yet, so the panel
+ * can list the whole series. New rows start unmonitored: the reader decides what
+ * to watch. Open Library and Google Books are both asked; see seriescatalogue.
+ */
+export async function importSeriesWorks(seriesName, authorName = '') {
+  const name = String(seriesName || '').trim();
+  if (!name) throw Object.assign(new Error('Which series?'), { status: 400 });
+  const authors = all('SELECT id, name FROM authors');
+  const author = authors.find((row) => normTitle(row.name) === normTitle(authorName));
+  if (!author) throw Object.assign(new Error('Author not found'), { status: 404 });
+
+  const works = await fetchSeriesWorks(name, author.name);
+  const known = new Set(all('SELECT title FROM books WHERE author_id = ?', author.id)
+    .map((row) => normTitle(row.title)));
+  const added = [];
+
+  for (const work of works) {
+    const key = normTitle(work.title);
+    if (!key || known.has(key)) continue;
+    const foreignId = work.workKey
+      ? work.workKey.replace(/^\/works\//, '')
+      : `series-${key.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`;
+    const releaseDate = work.year ? `${work.year}-01-01` : null;
+    try {
+      const info = run(
+        `INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored,
+           status, added_at, series, series_index, series_checked, series_checked_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        author.id, foreignId, work.title,
+        work.title.toLowerCase().replace(/^(the|a|an)\s+/, '').trim(),
+        releaseDate, '', '', 0, 'wanted', now(), name, work.index || '', 1, now()
+      );
+      known.add(key);
+      added.push(Number(info.lastInsertRowid));
+    } catch {
+      // A foreign id already used by this author means the volume is in already.
+      known.add(key);
+    }
+  }
+
+  if (added.length) queueMetadata(added);
+  logEvent('seriesFilled', name, `Found ${works.length} volume${works.length === 1 ? '' : 's'}, added ${added.length}`);
+  return { series: name, author: author.name, found: works.length, added: added.length, ids: added };
 }
 
 /** The condition that marks a book whose series is unknown or stale. */

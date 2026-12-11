@@ -27,7 +27,7 @@ import {
 } from './authorrefresh.js';
 import { parseImportList, previewImportList, applyImportList, existingLibrary } from './importlists.js';
 import { listCandidates, lookupWork, applyManualImport, applyManualImportBatch, importTargets } from './manual.js';
-import { repairSeriesForAuthors, queueSeriesForAuthor, seriesPendingCount } from './series.js';
+import { repairSeriesForAuthors, queueSeriesForAuthor, seriesPendingCount, importSeriesWorks } from './series.js';
 import { queueMetadata, queueOwnedMetadata, booksNeedingMetadata, metadataStatus } from './metafill.js';
 import { refreshBook, applyEditionFields } from './bookrefresh.js';
 import { startRefreshAll, cancelRefreshAll, refreshAllStatus } from './refreshall.js';
@@ -1355,6 +1355,14 @@ api.post('/library/series/search', adminOnly, wrap(async (req, res) => {
   }
   logEvent('seriesSearch', name, `Searched ${summary.checked} missing book${summary.checked === 1 ? '' : 's'}, grabbed ${summary.grabbed}`);
   res.json(summary);
+}));
+
+/** Fills in the volumes a series has that the library does not have yet. */
+api.post('/library/series/import', adminOnly, wrap(async (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const author = String(req.body?.author || '').trim();
+  if (!name) return res.status(400).json({ error: 'Which series?' });
+  res.json(await importSeriesWorks(name, author));
 }));
 
 /** Finds the series for every author that still has a book without one. */

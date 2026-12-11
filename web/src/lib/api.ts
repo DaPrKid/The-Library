@@ -693,6 +693,10 @@ export const api = {
     request<{ series: string; checked: number; grabbed: number; notFound: number; errors: string[] }>(
       '/library/series/search', { method: 'POST', body: JSON.stringify({ name, author }) }
     ),
+  importSeries: (name: string, author: string) =>
+    request<{ series: string; author: string; found: number; added: number; ids: number[] }>(
+      '/library/series/import', { method: 'POST', body: JSON.stringify({ name, author }) }
+    ),
   matchCandidates: (id: number, q?: string) =>
     request<MatchCandidate[]>(`/books/${id}/matches${qs({ q }) }`),
   matchBook: (id: number, foreignId: string) =>
