@@ -15,7 +15,7 @@ import { startCoverWorker } from './covers.js';
 import { startCoverCacheWorker } from './covercache.js';
 import { startSeriesWorker } from './series.js';
 import { startReviewWorker } from './review.js';
-import { startMetadataWorker } from './metafill.js';
+import { startMetadataWorker, queueOwnedMetadata } from './metafill.js';
 import { startBackupWorker } from './backup.js';
 import { resumeInterruptedJobs } from './library.js';
 import { resumeInterruptedRefresh } from './refreshall.js';
@@ -118,6 +118,9 @@ const server = app.listen(PORT, HOST, () => {
   startReviewWorker();
   startBackupWorker();
   startMetadataWorker();
+  // A restart empties the fill queue. Books already on the shelf that still have
+  // no description are put back in line, so a blank page fills itself.
+  try { queueOwnedMetadata(); } catch (err) { console.error('[metadata] could not queue the shelf:', err.message); }
 
   // A metadata rewrite that was running when the container stopped continues
   // from its saved offset instead of starting the shelf again.

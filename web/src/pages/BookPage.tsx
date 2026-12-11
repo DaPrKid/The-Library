@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book, BookFile, MatchCandidate } from '../lib/api';
@@ -12,6 +12,36 @@ export default function BookPage() {
   const [searching, setSearching] = useState(false);
   const [matching, setMatching] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [filling, setFilling] = useState(false);
+  // The one reload this page makes on its own, once the fill queue is empty.
+  const waitedFor = useRef<number | null>(null);
+
+  // A book that is still blank is being filled in the background. Watch the
+  // queue and reload when it drains, so the page never needs a manual Refresh.
+  useEffect(() => {
+    if (!data || (data.overview && data.series)) return;
+    if (waitedFor.current === data.id) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = async () => {
+      try {
+        const status = await api.metadataStatus();
+        if (!alive) return;
+        if (status.pending > 0 || status.running) {
+          setFilling(true);
+          timer = setTimeout(check, 4000);
+        } else {
+          setFilling(false);
+          waitedFor.current = data.id;
+          reload();
+        }
+      } catch {
+        // A failed poll is not worth a message: the next visit asks again.
+      }
+    };
+    timer = setTimeout(check, 3000);
+    return () => { alive = false; if (timer) clearTimeout(timer); };
+  }, [data, reload]);
 
   const toggleMonitor = async () => {
     if (!data) return;
@@ -108,6 +138,9 @@ export default function BookPage() {
             <StatusBadge status={status} />
             {locked && <span className="chip" title="Refreshes will not overwrite your edits">Edited</span>}
           </div>
+          {filling && (
+            <p className="muted small">Filling in the description, cover and series — this page updates itself.</p>
+          )}
           <div className="book-detail-actions">
             <button className="btn btn-sm" onClick={() => setSearching(true)}>Search releases</button>
             <button className="btn btn-sm btn-ghost" onClick={() => setMatching(true)}>Fix match</button>

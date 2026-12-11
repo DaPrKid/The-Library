@@ -23,6 +23,7 @@ import {
 import { notify } from './notify.js';
 import { backupState } from './backup.js';
 import { translatePath } from './remotepaths.js';
+import { queueMetadata } from './metafill.js';
 
 const TICK_MS = Number(process.env.QUEUE_TICK_MS || 3000);
 const MAX_ATTEMPTS = Math.max(1, Number(process.env.QUEUE_MAX_ATTEMPTS || 3));
@@ -315,6 +316,9 @@ export async function importRelease(queueRow, sourcePath, formatHint) {
     }
 
     if (unmatched.length) kept = await keepUnmatched(unmatched, queueRow);
+    // A downloaded file brings a title and nothing else. The description, cover
+    // and series are filled in behind the screen, not by hand.
+    queueMetadata(imported.map((entry) => entry.book.id));
   } finally {
     for (const dir of cleanup) {
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});

@@ -129,6 +129,31 @@ async function qbtLogin(client) {
   return cookie;
 }
 
+/**
+ * qBittorrent reports only "error". Its tracker list carries the reason a
+ * release stopped, such as an unregistered torrent, so the queue row can say
+ * what went wrong instead of a bare state name.
+ */
+async function qbtErrorReason(client, cookie, torrent) {
+  const base = torrent.state === 'missingFiles'
+    ? 'the files are missing on disk'
+    : 'the download stopped with an error';
+  try {
+    const res = await safeFetch(
+      `${qbtBase(client)}/api/v2/torrents/trackers?hash=${encodeURIComponent(torrent.hash)}`,
+      { headers: { Cookie: cookie } }
+    );
+    if (!res.ok) return base;
+    const trackers = await res.json();
+    // Status 2 is a working tracker; anything else with a message is the clue.
+    const failing = (Array.isArray(trackers) ? trackers : [])
+      .find((entry) => entry?.msg && entry.status !== 2 && !/^working$/i.test(entry.msg));
+    return failing?.msg ? `${base} — ${failing.msg}` : base;
+  } catch {
+    return base;
+  }
+}
+
 const qbittorrent = {
   async add(item, client) {
     const cookie = await qbtLogin(client);
@@ -157,7 +182,9 @@ const qbittorrent = {
       : torrents.find((t) => (t.name || '').includes(item.guid || item.title)) || torrents[0];
 
     if (!match) return { progress: 0, message: 'Not visible in qBittorrent yet' };
-    if (['error', 'missingFiles'].includes(match.state)) return { progress: 0, failed: true, error: `qBittorrent state: ${match.state}` };
+    if (['error', 'missingFiles'].includes(match.state)) {
+      return { progress: 0, failed: true, error: `qBittorrent: ${await qbtErrorReason(client, cookie, match)}` };
+    }
     if (match.progress >= 1) {
       return { progress: 100, complete: true, sourcePath: match.content_path || match.save_path, downloadId: match.hash };
     }

@@ -28,7 +28,7 @@ import {
 import { parseImportList, previewImportList, applyImportList, existingLibrary } from './importlists.js';
 import { listCandidates, lookupWork, applyManualImport, applyManualImportBatch, importTargets } from './manual.js';
 import { repairSeriesForAuthors, queueSeriesForAuthor, seriesPendingCount } from './series.js';
-import { queueMetadata, booksNeedingMetadata, metadataStatus } from './metafill.js';
+import { queueMetadata, queueOwnedMetadata, booksNeedingMetadata, metadataStatus } from './metafill.js';
 import { refreshBook, applyEditionFields } from './bookrefresh.js';
 import { startRefreshAll, cancelRefreshAll, refreshAllStatus } from './refreshall.js';
 import { pendingReview, dismissReview, scanDownloadsForReview } from './review.js';
@@ -1038,6 +1038,8 @@ api.post('/manual-import/bulk', adminOnly, wrap(async (req, res) => {
   // Every author that gained a book is asked about, once.
   const authors = new Set(all("SELECT DISTINCT author_id FROM books WHERE series_checked = 0").map((row) => row.author_id));
   for (const id of authors) queueSeriesForAuthor(id);
+  // A file brings its own title, so the rest of the metadata is still missing.
+  queueMetadata((result.results || []).filter((row) => row.ok && row.bookId).map((row) => row.bookId));
   res.json(result);
 }));
 
@@ -1255,7 +1257,10 @@ api.delete('/blocklist/:id', adminOnly, (req, res) => {
 
 // ---------------- library maintenance ----------------
 api.post('/library/scan', adminOnly, wrap(async (req, res) => {
-  res.json(await scanLibrary({ createMissing: !!req.body?.createMissing }));
+  const result = await scanLibrary({ createMissing: !!req.body?.createMissing });
+  // Files found on disk arrive with a title only; fill the rest in the background.
+  queueOwnedMetadata();
+  res.json(result);
 }));
 
 api.post('/library/organize', adminOnly, wrap(async (_req, res) => {
