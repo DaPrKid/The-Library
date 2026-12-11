@@ -438,7 +438,8 @@ function ManualImport({ onClose, onDone }: { onClose: () => void; onDone: () => 
 
 function AuthorCard({ author }: { author: Author }) {
   const initials = author.name.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
-  const missing = (author.book_count || 0) - (author.file_count || 0);
+  // Only watched books count: an unmonitored backlist is not missing, it is off.
+  const missing = author.missing_count || 0;
   return (
     <Link to={`/author/${author.id}`} className="author-card">
       {author.image_url ? (

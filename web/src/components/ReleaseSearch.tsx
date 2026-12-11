@@ -72,6 +72,12 @@ function demandOf(release: Release): string {
   return `${seeders} / ${Number(release.leechers) || 0}`;
 }
 
+/** Torrent or usenet, as the indexer says; empty when it does not say. */
+function protocolOf(release: Release): string {
+  const value = String(release.protocol || '').toLowerCase();
+  return value === 'torrent' || value === 'usenet' ? value : '';
+}
+
 function languageLabel(value: string): string {
   const text = String(value || '').trim();
   if (!text) return '';
@@ -92,6 +98,7 @@ interface ReleaseGroup {
   seeders: number;
   leechers: number;
   grabs: number;
+  protocols: string[];
   match: boolean;
 }
 
@@ -111,6 +118,8 @@ function groupReleases(releases: Release[], titleWords: string[], surname: strin
       existing.seeders = Math.max(existing.seeders, Number(release.seeders) || 0);
       existing.leechers = Math.max(existing.leechers, Number(release.leechers) || 0);
       existing.grabs = Math.max(existing.grabs, Number(release.grabs) || 0);
+      const protocol = protocolOf(release);
+      if (protocol && !existing.protocols.includes(protocol)) existing.protocols.push(protocol);
       const language = languageLabel(release.language || '');
       if (language && !existing.languages.includes(language)) existing.languages.push(language);
       if (!existing.quality && release.quality) existing.quality = release.quality;
@@ -130,6 +139,7 @@ function groupReleases(releases: Release[], titleWords: string[], surname: strin
       seeders: Number(release.seeders) || 0,
       leechers: Number(release.leechers) || 0,
       grabs: Number(release.grabs) || 0,
+      protocols: protocolOf(release) ? [protocolOf(release)] : [],
       match: false,
     });
   }
@@ -155,6 +165,8 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
   const [format, setFormat] = useState('all');
   const [source, setSource] = useState('all');
   const [language, setLanguage] = useState('all');
+  // Usenet or torrent, so a download client that speaks one can be picked.
+  const [protocol, setProtocol] = useState('all');
   const [sort, setSort] = useState<SortValue>({ key: 'match', dir: -1 });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
@@ -166,6 +178,7 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
     setFormat('all');
     setSource('all');
     setLanguage('all');
+    setProtocol('all');
     setSort({ key: 'match', dir: -1 });
     setOpenGroups({});
     try {
@@ -266,6 +279,7 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
       if (format !== 'all' && (group.format || 'other') !== format) return false;
       if (source !== 'all' && !group.sources.includes(source)) return false;
       if (language !== 'all' && !group.languages.includes(language)) return false;
+      if (protocol !== 'all' && !group.protocols.includes(protocol)) return false;
       return true;
     });
     return [...filtered].sort((a, b) => {
@@ -280,11 +294,11 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
       // Equal on the chosen column: the closer match, then the larger file.
       return Number(b.match) - Number(a.match) || b.size - a.size;
     });
-  }, [allGroups, format, source, language, sort]);
+  }, [allGroups, format, source, language, protocol, sort]);
 
   const best = ordered.filter((group) => group.match);
   const other = ordered.filter((group) => !group.match);
-  const activeFilters = [format !== 'all', source !== 'all', language !== 'all'].filter(Boolean).length;
+  const activeFilters = [format !== 'all', source !== 'all', language !== 'all', protocol !== 'all'].filter(Boolean).length;
 
   const sortHeader = (key: SortKey, label: string, extra = '') => (
     <th className={extra} aria-sort={sort.key === key ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'}>
@@ -468,6 +482,12 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
                 ))}
               </div>
               <div className="release-selects">
+                <select className="input release-select" aria-label="Filter by protocol" value={protocol}
+                  onChange={(e) => setProtocol(e.target.value)}>
+                  <option value="all">Torrent and usenet</option>
+                  <option value="torrent">Torrent only</option>
+                  <option value="usenet">Usenet only</option>
+                </select>
                 <select className="input release-select" aria-label="Filter by source" value={source}
                   onChange={(e) => setSource(e.target.value)}>
                   <option value="all">All sources</option>
@@ -531,7 +551,7 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
                   </details>
                 )}
                 {ordered.length === 0 && (
-                  <p className="muted">No release matches that filter. Press Filter and pick “All formats”, “All sources” and “All languages”.</p>
+                  <p className="muted">No release matches that filter. Press Filter and pick “All formats”, “Torrent and usenet”, “All sources” and “All languages”.</p>
                 )}
               </div>
             )}

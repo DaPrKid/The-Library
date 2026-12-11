@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, yearOf } from '../lib/api';
 import type { BookLookup } from '../lib/api';
 import { Cover, Loading, Modal, toast } from './ui';
@@ -15,26 +15,42 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
   const [monitored, setMonitored] = useState(true);
   const [searchNow, setSearchNow] = useState(true);
   const [searched, setSearched] = useState(false);
+  const [searchedFor, setSearchedFor] = useState('');
   // The same questions the author screen asks, answered for this one book. They
   // sit above the results so the answer is there before the Add button is reached.
   const [settings, setSettings] = useState<AuthorSettingsValue>({
     ...DEFAULT_AUTHOR_SETTINGS, mediaType: 'ebook',
   });
 
-  const search = async (event?: React.FormEvent) => {
-    event?.preventDefault();
-    if (!query.trim()) return;
+  const search = async (term: string) => {
     setLoading(true);
     setError(null);
     try {
-      setResults(await api.lookupBooks(query.trim()));
+      setResults(await api.lookupBooks(term));
       setSearched(true);
+      setSearchedFor(term);
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setLoading(false);
     }
   };
+
+  const submit = (event?: React.FormEvent) => {
+    event?.preventDefault();
+    const term = query.trim();
+    if (term) void search(term);
+  };
+
+  // Recommended books appear on their own once typing stops for 5 seconds.
+  useEffect(() => {
+    const term = query.trim();
+    if (term.length < 3 || term === searchedFor) return;
+    const timer = setTimeout(() => { void search(term); }, 5000);
+    return () => clearTimeout(timer);
+    // `search` only sets state, so the query is the whole input.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, searchedFor]);
 
   const add = async (book: BookLookup) => {
     setAdding(book.foreignId);
@@ -68,12 +84,15 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
 
   return (
     <Modal title="Add book" onClose={onClose}>
-      <form className="search-row" onSubmit={search}>
+      <form className="search-row" onSubmit={submit}>
         <input className="input" autoFocus placeholder="Search books — e.g. The Time Machine"
           value={query} onChange={(e) => setQuery(e.target.value)} />
         <button className="btn btn-primary" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Search'}</button>
       </form>
-      <p className="muted small">Metadata comes from Open Library. If the author is not in your library yet they are added with this book only.</p>
+      <p className="muted small">
+        Metadata comes from Open Library. Recommendations appear 5 seconds after you stop typing.
+        If the author is not in your library yet they are added with this book only.
+      </p>
 
       <section className="settings-block">
         <h3>Book settings</h3>
@@ -90,7 +109,10 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
             Search for a release right away
           </label>
         </div>
-        <p className="muted small">Books added without a release stay in Wanted and are picked up by automatic search.</p>
+        <p className="muted small">
+          Books added without a release stay in Wanted and are picked up by automatic search.
+          Adding one book does not monitor the other books of its author.
+        </p>
       </section>
 
       {error && <div className="alert alert-error">{error}</div>}

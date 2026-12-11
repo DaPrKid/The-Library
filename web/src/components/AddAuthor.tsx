@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import type { AuthorLookup } from '../lib/api';
 import { Loading, Modal, toast } from './ui';
@@ -17,18 +17,20 @@ export function AddAuthor({ onClose, onAdded }: { onClose: () => void; onAdded: 
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
   const [searched, setSearched] = useState(false);
+  const [searchedFor, setSearchedFor] = useState('');
   // Asked up front, because the answer decides what gets searched for as soon as
   // the bibliography is imported.
   const [settings, setSettings] = useState<AuthorSettingsValue>(DEFAULT_AUTHOR_SETTINGS);
+  // On: the whole bibliography is watched. Off: only books not out yet are.
+  const [wholeLibrary, setWholeLibrary] = useState(true);
 
-  const search = async (event?: React.FormEvent) => {
-    event?.preventDefault();
-    if (!query.trim()) return;
+  const search = async (term: string) => {
     setLoading(true);
     setError(null);
     try {
-      setResults(await api.lookupAuthors(query.trim()));
+      setResults(await api.lookupAuthors(term));
       setSearched(true);
+      setSearchedFor(term);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -36,14 +38,30 @@ export function AddAuthor({ onClose, onAdded }: { onClose: () => void; onAdded: 
     }
   };
 
+  const submit = (event?: React.FormEvent) => {
+    event?.preventDefault();
+    const term = query.trim();
+    if (term) void search(term);
+  };
+
+  // Recommended authors appear on their own once typing stops for 5 seconds.
+  useEffect(() => {
+    const term = query.trim();
+    if (term.length < 3 || term === searchedFor) return;
+    const timer = setTimeout(() => { void search(term); }, 5000);
+    return () => clearTimeout(timer);
+    // `search` only sets state, so the query is the whole input.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, searchedFor]);
+
   const add = async (author: AuthorLookup) => {
     setAdding(author.foreignId);
     try {
       const res = await api.addAuthor({
         foreignId: author.foreignId, name: author.name, description: author.description,
-        // "Nothing" is the same decision as an unmonitored author.
-        monitored: settings.monitorPolicy !== 'none',
+        monitored: true,
         ...settings,
+        monitorPolicy: wholeLibrary ? 'all' : 'future',
       });
       if (res.warning) toast(res.warning, 'error');
       else if (res.pending) toast(`Added ${author.name} — importing their bibliography in the background`, 'success');
@@ -59,17 +77,30 @@ export function AddAuthor({ onClose, onAdded }: { onClose: () => void; onAdded: 
 
   return (
     <Modal title="Add author" onClose={onClose}>
-      <form className="search-row" onSubmit={search}>
+      <form className="search-row" onSubmit={submit}>
         <input className="input" autoFocus placeholder="Search authors — e.g. Ursula K. Le Guin"
           value={query} onChange={(e) => setQuery(e.target.value)} />
         <button className="btn btn-primary" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Search'}</button>
       </form>
-      <p className="muted small">Metadata is provided by Open Library. Adding an author also imports their bibliography.</p>
+      <p className="muted small">
+        Metadata is provided by Open Library. Recommendations appear 5 seconds after you stop typing.
+      </p>
 
       <section className="settings-block">
         <h3>Author settings</h3>
         <p className="muted small">How much of this bibliography is wanted, which profile to grab in, and where the books are filed.</p>
-        <AuthorSettingsFields value={settings} onChange={(patch) => setSettings({ ...settings, ...patch })} />
+        <AuthorSettingsFields value={settings} showMonitor={false} onChange={(patch) => setSettings({ ...settings, ...patch })} />
+        <div className="check-row">
+          <label className="checkline">
+            <input type="checkbox" checked={wholeLibrary} onChange={(e) => setWholeLibrary(e.target.checked)} />
+            Monitor this author's entire library
+          </label>
+        </div>
+        <p className="muted small">
+          {wholeLibrary
+            ? 'Every book in the bibliography is watched, and the automatic search looks for the ones you do not own.'
+            : 'Only books that are not released yet are watched. The rest of the bibliography stays unmonitored.'}
+        </p>
       </section>
 
       {error && <div className="alert alert-error">{error}</div>}

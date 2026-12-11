@@ -80,7 +80,9 @@ const adminOnly = (req, res, next) => {
 const authorWithCounts = `
   SELECT a.*,
     (SELECT COUNT(*) FROM books b WHERE b.author_id = a.id) AS book_count,
-    (SELECT COUNT(*) FROM book_files f JOIN books b ON b.id = f.book_id WHERE b.author_id = a.id) AS file_count
+    (SELECT COUNT(*) FROM book_files f JOIN books b ON b.id = f.book_id WHERE b.author_id = a.id) AS file_count,
+    (SELECT COUNT(*) FROM books b WHERE b.author_id = a.id AND b.monitored = 1
+       AND NOT EXISTS (SELECT 1 FROM book_files f WHERE f.book_id = b.id)) AS missing_count
   FROM authors a`;
 
 function bookRow(book) {
@@ -389,10 +391,12 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
   if (!author) {
     const name = String(authorName || '').trim();
     if (!name) return res.status(400).json({ error: 'authorName is required when the author is new' });
+    // A book add monitors that book only. The author starts unmonitored, so the
+    // bibliography that comes with the add is not wanted too.
     const info = run(
       'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
       authorKey || `local-${Date.now()}`, name, sortName(name), '', '',
-      bool(true), path.join(getSettings().rootFolder, sanitizeFolder(name)), now()
+      bool(false), path.join(getSettings().rootFolder, sanitizeFolder(name)), now()
     );
     author = get('SELECT * FROM authors WHERE id = ?', Number(info.lastInsertRowid));
     authorCreated = true;
@@ -438,7 +442,9 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
     queueMetadata([bookId]);
     if (!work?.series) queueSeriesForAuthor(author.id);
     if (authorCreated) {
-      const imported = await importAuthorWorks(author, monitored);
+      // The rest of the bibliography arrives unmonitored: only the book that was
+      // added is watched.
+      const imported = await importAuthorWorks(author, false);
       booksAdded = imported.added;
       const details = await getAuthorInfo(imported.key || author.foreign_id);
       if (details) {

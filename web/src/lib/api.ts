@@ -18,6 +18,8 @@ export interface Author {
   monitored: boolean;
   book_count?: number;
   file_count?: number;
+  /** Monitored books that are still missing a file. */
+  missing_count?: number;
   quality_profile_id?: number | null;
   root_folder_id?: number | null;
   release_profile_id?: number | null;

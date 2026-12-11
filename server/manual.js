@@ -385,7 +385,9 @@ export async function bookFromWork(work, source, {
   if (!author) {
     const created = run(
       'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
-      authorKey || `local-${Date.now()}`, authorName, sortName(authorName), '', '', 1,
+      // Like adding a book: the imported book is monitored, the new author is not,
+      // so their whole bibliography does not become wanted.
+      authorKey || `local-${Date.now()}`, authorName, sortName(authorName), '', '', 0,
       path.join(getSettings().rootFolder, sanitize(authorName)), now()
     );
     author = get('SELECT * FROM authors WHERE id = ?', Number(created.lastInsertRowid));
