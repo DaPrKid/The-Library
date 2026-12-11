@@ -3,13 +3,14 @@
 // them. New books arrive monitored, so Wanted and the calendar see them.
 import { all, get, run, now, bool, getSettings, logEvent } from './db.js';
 import {
-  getAuthorWorks, getAuthorInfo, sortName, normalizeDate, getWorkDetails,
+  getAuthorWorks, getAuthorInfo, sortName, normalizeDate, getWorkDetails, seriesFromEditions,
 } from './metadata.js';
 import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
 import { notify } from './notify.js';
 import { backupState } from './backup.js';
 
 const CHECK_MS = Number(process.env.AUTHOR_REFRESH_CHECK_MS || 600_000);
+const SERIES_REVISIT_DAYS = Math.max(1, Number(process.env.SERIES_REVISIT_DAYS || 30));
 const BATCH = Math.max(1, Number(process.env.AUTHOR_REFRESH_BATCH || 3));
 const DEFAULT_INTERVAL_HOURS = 24;
 
@@ -90,21 +91,26 @@ export async function enrichSeries(authorId, budgetMs = Number(process.env.SERIE
         run('UPDATE books SET release_date = ? WHERE id = ?', hit.releaseDate, book.id);
       }
       if (hit.series && !book.series) {
-        run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1 WHERE id = ?',
-          hit.series, hit.seriesIndex || '', hit.seriesRef || '', book.id);
+        run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1, series_checked_at = ? WHERE id = ?',
+          hit.series, hit.seriesIndex || '', hit.seriesRef || '', now(), book.id);
         series += 1;
         fromWikidata += 1;
-      } else {
-        // Wikidata knows this book and gives it no series, so the per-book Open
-        // Library lookup would only repeat that answer.
-        run('UPDATE books SET series_checked = 1 WHERE id = ?', book.id);
       }
+      // Wikidata giving no series is not an answer: Open Library's printings
+      // often name one, so the book stays in line below.
     }
   }
 
+  // A book with no series is asked about again after a month: a series that was
+  // missing upstream last time may be there now.
+  const cutoff = new Date(Date.now() - SERIES_REVISIT_DAYS * 86_400_000).toISOString();
   const queue = all(
-    "SELECT id, title, foreign_id FROM books WHERE author_id = ? AND series_checked = 0 AND foreign_id NOT LIKE 'local-%'",
-    authorId
+    `SELECT id, title, foreign_id FROM books
+      WHERE author_id = ? AND metadata_locked = 0 AND foreign_id NOT LIKE 'local-%'
+        AND (series_checked = 0
+          OR (TRIM(COALESCE(series, '')) = '' AND (series_checked_at IS NULL OR series_checked_at < ?)))
+      ORDER BY series_checked ASC, id ASC`,
+    authorId, cutoff
   );
   let checked = 0;
   const worker = async () => {
@@ -112,15 +118,28 @@ export async function enrichSeries(authorId, budgetMs = Number(process.env.SERIE
       const book = queue.shift();
       const details = await getWorkDetails(book.foreign_id);
       if (!details) {
-        run('UPDATE books SET series_checked = 1 WHERE id = ?', book.id);
+        run('UPDATE books SET series_checked = 1, series_checked_at = ? WHERE id = ?', now(), book.id);
         continue;
       }
-      run("UPDATE books SET series_checked = 1, series = ?, series_index = ?, series_ref = ?, overview = COALESCE(NULLIF(overview, ''), ?), cover_url = COALESCE(NULLIF(cover_url, ''), ?) WHERE id = ?",
-        details.series || '', details.seriesIndex || '', details.seriesRef || '',
-        details.overview || '', details.coverUrl || '', book.id);
+      // The work record has the series once someone filled it in; when it does
+      // not, one of the printings usually names it.
+      let seriesName = details.series || '';
+      let seriesIndex = details.seriesIndex || '';
+      let seriesRef = details.seriesRef || '';
+      if (!seriesName) {
+        const printing = await seriesFromEditions(book.foreign_id).catch(() => null);
+        if (printing?.series) {
+          seriesName = printing.series;
+          seriesIndex = printing.seriesIndex || '';
+          seriesRef = '';
+        }
+      }
+      run(`UPDATE books SET series_checked = 1, series_checked_at = ?, series = ?, series_index = ?, series_ref = ?,
+             overview = COALESCE(NULLIF(overview, ''), ?), cover_url = COALESCE(NULLIF(cover_url, ''), ?) WHERE id = ?`,
+        now(), seriesName, seriesIndex, seriesRef, details.overview || '', details.coverUrl || '', book.id);
       if (!details.overview) await googleBooksFill(book, author.name);
       checked += 1;
-      if (details.series) series += 1;
+      if (seriesName) series += 1;
     }
   };
   if (queue.length) await Promise.all(Array.from({ length: 5 }, worker));

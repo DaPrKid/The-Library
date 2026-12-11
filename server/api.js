@@ -27,7 +27,7 @@ import {
 } from './authorrefresh.js';
 import { parseImportList, previewImportList, applyImportList, existingLibrary } from './importlists.js';
 import { listCandidates, lookupWork, applyManualImport, applyManualImportBatch, importTargets } from './manual.js';
-import { repairSeries } from './series.js';
+import { repairSeriesForAuthors, queueSeriesForAuthor, seriesPendingCount } from './series.js';
 import { queueMetadata, booksNeedingMetadata, metadataStatus } from './metafill.js';
 import { refreshBook, applyEditionFields } from './bookrefresh.js';
 import { startRefreshAll, cancelRefreshAll, refreshAllStatus } from './refreshall.js';
@@ -169,7 +169,7 @@ api.get('/health', (_req, res) => {
 
 /** How many books still wait for a description, cover or series lookup. */
 api.get('/metadata/status', (_req, res) => {
-  res.json(metadataStatus());
+  res.json({ ...metadataStatus(), seriesPending: seriesPendingCount() });
 });
 
 // ---------------- authors ----------------
@@ -249,6 +249,8 @@ api.post('/authors', adminOnly, wrap(async (req, res) => {
     // The bibliography lists titles and dates only: the description, the cover
     // and the series come from one lookup per book, queued now.
     queueMetadata(booksNeedingMetadata(authorId));
+    // The series comes from the whole catalogue, so it is asked for by author.
+    queueSeriesForAuthor(authorId);
     logEvent('authorAdded', name, `Added author with ${inserted} book${inserted === 1 ? '' : 's'}`, null);
     await fillAuthorFromWikipedia(authorId, name);
     return { booksAdded: inserted, warning };
@@ -422,14 +424,15 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
     if (work) {
       if (work.overview && !overview) run('UPDATE books SET overview = ? WHERE id = ?', work.overview, bookId);
       if (work.coverUrl && !coverUrl) run('UPDATE books SET cover_url = ? WHERE id = ?', work.coverUrl, bookId);
-      run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1 WHERE id = ?',
-        work.series, work.seriesIndex, work.seriesRef, bookId);
+      run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = ?, series_checked_at = ? WHERE id = ?',
+        work.series, work.seriesIndex, work.seriesRef, work.series ? 1 : 0, now(), bookId);
     }
 
     // A search result carries the work-level cover; ask the printings for a real
     // jacket before the book reaches the shelf.
     await resolveCover(bookId).catch(() => {});
     queueMetadata([bookId]);
+    if (!work?.series) queueSeriesForAuthor(author.id);
     if (authorCreated) {
       const imported = await importAuthorWorks(author, monitored);
       booksAdded = imported.added;
@@ -1009,7 +1012,11 @@ api.post('/manual-import', adminOnly, wrap(async (req, res) => {
     bookId: req.body?.bookId, work: req.body?.work,
   });
   // A file brings its own title, so the rest of the metadata is still missing.
-  if (result?.bookId) queueMetadata([result.bookId]);
+  if (result?.bookId) {
+    queueMetadata([result.bookId]);
+    // The import knows the book but not its series: ask the author's catalogue.
+    queueSeriesForAuthor(get('SELECT author_id FROM books WHERE id = ?', result.bookId)?.author_id);
+  }
   res.json(result);
 }));
 
@@ -1017,8 +1024,13 @@ api.post('/manual-import', adminOnly, wrap(async (req, res) => {
 api.post('/manual-import/bulk', adminOnly, wrap(async (req, res) => {
   const items = Array.isArray(req.body?.items) ? req.body.items : [];
   if (!items.length) return res.status(400).json({ error: 'Nothing to import' });
-  res.json(await applyManualImportBatch(items));
+  const result = await applyManualImportBatch(items);
+  // Every author that gained a book is asked about, once.
+  const authors = new Set(all("SELECT DISTINCT author_id FROM books WHERE series_checked = 0").map((row) => row.author_id));
+  for (const id of authors) queueSeriesForAuthor(id);
+  res.json(result);
 }));
+
 
 // ---------------- import lists ----------------
 /** Reads a Goodreads/StoryGraph CSV and says what is new without writing anything. */
@@ -1307,9 +1319,17 @@ api.post('/library/series/search', adminOnly, wrap(async (req, res) => {
   res.json(summary);
 }));
 
-/** Works through the books whose series was never looked up, once. */
+/** Finds the series for every author that still has a book without one. */
 api.post('/library/series/repair', adminOnly, wrap(async (_req, res) => {
-  res.json(await repairSeries());
+  const result = await repairSeriesForAuthors();
+  res.json({
+    skipped: result.skipped,
+    authors: result.authors,
+    checked: result.checked,
+    updated: result.series,
+    failed: result.failed,
+    remaining: result.pending,
+  });
 }));
 
 // ---------------- metadata refresh ----------------

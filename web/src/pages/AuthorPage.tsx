@@ -65,6 +65,7 @@ export default function AuthorPage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchingAll, setSearchingAll] = useState(false);
   const [metaPending, setMetaPending] = useState(0);
+  const [seriesPending, setSeriesPending] = useState(0);
   const sawPending = useRef(false);
 
   // A new bibliography is filled one lookup at a time behind the screen. Watch
@@ -78,7 +79,10 @@ export default function AuthorPage() {
         const status = await api.metadataStatus();
         if (!alive) return;
         setMetaPending(status.pending);
-        if (status.pending > 0) {
+        setSeriesPending(status.seriesPending || 0);
+        // A bibliography is filled in two passes, and the series pass can outlast
+        // the description pass, so the page waits for both before it reloads.
+        if (status.pending > 0 || (status.seriesPending || 0) > 0) {
           sawPending.current = true;
           timer = setTimeout(check, 4000);
         } else if (sawPending.current) {
@@ -300,6 +304,11 @@ export default function AuthorPage() {
           {metaPending > 0 && (
             <p className="muted small">
               Filling in metadata for {metaPending} book{metaPending === 1 ? '' : 's'} — this page updates itself when it is done.
+            </p>
+          )}
+          {metaPending === 0 && seriesPending > 0 && (
+            <p className="muted small">
+              Looking up the series for {seriesPending} book{seriesPending === 1 ? '' : 's'} — this page updates itself when it is done.
             </p>
           )}
           {data.description && <p className="muted small">{data.description}</p>}

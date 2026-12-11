@@ -344,8 +344,9 @@ export function MaintenanceSettings() {
               {refreshAll.cancelRequested ? 'Stopping…' : 'Cancel'}
             </button>
           )}
-          <button className="btn" type="button" onClick={repairSeries} disabled={!!busy || refreshAll?.running}>
-            {busy === 'series' ? 'Checking series…' : 'Repair series'}
+          <button className="btn" type="button" onClick={repairSeries} disabled={!!busy || refreshAll?.running}
+            title="Ask about every author that still has a book without a series">
+            {busy === 'series' ? 'Finding series…' : 'Find series'}
           </button>
         </div>
         {scan && (
@@ -372,6 +373,7 @@ export function MaintenanceSettings() {
         {seriesResult && (
           <p className="small muted">
             Series: {seriesResult.updated} filled in from {seriesResult.checked} checked
+            {seriesResult.authors ? ` across ${seriesResult.authors} author${seriesResult.authors === 1 ? '' : 's'}` : ''}
             {seriesResult.remaining ? ` · ${seriesResult.remaining} still to check` : ''}
             {seriesResult.failed ? ` · stopped early (${seriesResult.failed} lookup failed)` : ''}
           </p>

@@ -259,7 +259,7 @@ function ReviewQueue({ files, onClose, onReview, onChanged }: {
               <div className="import-file" title={file.path}>{file.relative}</div>
               <div className="muted small">
                 {(file.format || '').toUpperCase()} · {formatBytes(file.size)}
-                {file.guess.title ? ` · looks like “${file.guess.title}”` : ''}
+                                  {file.guess.title ? ` · looks like “${file.guess.title}”${file.guess.author ? ` by ${file.guess.author}` : ''}` : ''}
               </div>
             </div>
             <button className="btn btn-sm btn-ghost" disabled={busy === file.id} onClick={() => dismiss(file)}>

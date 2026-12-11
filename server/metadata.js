@@ -187,6 +187,88 @@ export async function getWorkInfo(workKey) {
   return getWorkDetails(workKey);
 }
 
+/** "Book 2", "#3" and "Vol. 4" in a printing's title. */
+function numberInTitle(title) {
+  const match = /(?:#|book\s+|vol\.?\s*)(\d+(?:\.\d+)?)/i.exec(clean(title));
+  return match ? match[1] : '';
+}
+
+// Printings sometimes write an imprint or a format where a series belongs.
+const IMPRINT = /\b(book club|paperback|hardcover|library binding|large print|edition)\b/i;
+const IMPRINT_NAMES = new Set([
+  'ace', 'ballantine', 'del rey', 'tor', 'orbit', 'penguin', 'bantam', 'pocket', 'avon', 'berkley',
+  'daw', 'harper', 'gollancz', 'vintage', 'scribner', 'montlake', 'sourcebooks', 'sfbc',
+]);
+const imprintKey = (name) => name.toLowerCase()
+  .replace(/\b(books?|publishing|paperbacks?)\b/g, ' ')
+  .replace(/[^a-z ]+/g, ' ')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+/**
+ * One printing's series line: `Argonauta -- 276` is a name and a volume, while
+ * `An Ace book` is the publisher and belongs to no series.
+ */
+function parseSeriesString(value) {
+  let text = clean(value);
+  if (!text) return null;
+  const numbered = /^(.*?)\s*(?:--|;|,|\s#)\s*(\d+(?:\.\d+)?)$/.exec(text);
+  let seriesIndex = '';
+  if (numbered) {
+    text = clean(numbered[1]);
+    seriesIndex = numbered[2];
+  }
+  if (!text || IMPRINT.test(text)) return null;
+  // "A … book", "An Ace book" and "Del Rey" name a printing, not a story.
+  if (/^(a|an)\s+\S+\s+books?$/i.test(text)) return null;
+  if (IMPRINT_NAMES.has(imprintKey(text))) return null;
+  return { series: text, seriesIndex };
+}
+
+/**
+ * A printing writes its series where the work record does not: Open Library
+ * shows `series: ["Wicked Trilogy"]` on the edition of a book whose work has
+ * none. Most commercial series are only known to us this way.
+ */
+function seriesOfEdition(edition) {
+  const list = (Array.isArray(edition?.series) ? edition.series : [])
+    .map((value) => clean(value)).filter(Boolean);
+  if (!list.length) return null;
+  const parsed = parseSeriesString(list[0]);
+  if (!parsed) return null;
+  const numbered = list.slice(1).find((value) => /^\d+(?:\.\d+)?$/.test(value)) || '';
+  return {
+    series: parsed.series,
+    seriesIndex: numbered || parsed.seriesIndex || numberInTitle(edition?.title),
+  };
+}
+
+/** Answers already found in the printings, keyed by work id. */
+const editionSeriesCache = new Map();
+
+/** The series any printing of this work names, or null when none does. */
+export async function seriesFromEditions(workKey) {
+  const key = String(workKey || '').replace(/^\/works\//, '');
+  if (!key || /^local-/.test(key)) return null;
+  if (editionSeriesCache.has(key)) return editionSeriesCache.get(key);
+  let found = null;
+  let answered = false;
+  try {
+    const data = await fetchJson(`${OPEN_LIBRARY}/works/${key}/editions.json?limit=50`);
+    answered = true;
+    for (const edition of data.entries || []) {
+      const hit = seriesOfEdition(edition);
+      if (!hit) continue;
+      // A printing that names the volume as well as the series is the best one.
+      if (!found || (hit.seriesIndex && !found.seriesIndex)) found = hit;
+      if (found.seriesIndex) break;
+    }
+  } catch { answered = false; }
+  // A failed request is not an answer: leaving it out of the cache asks again.
+  if (answered) editionSeriesCache.set(key, found);
+  return found;
+}
+
 const LANGUAGE_CODES = {
   eng: 'en', en: 'en', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', spa: 'es', ita: 'it',
   por: 'pt', rus: 'ru', dut: 'nl', nld: 'nl', jpn: 'ja', chi: 'zh', zho: 'zh', lat: 'la',

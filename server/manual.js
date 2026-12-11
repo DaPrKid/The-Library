@@ -99,6 +99,14 @@ export function guessFromPath(filePath, root) {
   let title = normaliseSeparators(base);
   let author = '';
 
+  // "The Reformatory by Tananarive Due" is how a person names a file, and the
+  // author in it is what makes the upstream lookup find the right book.
+  const byline = /^(.+?)\s+by\s+([\p{L}][\p{L}.'’-]*(?:\s+[\p{L}][\p{L}.'’-]*){1,3})$/iu.exec(title);
+  if (byline && looksLikeName(byline[2].trim())) {
+    title = byline[1].trim();
+    author = byline[2].trim();
+  }
+
   // Both `Author - Title` and `Title - Author` are common, so the side that
   // reads like a person's name is taken as the author and the rest as the title.
   // That also handles `Title - Series - Author`, which release groups produce.
@@ -410,7 +418,8 @@ export async function bookFromWork(work, source, {
     details?.overview || '', details?.coverUrl || '', 1, 'wanted', now(),
     isAudioFile(source) ? 'audiobook' : 'ebook',
     edition?.publisher || null, edition?.pageCount || null, edition?.isbn || null, edition?.language || null,
-    series, seriesIndex, seriesRef, 1, 1
+    // No series found yet leaves the book in the series queue, not marked done.
+    series, seriesIndex, seriesRef, series ? 1 : 0, 1
   );
   const bookId = Number(created.lastInsertRowid);
   await coverResolver(bookId).catch(() => {});
@@ -498,6 +507,8 @@ export async function applyManualImport({ path: filePath, paths: filePaths, book
     book.id, target, size, format, 'manual', now()
   );
   run("UPDATE books SET status = 'available', monitored = 1 WHERE id = ?", book.id);
+  // A row matched to a file may still have no series: put it back in line.
+  run("UPDATE books SET series_checked = 0 WHERE id = ? AND TRIM(COALESCE(series, '')) = ''", book.id);
   if (previous && path.resolve(previous.path) !== path.resolve(target)) {
     run('DELETE FROM book_files WHERE id = ?', previous.id);
     await fsp.rm(previous.path, { force: true }).catch(() => {});

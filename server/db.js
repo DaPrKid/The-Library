@@ -193,6 +193,9 @@ ensureColumn('books', 'series', 'series TEXT');
 ensureColumn('books', 'series_index', 'series_index TEXT');
 ensureColumn('books', 'series_ref', 'series_ref TEXT');
 ensureColumn('books', 'series_checked', 'series_checked INTEGER NOT NULL DEFAULT 0');
+// When the series question was last asked, so a book with no known series is
+// asked about again after a month instead of never.
+ensureColumn('books', 'series_checked_at', 'series_checked_at TEXT');
 
 // Covers. A work record lists scans in upload order, which for a lot of classics
 // starts with the bare cloth boards rather than the jacket, so covers are

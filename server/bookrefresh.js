@@ -1,7 +1,7 @@
 // Refreshing one book from its Open Library work: the logic behind the book
 // page's Refresh button, and the unit the "Refresh all metadata" job repeats.
 import { get, run } from './db.js';
-import { getWorkDetails, getWorkEdition, findWorkKey } from './metadata.js';
+import { getWorkDetails, getWorkEdition, findWorkKey, seriesFromEditions } from './metadata.js';
 import { wikidataCatalogue, normTitle } from './sources.js';
 import { googleBooksFill } from './authorrefresh.js';
 import { embedBookMetadata } from './embed.js';
@@ -63,6 +63,16 @@ export async function refreshBook(bookId) {
       info.seriesIndex = hit.seriesIndex || '';
       info.seriesRef = hit.seriesRef || '';
       info.releaseDate = info.releaseDate || hit.releaseDate || null;
+    }
+  }
+
+  // The printings name the series that the work record leaves out.
+  if (!info.series) {
+    const printing = await seriesFromEditions(book.foreign_id).catch(() => null);
+    if (printing?.series) {
+      info.series = printing.series;
+      info.seriesIndex = printing.seriesIndex || '';
+      info.seriesRef = '';
     }
   }
 

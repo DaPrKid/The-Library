@@ -3,13 +3,18 @@
 // a manual Refresh, but a library that predates the panel has none of that — so a
 // budgeted worker works through `series_checked = 0` in the background, exactly
 // like the cover resolver does.
-import { all, get, run } from './db.js';
+import { all, get, run, now } from './db.js';
 import { backupState } from './backup.js';
-import { getWorkDetails } from './metadata.js';
+import { getWorkDetails, seriesFromEditions } from './metadata.js';
 import { normTitle, wikidataCatalogue } from './sources.js';
+import { enrichSeries } from './authorrefresh.js';
 
 const BATCH = Math.max(1, Number(process.env.SERIES_BATCH || 5));
 const BUDGET_MS = Number(process.env.SERIES_BUDGET_MS || 60000);
+// A book whose series is still unknown is asked about again after this long, so
+// a new record upstream is found without the library staying frozen.
+const REVISIT_DAYS = Math.max(1, Number(process.env.SERIES_REVISIT_DAYS || 30));
+const revisitCutoff = () => new Date(Date.now() - REVISIT_DAYS * 86_400_000).toISOString();
 const CHECK_MS = Number(process.env.SERIES_CHECK_MS || 1_800_000);
 const START_DELAY_MS = Number(process.env.SERIES_START_DELAY_MS || 90_000);
 
@@ -27,12 +32,13 @@ const workKeyOf = (foreignId = '') => {
 export async function resolveSeries(bookId, {
   workDetails = getWorkDetails,
   catalogue = wikidataCatalogue,
+  printingSeries = seriesFromEditions,
 } = {}) {
   const book = get('SELECT * FROM books WHERE id = ?', Number(bookId));
   if (!book) return { changed: false, reason: 'missing' };
   if (book.metadata_locked) return { changed: false, reason: 'locked' };
   if (String(book.series || '').trim()) {
-    run('UPDATE books SET series_checked = 1 WHERE id = ?', book.id);
+    run('UPDATE books SET series_checked = 1, series_checked_at = ? WHERE id = ?', now(), book.id);
     return { changed: false, reason: 'already known' };
   }
   // Answered before, and the answer was "no series".
@@ -50,6 +56,15 @@ export async function resolveSeries(bookId, {
       series = details.series || '';
       seriesIndex = details.seriesIndex || '';
       seriesRef = details.seriesRef || '';
+    }
+    // The work record often has no series while its printings name one.
+    if (!series) {
+      const printing = await printingSeries(book.foreign_id).catch(() => null);
+      if (printing?.series) {
+        answered = true;
+        series = printing.series;
+        seriesIndex = printing.seriesIndex || '';
+      }
     }
   }
 
@@ -71,17 +86,99 @@ export async function resolveSeries(bookId, {
   if (!answered) return { changed: false, reason: 'lookup failed' };
 
   if (series) {
-    run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1 WHERE id = ?',
-      series, seriesIndex, seriesRef, book.id);
+    run('UPDATE books SET series = ?, series_index = ?, series_ref = ?, series_checked = 1, series_checked_at = ? WHERE id = ?',
+      series, seriesIndex, seriesRef, now(), book.id);
     return { changed: true, series, seriesIndex, reason: 'updated' };
   }
-  run('UPDATE books SET series_checked = 1 WHERE id = ?', book.id);
+  run('UPDATE books SET series_checked = 1, series_checked_at = ? WHERE id = ?', now(), book.id);
   return { changed: false, reason: 'no series' };
 }
 
-/** Books whose series was never resolved, oldest first. Locked books are skipped. */
+/** The condition that marks a book whose series is unknown or stale. */
+const needingSeries = `metadata_locked = 0 AND (series_checked = 0
+  OR (TRIM(COALESCE(series, '')) = '' AND (series_checked_at IS NULL OR series_checked_at < ?)))`;
+
+/** Books whose series was never resolved, or was not found last month. */
 export function booksNeedingSeries(limit = BATCH) {
-  return all('SELECT id FROM books WHERE series_checked = 0 AND metadata_locked = 0 ORDER BY id LIMIT ?', limit);
+  return all(`SELECT id FROM books WHERE ${needingSeries} ORDER BY series_checked ASC, id ASC LIMIT ?`,
+    revisitCutoff(), limit);
+}
+
+/**
+ * Authors that still hold a book without a series. A whole author is one
+ * Wikidata query plus a bounded number of Open Library lookups, which is far
+ * cheaper than asking about each book on its own.
+ */
+export function authorsNeedingSeries(limit = 3) {
+  return all(`SELECT a.id, a.name FROM authors a
+    WHERE EXISTS (SELECT 1 FROM books b WHERE b.author_id = a.id AND b.metadata_locked = 0
+      AND (b.series_checked = 0
+        OR (TRIM(COALESCE(b.series, '')) = '' AND (b.series_checked_at IS NULL OR b.series_checked_at < ?))))
+    ORDER BY COALESCE((SELECT MAX(b2.series_checked_at) FROM books b2 WHERE b2.author_id = a.id), '') ASC, a.id ASC
+    LIMIT ?`, revisitCutoff(), Math.max(1, Number(limit) || 3));
+}
+
+/** How many books still wait for a first series answer. */
+export function seriesPendingCount(authorId = null) {
+  const row = authorId
+    ? get("SELECT COUNT(*) AS n FROM books WHERE author_id = ? AND series_checked = 0 AND metadata_locked = 0", Number(authorId))
+    : get('SELECT COUNT(*) AS n FROM books WHERE series_checked = 0 AND metadata_locked = 0');
+  return Number(row?.n || 0);
+}
+
+const seriesRun = { running: false, startedAt: 0, lastRunAt: null };
+// A network call that never answers must not block every later pass.
+const RUN_LIMIT_MS = Math.max(60_000, Number(process.env.SERIES_RUN_LIMIT_MS || 300_000));
+const passing = () => seriesRun.running && Date.now() - seriesRun.startedAt < RUN_LIMIT_MS;
+
+/**
+ * One author's whole catalogue: Wikidata answers for most books in a single
+ * request, and the printings answer for the rest. Runs in the background, so a
+ * page never waits for it.
+ */
+export async function repairSeriesForAuthor(authorId, { budgetMs = BUDGET_MS } = {}) {
+  const id = Number(authorId);
+  if (!id) return { skipped: 'No author' };
+  if (passing()) return { skipped: 'A series pass is already running' };
+  seriesRun.running = true;
+  seriesRun.startedAt = Date.now();
+  try {
+    const result = await enrichSeries(id, budgetMs);
+    return { ...result, pending: seriesPendingCount(id) };
+  } finally {
+    seriesRun.running = false;
+    seriesRun.lastRunAt = now();
+  }
+}
+
+/** Ask about one author now, without making the caller wait. */
+export function queueSeriesForAuthor(authorId) {
+  repairSeriesForAuthor(authorId).catch(() => {});
+}
+
+/** Every author that needs it, oldest gap first, inside one time budget. */
+export async function repairSeriesForAuthors({ limit = 3, budgetMs = BUDGET_MS, enrich = enrichSeries } = {}) {
+  if (passing()) return { skipped: 'A series pass is already running', authors: 0, series: 0, pending: seriesPendingCount() };
+  seriesRun.running = true;
+  seriesRun.startedAt = Date.now();
+  const started = Date.now();
+  const summary = { authors: 0, series: 0, checked: 0, failed: 0, pending: 0 };
+  try {
+    for (const author of authorsNeedingSeries(limit)) {
+      if (Date.now() - started >= budgetMs) break;
+      try {
+        const result = await enrich(author.id, Math.max(5000, budgetMs - (Date.now() - started)));
+        summary.authors += 1;
+        summary.series += result?.series || 0;
+        summary.checked += result?.checked || 0;
+      } catch { summary.failed += 1; }
+    }
+  } finally {
+    seriesRun.running = false;
+    seriesRun.lastRunAt = now();
+  }
+  summary.pending = seriesPendingCount();
+  return summary;
 }
 
 /**
@@ -100,7 +197,7 @@ export async function repairSeries({ limit = BATCH, budgetMs = BUDGET_MS, resolv
       const result = await resolve(row.id).catch(() => null);
       if (!result || result.reason === 'lookup failed') {
         summary.failed += 1;
-        summary.remaining = Number(get('SELECT COUNT(*) AS n FROM books WHERE series_checked = 0 AND metadata_locked = 0')?.n || 0);
+        summary.remaining = seriesPendingCount();
         return summary;
       }
       summary.checked += 1;
@@ -108,7 +205,7 @@ export async function repairSeries({ limit = BATCH, budgetMs = BUDGET_MS, resolv
       if (Date.now() - started >= budgetMs) break;
     }
   }
-  summary.remaining = Number(get('SELECT COUNT(*) AS n FROM books WHERE series_checked = 0 AND metadata_locked = 0')?.n || 0);
+  summary.remaining = seriesPendingCount();
   return summary;
 }
 
@@ -117,8 +214,8 @@ export function startSeriesWorker() {
   const tick = () => {
     // A restore swaps the database file, so no worker may touch it mid-swap.
     if (backupState.running) return;
-    repairSeries()
-      .then((summary) => { if (summary.updated) console.log(`[series] filled in ${summary.updated}`); })
+    repairSeriesForAuthors()
+      .then((summary) => { if (summary.series) console.log(`[series] filled in ${summary.series}`); })
       .catch((err) => console.error('[series]', err.message));
   };
 
