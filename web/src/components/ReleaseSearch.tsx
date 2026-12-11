@@ -60,8 +60,13 @@ function indexerLabel(release: Release): string {
   return `${release.indexerName}${release.indexerType === 'prowlarr' ? ' (Prowlarr)' : ''}`;
 }
 
-/** Seeders and leechers for a torrent, a dash for anything else. */
-function peersOf(release: Release): string {
+/**
+ * How many people want this release: grabs when the indexer counts them, else
+ * seeders and leechers, else a dash.
+ */
+function demandOf(release: Release): string {
+  const grabs = Number(release.grabs) || 0;
+  if (grabs) return `${grabs} grab${grabs === 1 ? '' : 's'}`;
   const seeders = Number(release.seeders) || 0;
   if (!seeders) return '—';
   return `${seeders} / ${Number(release.leechers) || 0}`;
@@ -86,6 +91,7 @@ interface ReleaseGroup {
   size: number;
   seeders: number;
   leechers: number;
+  grabs: number;
   match: boolean;
 }
 
@@ -104,6 +110,7 @@ function groupReleases(releases: Release[], titleWords: string[], surname: strin
       existing.size = Math.max(existing.size, Number(release.size) || 0);
       existing.seeders = Math.max(existing.seeders, Number(release.seeders) || 0);
       existing.leechers = Math.max(existing.leechers, Number(release.leechers) || 0);
+      existing.grabs = Math.max(existing.grabs, Number(release.grabs) || 0);
       const language = languageLabel(release.language || '');
       if (language && !existing.languages.includes(language)) existing.languages.push(language);
       if (!existing.quality && release.quality) existing.quality = release.quality;
@@ -122,6 +129,7 @@ function groupReleases(releases: Release[], titleWords: string[], surname: strin
       size: Number(release.size) || 0,
       seeders: Number(release.seeders) || 0,
       leechers: Number(release.leechers) || 0,
+      grabs: Number(release.grabs) || 0,
       match: false,
     });
   }
@@ -247,7 +255,7 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
       case 'title': return group.title.toLowerCase();
       case 'indexer': return (group.sources[0] || '').toLowerCase();
       case 'size': return group.size;
-      case 'peers': return group.seeders;
+      case 'peers': return Math.max(group.grabs, group.seeders);
       case 'quality': return (group.quality || group.format || '').toLowerCase();
       default: return Number(group.match);
     }
@@ -323,7 +331,7 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
           </td>
           <td className="release-col-indexer" title={group.sources.join(', ')}>{indexerCell(group)}</td>
           <td className="release-col-size">{group.size ? formatBytes(group.size) : '—'}</td>
-          <td className="release-col-peers">{group.seeders ? `${group.seeders} / ${group.leechers}` : '—'}</td>
+          <td className="release-col-peers">{demandOf(group.best)}</td>
           <td className="release-col-lang">{group.languages.length ? group.languages.join(', ') : '—'}</td>
           <td className="release-col-quality">
             <div className="release-quality">
@@ -354,7 +362,7 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
                     <span className="release-source-name" title={release.title}>{cleanTitle(release.title)}</span>
                     <span className="release-source-indexer">{indexerLabel(release)}</span>
                     <span className="muted small">{release.size ? formatBytes(release.size) : '—'}</span>
-                    <span className="muted small">{peersOf(release)}</span>
+                    <span className="muted small">{demandOf(release)}</span>
                     <button
                       className="btn btn-sm"
                       disabled={grabbing === release.guid}
@@ -380,7 +388,7 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
           {sortHeader('title', 'Release', 'release-col-release')}
           {sortHeader('indexer', 'Indexer', 'release-col-indexer')}
           {sortHeader('size', 'Size', 'release-col-size')}
-          {sortHeader('peers', 'Peers', 'release-col-peers')}
+          {sortHeader('peers', 'Grabs / peers', 'release-col-peers')}
           <th className="release-col-lang">Languages</th>
           {sortHeader('quality', 'Quality', 'release-col-quality')}
           <th className="release-col-grab"><span className="release-sr">Grab</span></th>

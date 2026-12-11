@@ -158,6 +158,10 @@ api.get('/health', (_req, res) => {
     counts: {
       authors: get('SELECT COUNT(*) AS n FROM authors').n,
       books: get('SELECT COUNT(*) AS n FROM books').n,
+      // The sidebar counts what is on the shelf, not what the authors wrote: a
+      // book counts once a file is filed under it.
+      owned: get('SELECT COUNT(DISTINCT b.id) AS n FROM books b JOIN book_files f ON f.book_id = b.id').n,
+      audiobooks: get("SELECT COUNT(DISTINCT b.id) AS n FROM books b JOIN book_files f ON f.book_id = b.id WHERE b.media_type = 'audiobook'").n,
       files: get('SELECT COUNT(*) AS n FROM book_files').n,
       queued: get("SELECT COUNT(*) AS n FROM queue WHERE status IN ('queued','downloading')").n,
     },

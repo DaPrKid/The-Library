@@ -218,6 +218,9 @@ export async function searchProwlarr(indexer, query) {
       // The list shows these the way Prowlarr itself does: peers, language, quality.
       seeders: Number(item.seeders) || 0,
       leechers: Number(item.leechers) || 0,
+      // A usenet indexer has no peers but does count how often a release was
+      // taken, which answers the same question as seeders do.
+      grabs: Number(item.grabs) || 0,
       language: Array.isArray(item.languages)
         ? item.languages.map((entry) => entry?.name || entry).filter(Boolean).join(', ')
         : (item.language || ''),

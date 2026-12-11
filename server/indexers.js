@@ -200,6 +200,8 @@ export function parseNewznab(xml) {
     const size = Number(attr(block, 'size') || tag(block, 'size') || 0);
     const guid = tag(block, 'guid') || link;
     const seeders = Number(attr(block, 'seeders') || attr(block, 'seed') || tag(block, 'seeders') || 0);
+    const leechers = Number(attr(block, 'leechers') || attr(block, 'peers') || 0);
+    const grabs = Number(attr(block, 'grabs') || tag(block, 'grabs') || 0);
     return {
       title,
       size,
@@ -210,6 +212,8 @@ export function parseNewznab(xml) {
       category: tag(block, 'category'),
       // Extended Newznab/Torznab attributes; absent on plain RSS.
       seeders: Number.isFinite(seeders) ? seeders : 0,
+      leechers: Number.isFinite(leechers) ? leechers : 0,
+      grabs: Number.isFinite(grabs) ? grabs : 0,
       language: attr(block, 'language').toLowerCase(),
     };
   }).filter((r) => r.title && r.downloadUrl);

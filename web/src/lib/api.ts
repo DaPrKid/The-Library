@@ -141,6 +141,8 @@ export interface Release {
   indexerType?: string;
   seeders?: number;
   leechers?: number;
+  /** How often an indexer says the release was taken; usenet has no peers. */
+  grabs?: number;
   quality?: string;
   pubDate?: string | null;
 }

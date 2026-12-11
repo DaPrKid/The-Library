@@ -60,8 +60,8 @@ export default function App() {
 
         <div className="sidebar-footer">
           <div className="stat"><span className="stat-value">{counts?.authors ?? '—'}</span><span className="stat-label">authors</span></div>
-          <div className="stat"><span className="stat-value">{counts?.books ?? '—'}</span><span className="stat-label">books</span></div>
-          <div className="stat"><span className="stat-value">{counts?.files ?? '—'}</span><span className="stat-label">files</span></div>
+          <div className="stat"><span className="stat-value">{counts?.owned ?? '—'}</span><span className="stat-label">books</span></div>
+          <div className="stat"><span className="stat-value">{counts?.audiobooks ?? '—'}</span><span className="stat-label">audiobooks</span></div>
           <div className="account">
             <span className="account-name" title={username ?? ''}>{username ?? 'Signed in'}</span>
             <form method="post" action="/logout">
