@@ -138,6 +138,23 @@ async function qbtErrorReason(client, cookie, torrent) {
   const base = torrent.state === 'missingFiles'
     ? 'the files are missing on disk'
     : 'the download stopped with an error';
+  // qBittorrent writes the real reason to its log. A file error names the file
+  // and the system error, which is what a person needs to fix it.
+  try {
+    const res = await safeFetch(`${qbtBase(client)}/api/v2/log/main?last_known_id=-1`, { headers: { Cookie: cookie } });
+    if (res.ok) {
+      const entries = await res.json();
+      const name = String(torrent.name || '');
+      const hit = (Array.isArray(entries) ? entries : []).reverse()
+        .find((entry) => entry?.message && name && entry.message.includes(name));
+      if (hit) {
+        const reason = /Reason:\s*"([^"]+)"/.exec(hit.message)?.[1] || hit.message;
+        return `${base} — ${reason}`.slice(0, 300);
+      }
+    }
+  } catch {
+    // The tracker message below is still better than the state alone.
+  }
   try {
     const res = await safeFetch(
       `${qbtBase(client)}/api/v2/torrents/trackers?hash=${encodeURIComponent(torrent.hash)}`,
