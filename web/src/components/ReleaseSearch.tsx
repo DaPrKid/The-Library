@@ -327,6 +327,10 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
           <td className="release-col-lang">{group.languages.length ? group.languages.join(', ') : '—'}</td>
           <td className="release-col-quality">
             <span className="chip chip-accent">{(group.quality || group.format || 'other').toUpperCase()}</span>
+            {/* Retail or scan says nothing about the file type, so keep both. */}
+            {group.quality && group.format && (
+              <span className="muted small release-format">{group.format.toUpperCase()}</span>
+            )}
           </td>
           <td className="release-col-grab">
             <button
