@@ -179,3 +179,10 @@ test('one series keeps one name, whatever the printing wrote', async () => {
   assert.equal(cleanSeriesName('#Jennifer'), '');
   assert.equal(cleanSeriesName('Wicked Trilogy'), 'Wicked Trilogy');
 });
+
+test('a volume written in words becomes the series index', async () => {
+  const { cleanSeriesName } = await import('../server/metadata.js');
+  assert.equal(cleanSeriesName('A de Vincent'), 'de Vincent');
+  assert.equal(cleanSeriesName('A Song of Ice and Fire'), 'A Song of Ice and Fire');
+  assert.equal(cleanSeriesName('Dark Elements, Band 1'), 'Dark Elements, Band 1');
+});

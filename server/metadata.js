@@ -204,6 +204,9 @@ export function cleanSeriesName(value) {
   text = text.replace(/\s*\/\s.*$/, '');           // "Covenant / Jennifer L. Armentrout"
   text = text.replace(/[\s,;:.]+$/, '');           // "The Harbinger,"
   text = text.replace(/\s+(?:series|novels?|books?)$/i, ''); // "Covenant series"
+  // "A de Vincent" is the series "de Vincent"; a capitalised word after the
+  // article is part of the name ("A Song of Ice and Fire").
+  if (/^(?:A|An|a|an)\s+[a-z]/.test(text)) text = text.replace(/^(?:A|An|a|an)\s+/, '');
   return clean(text);
 }
 
@@ -226,7 +229,9 @@ const imprintKey = (name) => name.toLowerCase()
 function parseSeriesString(value) {
   let text = clean(value);
   if (!text) return null;
-  const numbered = /^(.*?)\s*(?:--|;|,|\s#)\s*(\d+(?:\.\d+)?)$/.exec(text);
+  const numbered = /^(.*?)\s*(?:--|;|,|\s#)\s*(\d+(?:\.\d+)?)$/.exec(text)
+    // "Dark Elements, Band 1" and "Earthsea Vol. 2" carry the volume in words.
+    || /^(.*?)[,\s]+(?:band|bd\.?|vol\.?|volume|book|tome|tomo|libro|part|teil)\.?\s*(\d+(?:\.\d+)?)$/i.exec(text);
   let seriesIndex = '';
   if (numbered) {
     text = numbered[1];

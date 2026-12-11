@@ -378,9 +378,21 @@ if (!get("SELECT value FROM settings WHERE key = 'seriesRecheck'")) {
 // Series names arrive from many printings, so one series is stored as
 // "Covenant", "Covenant series" and "Covenant / Jennifer L. Armentrout".
 // Tidying the stored names merges those groups instead of splitting them.
-for (const row of all("SELECT DISTINCT series FROM books WHERE series IS NOT NULL AND series <> ''")) {
-  const cleaned = cleanSeriesName(row.series);
-  if (cleaned !== row.series) run('UPDATE books SET series = ? WHERE series = ?', cleaned, row.series);
+const storedSeries = all("SELECT DISTINCT series FROM books WHERE series IS NOT NULL AND series <> ''")
+  .map((row) => row.series);
+const knownSeries = new Set(storedSeries.map((name) => cleanSeriesName(name).toLowerCase()));
+for (const raw of storedSeries) {
+  let target = cleanSeriesName(raw);
+  // "A Wicked Trilogy" is the same series as "Wicked Trilogy" when both exist.
+  const bare = target.replace(/^(?:a|an)\s+/i, '');
+  if (bare !== target && knownSeries.has(bare.toLowerCase())) target = bare;
+  // "Dark Elements, Band 1" is volume 1 of "Dark Elements".
+  const volume = /^(.*?)[,\s]+(?:band|bd\.?|vol\.?|volume|book|tome|tomo|libro|part|teil)\.?\s*(\d+(?:\.\d+)?)$/i.exec(target);
+  if (volume) {
+    run('UPDATE books SET series = ?, series_index = ? WHERE series = ?', volume[1], volume[2], raw);
+  } else if (target !== raw) {
+    run('UPDATE books SET series = ? WHERE series = ?', target, raw);
+  }
 }
 }
 migrate();
