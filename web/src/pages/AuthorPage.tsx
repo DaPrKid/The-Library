@@ -263,9 +263,11 @@ export default function AuthorPage() {
     setSeriesFilling(name);
     try {
       const res = await api.importSeries(name, data.name);
-      toast(res.added
-        ? `Found ${res.found} volume${res.found === 1 ? '' : 's'} — added ${res.added}`
-        : `Found ${res.found} volume${res.found === 1 ? '' : 's'} — all are in the library`, res.added ? 'success' : 'info');
+      const parts = [`Found ${res.found} volume${res.found === 1 ? '' : 's'}`];
+      if (res.added) parts.push(`added ${res.added}`);
+      if (res.updated) parts.push(`sorted ${res.updated} into the series`);
+      if (!res.added && !res.updated) parts.push('all are in the series already');
+      toast(parts.join(' — '), res.added || res.updated ? 'success' : 'info');
       reload();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setSeriesFilling(null); }

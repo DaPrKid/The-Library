@@ -694,7 +694,7 @@ export const api = {
       '/library/series/search', { method: 'POST', body: JSON.stringify({ name, author }) }
     ),
   importSeries: (name: string, author: string) =>
-    request<{ series: string; author: string; found: number; added: number; ids: number[] }>(
+    request<{ series: string; author: string; found: number; added: number; updated: number; ids: number[] }>(
       '/library/series/import', { method: 'POST', body: JSON.stringify({ name, author }) }
     ),
   matchCandidates: (id: number, q?: string) =>

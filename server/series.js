@@ -109,13 +109,26 @@ export async function importSeriesWorks(seriesName, authorName = '') {
   if (!author) throw Object.assign(new Error('Author not found'), { status: 404 });
 
   const works = await fetchSeriesWorks(name, author.name);
-  const known = new Set(all('SELECT title FROM books WHERE author_id = ?', author.id)
-    .map((row) => normTitle(row.title)));
+  // The author's bibliography usually holds the volume already, without a
+  // series: that row is sorted into the series instead of being added twice.
+  const existing = new Map(all('SELECT id, title, series FROM books WHERE author_id = ?', author.id)
+    .map((row) => [normTitle(row.title), row]));
+  const known = new Set(existing.keys());
   const added = [];
+  let updated = 0;
 
   for (const work of works) {
     const key = normTitle(work.title);
-    if (!key || known.has(key)) continue;
+    if (!key) continue;
+    const book = existing.get(key);
+    if (book) {
+      if (!String(book.series || '').trim()) {
+        run('UPDATE books SET series = ?, series_index = ?, series_checked = 1, series_checked_at = ? WHERE id = ?',
+          name, work.index || '', now(), book.id);
+        updated += 1;
+      }
+      continue;
+    }
     const foreignId = work.workKey
       ? work.workKey.replace(/^\/works\//, '')
       : `series-${key.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`;
@@ -138,8 +151,9 @@ export async function importSeriesWorks(seriesName, authorName = '') {
   }
 
   if (added.length) queueMetadata(added);
-  logEvent('seriesFilled', name, `Found ${works.length} volume${works.length === 1 ? '' : 's'}, added ${added.length}`);
-  return { series: name, author: author.name, found: works.length, added: added.length, ids: added };
+  logEvent('seriesFilled', name,
+    `Found ${works.length} volume${works.length === 1 ? '' : 's'}, added ${added.length}, sorted ${updated}`);
+  return { series: name, author: author.name, found: works.length, added: added.length, updated, ids: added };
 }
 
 /** The condition that marks a book whose series is unknown or stale. */
