@@ -209,19 +209,33 @@ export async function repairSeries({ limit = BATCH, budgetMs = BUDGET_MS, resolv
   return summary;
 }
 
-/** Runs shortly after startup and then on a slow tick. */
+/**
+ * Runs shortly after startup, then keeps going while there is work left: a
+ * library of a few hundred unsorted books drains in minutes instead of waiting
+ * half an hour between small passes.
+ */
 export function startSeriesWorker() {
-  const tick = () => {
+  const NEXT_MS = Number(process.env.SERIES_NEXT_MS || 15000);
+  let timer;
+
+  const tick = async () => {
     // A restore swaps the database file, so no worker may touch it mid-swap.
-    if (backupState.running) return;
-    repairSeriesForAuthors()
-      .then((summary) => { if (summary.series) console.log(`[series] filled in ${summary.series}`); })
-      .catch((err) => console.error('[series]', err.message));
+    if (backupState.running) {
+      timer = setTimeout(tick, CHECK_MS);
+      timer.unref?.();
+      return;
+    }
+    const summary = await repairSeriesForAuthors().catch((err) => {
+      console.error('[series]', err.message);
+      return null;
+    });
+    if (summary?.series) console.log(`[series] filled in ${summary.series}`);
+    const more = summary && !summary.skipped && summary.checked > 0 && summary.pending > 0;
+    timer = setTimeout(tick, more ? NEXT_MS : CHECK_MS);
+    timer.unref?.();
   };
 
-  const timer = setInterval(tick, CHECK_MS);
+  timer = setTimeout(tick, START_DELAY_MS);
   timer.unref?.();
-  const kickoff = setTimeout(tick, START_DELAY_MS);
-  kickoff.unref?.();
   return timer;
 }

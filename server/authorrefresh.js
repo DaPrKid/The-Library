@@ -118,7 +118,10 @@ export async function enrichSeries(authorId, budgetMs = Number(process.env.SERIE
       const book = queue.shift();
       const details = await getWorkDetails(book.foreign_id);
       if (!details) {
+        // Nothing upstream answered, so the book is parked until the monthly
+        // revisit; it still counts as work done, or the pass would stop here.
         run('UPDATE books SET series_checked = 1, series_checked_at = ? WHERE id = ?', now(), book.id);
+        checked += 1;
         continue;
       }
       // The work record has the series once someone filled it in; when it does
