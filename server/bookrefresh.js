@@ -5,6 +5,7 @@ import { getWorkDetails, getWorkEdition, findWorkKey, seriesFromEditions } from 
 import { wikidataCatalogue, normTitle } from './sources.js';
 import { googleBooksFill } from './authorrefresh.js';
 import { embedBookMetadata } from './embed.js';
+import { readEpubMetadata } from './epub.js';
 
 const bookWithFile = `
   SELECT b.*, a.name AS author_name,
@@ -73,6 +74,23 @@ export async function refreshBook(bookId) {
       info.series = printing.series;
       info.seriesIndex = printing.seriesIndex || '';
       info.seriesRef = '';
+    }
+  }
+
+  // Open Library leaves the description out of many works. The file itself
+  // often carries one, so a book on the shelf is never blank while its own EPUB
+  // knows what it is.
+  if ((!info.overview || !info.series) && book.file_path && /\.epub$/i.test(book.file_path)) {
+    try {
+      const embedded = readEpubMetadata(book.file_path);
+      if (!info.overview && embedded?.description) info.overview = embedded.description;
+      if (!info.series && embedded?.series) {
+        info.series = embedded.series;
+        info.seriesIndex = embedded.seriesIndex || '';
+        info.seriesRef = '';
+      }
+    } catch {
+      // A stubborn or DRM-protected file is not a refresh failure.
     }
   }
 
