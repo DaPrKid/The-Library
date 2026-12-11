@@ -169,3 +169,13 @@ test('the series pass covers every author that has a gap', async () => {
   assert.equal(summary.authors, asked.length);
   assert.equal(new Set(asked).size, asked.length, 'an author is asked once per pass');
 });
+
+test('one series keeps one name, whatever the printing wrote', async () => {
+  const { cleanSeriesName } = await import('../server/metadata.js');
+  assert.equal(cleanSeriesName('Covenant'), 'Covenant');
+  assert.equal(cleanSeriesName('Covenant series'), 'Covenant');
+  assert.equal(cleanSeriesName('Covenant / Jennifer L. Armentrout'), 'Covenant');
+  assert.equal(cleanSeriesName('The Harbinger,'), 'The Harbinger');
+  assert.equal(cleanSeriesName('#Jennifer'), '');
+  assert.equal(cleanSeriesName('Wicked Trilogy'), 'Wicked Trilogy');
+});

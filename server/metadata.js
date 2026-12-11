@@ -193,6 +193,20 @@ function numberInTitle(title) {
   return match ? match[1] : '';
 }
 
+/**
+ * One printing's series line, tidied. Printings write the same series as
+ * "Covenant", "Covenant series" and "Covenant / Jennifer L. Armentrout", and a
+ * stray "#Jennifer" is a tag, not a series. A tidy name keeps one group.
+ */
+export function cleanSeriesName(value) {
+  let text = clean(value);
+  if (!text || text.startsWith('#')) return '';
+  text = text.replace(/\s*\/\s.*$/, '');           // "Covenant / Jennifer L. Armentrout"
+  text = text.replace(/[\s,;:.]+$/, '');           // "The Harbinger,"
+  text = text.replace(/\s+(?:series|novels?|books?)$/i, ''); // "Covenant series"
+  return clean(text);
+}
+
 // Printings sometimes write an imprint or a format where a series belongs.
 const IMPRINT = /\b(book club|paperback|hardcover|library binding|large print|edition)\b/i;
 const IMPRINT_NAMES = new Set([
@@ -215,9 +229,10 @@ function parseSeriesString(value) {
   const numbered = /^(.*?)\s*(?:--|;|,|\s#)\s*(\d+(?:\.\d+)?)$/.exec(text);
   let seriesIndex = '';
   if (numbered) {
-    text = clean(numbered[1]);
+    text = numbered[1];
     seriesIndex = numbered[2];
   }
+  text = cleanSeriesName(text);
   if (!text || IMPRINT.test(text)) return null;
   // "A … book", "An Ace book" and "Del Rey" name a printing, not a story.
   if (/^(a|an)\s+\S+\s+books?$/i.test(text)) return null;

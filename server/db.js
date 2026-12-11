@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hashPassword } from './passwords.js';
+import { cleanSeriesName } from './metadata.js';
 
 const DATA_DIR = path.resolve(process.env.DATA_DIR || 'data');
 const LIBRARY_DIR = path.resolve(process.env.LIBRARY_PATH || path.join(DATA_DIR, 'library'));
@@ -365,6 +366,14 @@ CREATE TABLE IF NOT EXISTS review_queue (
 
 // `grabDelay` was stored and editable but read by nothing; it is gone for good.
 db.exec("DELETE FROM settings WHERE key = 'grabDelay'");
+
+// Series names arrive from many printings, so one series is stored as
+// "Covenant", "Covenant series" and "Covenant / Jennifer L. Armentrout".
+// Tidying the stored names merges those groups instead of splitting them.
+for (const row of all("SELECT DISTINCT series FROM books WHERE series IS NOT NULL AND series <> ''")) {
+  const cleaned = cleanSeriesName(row.series);
+  if (cleaned !== row.series) run('UPDATE books SET series = ? WHERE series = ?', cleaned, row.series);
+}
 }
 migrate();
 
