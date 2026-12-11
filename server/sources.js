@@ -6,6 +6,8 @@
 //   * Wikipedia — author biographies and portraits (no key needed).
 //   * Google      Books — descriptions and covers, only when an API key is set
 //                 (the anonymous quota is not usable any more).
+import { getSettings } from './db.js';
+
 const UA = 'Shelfarr/1.3 (+https://github.com/DaPrKid/The-Library)';
 const TIMEOUT = Number(process.env.SOURCE_TIMEOUT || 15000);
 const WIKIDATA = 'https://www.wikidata.org';
@@ -128,12 +130,21 @@ export async function wikidataCatalogue(authorName) {
 
 // ---------------- Google Books: descriptions and covers (optional) ----------------
 
+/**
+ * The Google Books key. The Settings field wins, so the key survives a container
+ * recreate; the environment variable stays as a fallback for older installs.
+ */
+export function googleBooksApiKey() {
+  const stored = String(getSettings().googleBooksKey || '').trim();
+  return stored || String(process.env.GOOGLE_BOOKS_KEY || '').trim();
+}
+
 /** True when a Google Books key is configured; without one the API is useless. */
-export const googleBooksEnabled = () => !!process.env.GOOGLE_BOOKS_KEY;
+export const googleBooksEnabled = () => !!googleBooksApiKey();
 
 /** Description and cover for a title, or null (also null when no key is set). */
 export async function googleBookInfo(title, authorName = '') {
-  const key = process.env.GOOGLE_BOOKS_KEY;
+  const key = googleBooksApiKey();
   if (!key || !clean(title)) return null;
   const q = `intitle:${clean(title)}${authorName ? ` inauthor:${clean(authorName)}` : ''}`;
   const url = `${GOOGLE_BOOKS}?q=${encodeURIComponent(q)}&maxResults=5&key=${encodeURIComponent(key)}`;

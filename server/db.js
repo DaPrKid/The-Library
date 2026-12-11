@@ -484,6 +484,7 @@ const DEFAULTS = {
   lastBackupAt: '',
   prowlarrUrl: '',
   prowlarrApiKey: '',
+  googleBooksKey: '',
 };
 
 export function getSettings() {

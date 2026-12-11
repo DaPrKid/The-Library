@@ -78,6 +78,8 @@ function GeneralSettings() {
   const apiKey = useApi(() => api.apiKey(), []);
   const [copying, setCopying] = useState(false);
   const [rotating, setRotating] = useState(false);
+  // Typed in a separate field: the saved key is never sent back to the browser.
+  const [googleKey, setGoogleKey] = useState('');
 
   useEffect(() => { if (data) setForm(data); }, [data]);
 
@@ -150,7 +152,8 @@ function GeneralSettings() {
     event.preventDefault();
     setSaving(true);
     try {
-      await api.updateSettings(form);
+      await api.updateSettings({ ...form, ...(googleKey.trim() ? { googleBooksKey: googleKey.trim() } : {}) });
+      setGoogleKey('');
       toast('Settings saved', 'success');
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setSaving(false); }
@@ -206,6 +209,26 @@ function GeneralSettings() {
           </small>
         </label>
         </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-title">
+          <h2>Metadata sources</h2>
+          <p className="muted small">
+            Open Library and Wikidata need no key. Google Books adds descriptions and covers for books
+the other sources cannot describe.
+          </p>
+        </div>
+        <label className="field field-full">
+          <span>Google Books API key</span>
+          <input className="input" type="password" autoComplete="off" value={googleKey}
+            onChange={(e) => setGoogleKey(e.target.value)}
+            placeholder={form.googleBooksKey === '********' ? 'Saved — leave empty to keep it' : 'Paste a key'} />
+          <small className="muted">
+            Stored in the database, so it stays when the container is recreated. Get a key in the Google Cloud
+            Console with the Books API turned on.
+          </small>
+        </label>
       </section>
 
       <section className="panel">

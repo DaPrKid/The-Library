@@ -384,6 +384,7 @@ export interface Settings {
   lastBackupAt?: string;
   prowlarrUrl: string;
   prowlarrApiKey: string;
+  googleBooksKey: string;
   dataFolder?: string;
 }
 

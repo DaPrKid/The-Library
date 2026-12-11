@@ -1102,6 +1102,7 @@ function getSettingsView() {
     ...settings,
     smtpPass: settings.smtpPass ? '********' : '',
     prowlarrApiKey: settings.prowlarrApiKey ? '********' : '',
+    googleBooksKey: settings.googleBooksKey ? '********' : '',
     dataFolder: paths.data,
   };
 }
@@ -1115,12 +1116,13 @@ api.put('/settings', adminOnly, (req, res) => {
     'autoSearchInterval', 'autoSearchRetryHours', 'refreshIntervalHours', 'cutoffFormat', 'notifyWebhook', 'notifyEmail',
     'smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'kindleEmail',
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',
-    'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey'];
+    'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey', 'googleBooksKey'];
   const patch = {};
   for (const key of allowed) if (req.body[key] !== undefined) patch[key] = req.body[key];
   // The masked values the UI sends back must not replace the stored secrets.
   if (patch.smtpPass === '********') delete patch.smtpPass;
   if (patch.prowlarrApiKey === '********') delete patch.prowlarrApiKey;
+  if (patch.googleBooksKey === '********') delete patch.googleBooksKey;
   setSettings(patch);
   res.json(getSettingsView());
 });
