@@ -367,6 +367,14 @@ CREATE TABLE IF NOT EXISTS review_queue (
 // `grabDelay` was stored and editable but read by nothing; it is gone for good.
 db.exec("DELETE FROM settings WHERE key = 'grabDelay'");
 
+// The first series pass asked only the work record, which often has no series,
+// so books were marked done with nothing. Ask those once more: the printings
+// usually know. The flag keeps this from repeating on every boot.
+if (!get("SELECT value FROM settings WHERE key = 'seriesRecheck'")) {
+  run("UPDATE books SET series_checked = 0 WHERE series_checked = 1 AND TRIM(COALESCE(series, '')) = ''");
+  run("INSERT INTO settings(key, value) VALUES('seriesRecheck', ?)", now());
+}
+
 // Series names arrive from many printings, so one series is stored as
 // "Covenant", "Covenant series" and "Covenant / Jennifer L. Armentrout".
 // Tidying the stored names merges those groups instead of splitting them.
