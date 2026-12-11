@@ -59,12 +59,14 @@ export function ToastHost() {
 }
 
 // ---------------- shared UI ----------------
-export function Modal({ title, onClose, children, footer, wide }: {
+export function Modal({ title, onClose, children, footer, wide, tall }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  /** Takes the height of the screen, for a dialog with a long list in it. */
+  tall?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   // The parent re-creates onClose on every render; the effect must not restart
@@ -89,7 +91,7 @@ export function Modal({ title, onClose, children, footer, wide }: {
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={panel} tabIndex={-1} className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={panel} tabIndex={-1} className={`modal ${wide ? 'modal-wide' : ''} ${tall ? 'modal-tall' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <header className="modal-header">
           <h2>{title}</h2>
           <button className="icon-btn" onClick={onClose} aria-label="Close">×</button>

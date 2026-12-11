@@ -18,6 +18,10 @@ export default function Library() {
   const [searching, setSearching] = useState<Book | null>(null);
   const [importing, setImporting] = useState(false);
   const [reviewing, setReviewing] = useState(false);
+  // Mass edit: pick several books on the shelf, then change or remove them at once.
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<number[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const review = useApi(() => api.reviewQueue(), []);
 
   const filteredAuthors = useMemo(() => {
@@ -44,6 +48,48 @@ export default function Library() {
 
   const refresh = () => { authors.reload(); books.reload(); };
 
+  const marked = new Set(selected);
+
+  const toggleSelected = (id: number) => setSelected((prev) =>
+    prev.includes(id) ? prev.filter((entry) => entry !== id) : [...prev, id]);
+
+  const startSelecting = () => {
+    setSelecting(!selecting);
+    setSelected([]);
+  };
+
+  /** Monitor or unmonitor every picked book in one request. */
+  const bulkMonitor = async (monitored: boolean) => {
+    if (!selected.length) return;
+    setBulkBusy(true);
+    try {
+      const res = await api.monitorBooks(selected, monitored);
+      toast(`${res.updated} book${res.updated === 1 ? '' : 's'} now ${monitored ? 'monitored' : 'unmonitored'}`, 'success');
+      setSelected([]);
+      setSelecting(false);
+      refresh();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBulkBusy(false); }
+  };
+
+  const bulkRemove = async () => {
+    if (!selected.length) return;
+    if (!confirm(`Remove ${selected.length} book${selected.length === 1 ? '' : 's'} from the library?`)) return;
+    // Two questions, so the second Cancel keeps the files instead of deleting them.
+    const deleteFiles = confirm(
+      `Also delete the file${selected.length === 1 ? '' : 's'} from disk?\n\nOK = delete the file${selected.length === 1 ? '' : 's'}.\nCancel = keep the file${selected.length === 1 ? '' : 's'}.`
+    );
+    setBulkBusy(true);
+    try {
+      const res = await api.removeBooks(selected, deleteFiles);
+      toast(`Removed ${res.removed} book${res.removed === 1 ? '' : 's'}`, 'success');
+      setSelected([]);
+      setSelecting(false);
+      refresh();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBulkBusy(false); }
+  };
+
   const stats = useMemo(() => ({
     books: shelf.length,
     available: shelf.filter((b) => b.hasFile).length,
@@ -59,6 +105,12 @@ export default function Library() {
         </div>
         <div className="page-actions">
           <input className="input input-search" placeholder="Filter library" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          {tab === 'books' && (
+            <button className={selecting ? 'btn btn-primary' : 'btn'} onClick={startSelecting}
+              title="Pick several books to change or remove them at once">
+              {selecting ? 'Done' : 'Select'}
+            </button>
+          )}
           <button className="btn" onClick={() => setImporting(true)}>Manual import</button>
           <button className="btn" onClick={() => setAddingBook(true)}>+ Add book</button>
           <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add author</button>
@@ -76,9 +128,27 @@ export default function Library() {
       )}
 
       <div className="tabs">
-        <button className={tab === 'authors' ? 'tab active' : 'tab'} onClick={() => setTab('authors')}>Authors</button>
+        <button className={tab === 'authors' ? 'tab active' : 'tab'}
+          onClick={() => { setTab('authors'); setSelecting(false); setSelected([]); }}>Authors</button>
         <button className={tab === 'books' ? 'tab active' : 'tab'} onClick={() => setTab('books')}>Books</button>
       </div>
+
+      {tab === 'books' && selecting && (
+        <div className="bulk-bar">
+          <strong>{selected.length} selected</strong>
+          <button className="btn btn-xs" disabled={selected.length === filteredBooks.length}
+            onClick={() => setSelected(filteredBooks.map((book) => book.id))}>Select all</button>
+          <button className="btn btn-xs" disabled={!selected.length} onClick={() => setSelected([])}>Clear</button>
+          <div className="bulk-actions">
+            <button className="btn btn-sm" disabled={!selected.length || bulkBusy}
+              onClick={() => bulkMonitor(true)}>Monitor</button>
+            <button className="btn btn-sm" disabled={!selected.length || bulkBusy}
+              onClick={() => bulkMonitor(false)}>Unmonitor</button>
+            <button className="btn btn-sm btn-danger-ghost" disabled={!selected.length || bulkBusy}
+              onClick={bulkRemove}>Remove</button>
+          </div>
+        </div>
+      )}
 
       {(authors.loading || books.loading) && <Loading />}
       {(authors.error || books.error) && <div className="alert alert-error">{authors.error || books.error}</div>}
@@ -102,20 +172,32 @@ export default function Library() {
         ) : (
           <div className="book-grid">
             {filteredBooks.map((book) => (
-              <div key={book.id} className="book-card">
-                <Link to={`/book/${book.id}`} className="book-card-cover">
-                  <Cover url={book.cover_url} title={book.title} />
-                </Link>
+              <div key={book.id}
+                className={`book-card${selecting ? ' is-selecting' : ''}${marked.has(book.id) ? ' is-selected' : ''}`}
+                onClick={selecting ? () => toggleSelected(book.id) : undefined}>
+                {selecting ? (
+                  <div className="book-card-cover is-selecting">
+                    <Cover url={book.cover_url} title={book.title} />
+                    <input type="checkbox" className="select-box" checked={marked.has(book.id)} readOnly
+                      aria-label={`Select ${book.title}`} />
+                  </div>
+                ) : (
+                  <Link to={`/book/${book.id}`} className="book-card-cover">
+                    <Cover url={book.cover_url} title={book.title} />
+                  </Link>
+                )}
                 <div className="book-meta">
-                  <Link to={`/book/${book.id}`} className="book-title" title={book.title}>{book.title}</Link>
+                  {selecting
+                    ? <span className="book-title" title={book.title}>{book.title}</span>
+                    : <Link to={`/book/${book.id}`} className="book-title" title={book.title}>{book.title}</Link>}
                   <div className="muted small">{book.author_name}{book.release_date ? ` · ${yearOf(book.release_date)}` : ''}</div>
                   <div className="book-footer">
                     <StatusBadge status={book.status} />
-                    {book.hasFile ? (
+                    {!selecting && (book.hasFile ? (
                       <a className="btn btn-xs" href={`/api/books/${book.id}/file`}>Download</a>
                     ) : (
                       <button className="btn btn-xs" onClick={() => setSearching(book)}>Search</button>
-                    )}
+                    ))}
                   </div>
                 </div>
               </div>

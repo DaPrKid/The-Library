@@ -10,7 +10,6 @@ export default function BookPage() {
   const navigate = useNavigate();
   const { data, error, loading, reload } = useApi(() => api.book(id!), [id]);
   const [searching, setSearching] = useState(false);
-  const [editing, setEditing] = useState(false);
   const [matching, setMatching] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -111,7 +110,6 @@ export default function BookPage() {
           </div>
           <div className="book-detail-actions">
             <button className="btn btn-sm" onClick={() => setSearching(true)}>Search releases</button>
-            <button className="btn btn-sm" onClick={() => setEditing(true)}>Edit details</button>
             <button className="btn btn-sm btn-ghost" onClick={() => setMatching(true)}>Fix match</button>
             <button className="btn btn-sm btn-ghost" onClick={fetchDetails} disabled={busy}>Refresh</button>
             {data.hasFile && (
@@ -170,7 +168,6 @@ export default function BookPage() {
         <ReleaseSearch bookId={data.id} bookTitle={data.title}
           onClose={() => { setSearching(false); reload(); }} />
       )}
-      {editing && <EditBookModal book={data} onClose={() => setEditing(false)} onSaved={reload} />}
       {matching && <MatchModal book={data} onClose={() => setMatching(false)} onMatched={reload} />}
     </div>
   );
@@ -239,90 +236,6 @@ function MatchModal({ book, onClose, onMatched }: { book: Book; onClose: () => v
   );
 }
 
-function EditBookModal({ book, onClose, onSaved }: { book: Book; onClose: () => void; onSaved: () => void }) {
-  const [form, setForm] = useState({
-    title: book.title || '',
-    series: book.series || '',
-    series_index: book.series_index || '',
-    release_date: book.release_date ? book.release_date.slice(0, 10) : '',
-    publisher: book.publisher || '',
-    page_count: book.page_count ? String(book.page_count) : '',
-    isbn: book.isbn || '',
-    language: book.language || '',
-    // The remote jacket, not the local cache path, is what belongs in the field.
-    cover_url: book.cover_source_url || book.cover_url || '',
-    overview: book.overview || '',
-    metadata_locked: !!book.metadata_locked,
-  });
-  const [saving, setSaving] = useState(false);
-
-  const set = (key: keyof typeof form) => (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-    setForm({ ...form, [key]: event.target.value });
-
-  const save = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      await api.updateBook(book.id, { ...form, page_count: form.page_count || null });
-      toast('Book updated, and its file rewritten to match', 'success');
-      onSaved();
-      onClose();
-    } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setSaving(false); }
-  };
-
-  return (
-    <Modal title="Edit details" onClose={onClose} wide
-      footer={<>
-        <button className="btn" type="button" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" form="book-edit" type="submit" disabled={saving}>
-          {saving ? 'Saving…' : 'Save'}
-        </button>
-      </>}>
-      <form id="book-edit" className="form-grid" onSubmit={save}>
-        <label className="field field-full"><span>Title</span>
-          <input className="input" required value={form.title} onChange={set('title')} />
-        </label>
-        <label className="field"><span>Series</span>
-          <input className="input" value={form.series} onChange={set('series')} placeholder="optional" />
-        </label>
-        <label className="field"><span>Series number</span>
-          <input className="input" value={form.series_index} onChange={set('series_index')} placeholder="1" />
-        </label>
-        <label className="field"><span>Publication date</span>
-          <input className="input" type="date" value={form.release_date.slice(0, 10)} onChange={set('release_date')} />
-        </label>
-        <label className="field"><span>Publisher</span>
-          <input className="input" value={form.publisher} onChange={set('publisher')} />
-        </label>
-        <label className="field"><span>Pages</span>
-          <input className="input" type="number" min={1} value={form.page_count} onChange={set('page_count')} />
-        </label>
-        <label className="field"><span>ISBN</span>
-          <input className="input" value={form.isbn} onChange={set('isbn')} placeholder="978…" />
-        </label>
-        <label className="field"><span>Language</span>
-          <input className="input" value={form.language} onChange={set('language')} placeholder="en" />
-        </label>
-        <label className="field field-full"><span>Cover URL</span>
-          <input className="input" value={form.cover_url} onChange={set('cover_url')} />
-        </label>
-        <label className="field field-full"><span>Description</span>
-          <textarea className="input" rows={5} value={form.overview} onChange={set('overview')} />
-        </label>
-        <label className="field checkline field-full">
-          <input type="checkbox" checked={form.metadata_locked}
-            onChange={(e) => setForm({ ...form, metadata_locked: e.target.checked })} />
-          <span>Protect these edits from automatic refreshes</span>
-        </label>
-        <p className="muted small field-full">
-          Saving rewrites the metadata inside the book’s file, so the reader shows what the library shows.
-        </p>
-      </form>
-    </Modal>
-  );
-}
-
 /**
  * The series this book belongs to, with the other volumes on the shelf, so the
  * page answers "what else is in this series" without leaving for the author.
@@ -349,8 +262,7 @@ function SeriesPanel({ book }: { book: Book }) {
       <section className="panel">
         <h2>Series</h2>
         <p className="muted small">
-          Shelfarr has no series for this book yet. <strong>Refresh</strong> looks it up from Open Library;
-          <strong> Edit details</strong> sets it by hand.
+          Shelfarr has no series for this book yet. <strong>Refresh</strong> looks it up from Open Library.
         </p>
       </section>
     );

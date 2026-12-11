@@ -63,6 +63,7 @@ export default function AuthorPage() {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [seriesBusy, setSeriesBusy] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchingAll, setSearchingAll] = useState(false);
   const [metaPending, setMetaPending] = useState(0);
   const sawPending = useRef(false);
 
@@ -149,6 +150,21 @@ export default function AuthorPage() {
       reload();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(false); }
+  };
+
+  /** Search every monitored, missing book of this author in one go. */
+  const searchMonitored = async () => {
+    if (!data) return;
+    setSearchingAll(true);
+    try {
+      const res = await api.searchAuthor(data.id);
+      if (res.skipped) toast(res.skipped, 'info');
+      else if (!res.searched) toast('No monitored book is missing — nothing to search', 'info');
+      else toast(`Searched ${res.searched} monitored book${res.searched === 1 ? '' : 's'} — grabbed ${res.grabbed}`,
+        res.grabbed ? 'success' : 'info');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSearchingAll(false); }
   };
 
   const removeAuthor = async () => {
@@ -294,6 +310,10 @@ export default function AuthorPage() {
             <span className="small">{data.monitored ? 'Monitored' : 'Unmonitored'}</span>
           </label>
           <div className="header-buttons">
+            <button className="btn btn-sm" onClick={searchMonitored} disabled={searchingAll}
+              title="Search every monitored book of this author that is not on the shelf yet">
+              {searchingAll ? 'Searching…' : 'Search monitored'}
+            </button>
             <button className="btn btn-sm" onClick={() => setSettingsOpen(true)} title="How much of this bibliography is wanted, and where it is filed">
               Settings
             </button>

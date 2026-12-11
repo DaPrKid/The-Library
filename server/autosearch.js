@@ -45,7 +45,7 @@ function rememberReason(bookId, reason) {
  * Search up to `limit` missing monitored books and grab the best allowed release.
  * `force` lets a manual "run now" ignore the enabled setting.
  */
-export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
+export async function runAutoSearch({ limit = BATCH, force = false, authorId = null } = {}) {
   if (autoSearchState.running) return emptyResult({ skipped: 'An automatic search is already running' });
 
   const settings = getSettings();
@@ -57,6 +57,9 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
   const startedAt = now();
   const retryHours = Math.max(1, Number(settings.autoSearchRetryHours) || DEFAULT_RETRY_HOURS);
   const since = new Date(Date.now() - retryHours * 3600_000).toISOString();
+  // One author's books are asked for on purpose, so the retry window that keeps
+  // the scheduler patient does not apply to them.
+  const author = Number(authorId) > 0 ? Number(authorId) : null;
   const summary = emptyResult();
 
   try {
@@ -73,9 +76,9 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
          AND (NOT EXISTS (SELECT 1 FROM book_files f2 WHERE f2.book_id = b.id) OR b.status = 'available')
          AND b.status IN ('wanted', 'missing', 'available')
          AND NOT EXISTS (SELECT 1 FROM queue q WHERE q.book_id = b.id AND q.status IN ('queued', 'downloading'))
-         AND (b.last_search_at IS NULL OR b.last_search_at < ?)
+         ${author ? 'AND b.author_id = ?' : 'AND (b.last_search_at IS NULL OR b.last_search_at < ?)'}
        ORDER BY COALESCE(b.last_search_at, '') ASC, b.id ASC`,
-      since
+      ...(author ? [author] : [since])
     );
 
     // A book that already has a file is only worth searching again when its own

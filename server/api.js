@@ -569,6 +569,31 @@ api.post('/books/monitor', adminOnly, (req, res) => {
   res.json({ ids, monitored, updated: ids.length });
 });
 
+/** Remove many books in one request; their files only when asked. */
+api.post('/books/remove', adminOnly, wrap(async (req, res) => {
+  const ids = Array.isArray(req.body?.ids)
+    ? req.body.ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)
+    : [];
+  if (!ids.length) return res.status(400).json({ error: 'No books selected' });
+  const deleteFiles = req.body?.deleteFiles === true;
+  const root = getSettings().rootFolder;
+  let removed = 0;
+  for (const id of ids) {
+    const book = get('SELECT * FROM books WHERE id = ?', id);
+    if (!book) continue;
+    const files = all('SELECT * FROM book_files WHERE book_id = ?', book.id);
+    run('DELETE FROM books WHERE id = ?', book.id);
+    removed += 1;
+    if (!deleteFiles) continue;
+    for (const file of files) {
+      try { fs.rmSync(file.path, { force: true }); } catch { /* already gone */ }
+      await pruneEmptyDirs(path.dirname(file.path), root);
+    }
+  }
+  logEvent('booksRemoved', null, `Removed ${removed} book${removed === 1 ? '' : 's'} in bulk`, null);
+  res.json({ ok: true, removed });
+}));
+
 api.delete('/books/:id', adminOnly, wrap(async (req, res) => {
   const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
@@ -1068,6 +1093,14 @@ api.post('/automation/refresh-authors', adminOnly, wrap(async (_req, res) => {
 api.post('/automation/search', adminOnly, wrap(async (req, res) => {
   const limit = Math.min(Math.max(asInt(req.body?.limit) || 5, 1), 50);
   res.json(await runAutoSearch({ limit, force: true }));
+}));
+
+/** Search every monitored, missing book of one author, on demand. */
+api.post('/authors/:id/search', adminOnly, wrap(async (req, res) => {
+  const author = get('SELECT id, name FROM authors WHERE id = ?', req.params.id);
+  if (!author) return res.status(404).json({ error: 'Author not found' });
+  const limit = Math.min(Math.max(asInt(req.body?.limit) || 50, 1), 50);
+  res.json(await runAutoSearch({ limit, force: true, authorId: author.id }));
 }));
 
 // ---------------- system ----------------

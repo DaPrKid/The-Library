@@ -609,6 +609,8 @@ export const api = {
     request<{ ok: boolean; added: number; key?: string; seriesGrouped?: number; seriesPending?: number; author: Author }>(
       `/authors/${id}/refresh`, { method: 'POST' }
     ),
+  searchAuthor: (id: number, limit = 50) =>
+    request<AutoSearchResult>(`/authors/${id}/search`, { method: 'POST', body: JSON.stringify({ limit }) }),
   deleteAuthor: (id: number, deleteFiles: boolean) =>
     request<{ ok: boolean }>(`/authors/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
 
@@ -634,6 +636,10 @@ export const api = {
     request<{ ids: number[]; monitored: boolean; updated: number }>(
       '/books/monitor', { method: 'POST', body: JSON.stringify({ ids, monitored }) }
     ),
+  removeBooks: (ids: number[], deleteFiles = false) =>
+    request<{ ok: boolean; removed: number }>('/books/remove', {
+      method: 'POST', body: JSON.stringify({ ids, deleteFiles }),
+    }),
   refreshBook: (id: number) => request<Book>(`/books/${id}/refresh`, { method: 'POST' }),
   deleteBookFile: (id: number, fileId?: number) =>
     request<{ ok: boolean }>(`/books/${id}/file${fileId ? `?fileId=${fileId}` : ''}`, { method: 'DELETE' }),
