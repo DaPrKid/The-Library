@@ -66,6 +66,30 @@ export function releaseQuality(release = {}) {
   return score;
 }
 
+const LANGUAGE_TAGS = [
+  ['eng', 'English'], ['english', 'English'], ['ger', 'German'], ['german', 'German'], ['deutsch', 'German'],
+  ['fre', 'French'], ['french', 'French'], ['spa', 'Spanish'], ['spanish', 'Spanish'], ['ita', 'Italian'],
+  ['italian', 'Italian'], ['rus', 'Russian'], ['russian', 'Russian'], ['dut', 'Dutch'], ['nederlands', 'Dutch'],
+  ['por', 'Portuguese'], ['jpn', 'Japanese'], ['japanese', 'Japanese'], ['heb', 'Hebrew'], ['tur', 'Turkish'],
+];
+
+/** A language the title states, for the indexers that do not send one. */
+export function inferLanguage(title = '') {
+  const text = ` ${String(title).toLowerCase()} `;
+  for (const [tag, name] of LANGUAGE_TAGS) {
+    if (new RegExp(`[^a-z]${tag}[^a-z]`).test(text)) return name;
+  }
+  return '';
+}
+
+/** Retail or scan, when the release name says which it is. */
+export function inferQuality(title = '') {
+  const text = String(title).toLowerCase();
+  if (/\bretail\b/.test(text)) return 'Retail';
+  if (/\b(scan|scanned)\b/.test(text)) return 'Scan';
+  return '';
+}
+
 export function rankReleases(releases, preferredFormat, priorities = new Map(), { language = '' } = {}) {
   const order = String(preferredFormat || '')
     .split(',').map((f) => f.trim().toLowerCase()).filter(Boolean);
@@ -361,6 +385,9 @@ export async function searchAll(indexers, query, options = {}) {
     const { indexerRow, ...clean } = release;
     // The screen shows "altHUB (Prowlarr)", so the kind of indexer travels too.
     clean.indexerType = indexerRow?.type || '';
+    // Usenet indexers send no language or quality, but the name often says both.
+    clean.language = clean.language || inferLanguage(clean.title);
+    clean.quality = clean.quality || inferQuality(clean.title);
     // The score travels with the release so ranking never needs the profiles again.
     clean.profileScore = preferredScore(release, profiles);
     kept.push(clean);

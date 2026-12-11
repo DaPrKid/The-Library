@@ -814,3 +814,10 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 /* The indexer name carries "(Prowlarr)", so it needs a little more room. */
 .release-col-release { width: 36%; }
 .release-col-indexer { width: 19%; }
+
+/* The indexer cell carries "(Prowlarr)" and must not be cut in half. */
+.release-table .release-col-indexer {
+  white-space: normal; overflow-wrap: anywhere; max-width: none; text-overflow: clip; line-height: 1.35;
+}
+.release-table .release-col-release { width: 36%; }
+.release-table .release-col-indexer { width: 20%; }
