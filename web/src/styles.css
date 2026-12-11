@@ -781,9 +781,9 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .release-col-release { width: 40%; }
 .release-col-indexer { width: 17%; max-width: none; }
 .release-col-size { width: 9%; }
-.release-col-peers { width: 8%; }
-.release-col-lang { width: 12%; }
-.release-col-quality { width: 8%; }
+.release-col-peers { width: 11%; }
+.release-col-lang { width: 10%; }
+.release-col-quality { width: 7%; }
 .release-col-grab { width: 6%; }
 .release-main { flex-wrap: wrap; }
 .release-title { overflow-wrap: anywhere; }
