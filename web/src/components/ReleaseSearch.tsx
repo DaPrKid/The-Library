@@ -208,7 +208,7 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
               aria-expanded={open}
               onClick={() => setOpenGroups((prev) => ({ ...prev, [group.key]: !open }))}
             >
-              {group.sources.length} sources
+              {group.releases.length} release{group.releases.length === 1 ? '' : 's'}
             </button>
           )}
           <button

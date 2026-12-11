@@ -588,6 +588,8 @@ function seriesKey(name = '') {
 /** A title without case, punctuation or a leading article, to spot one novel twice. */
 function titleKeyOf(title = '') {
   return String(title)
+    // "Pure: The Second Covenant Novel" is the same novel as "Pure".
+    .split(':')[0]
     .replace(/\[.*?\]|\(.*?\)/g, ' ')
     .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
     .replace(/^(a|an|the) /, '');

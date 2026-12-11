@@ -10,6 +10,8 @@ const seriesNameOf = (book: Book) => (book.series || '').trim();
 
 /** Case, punctuation, spacing and a leading article removed, to spot one title twice. */
 const titleKey = (title: string) => title
+  // "Pure: The Second Covenant Novel" is the same novel as "Pure".
+  .split(':')[0]
   .replace(/\[.*?\]|\(.*?\)/g, ' ')
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
   .replace(/^(a|an|the) /, '');
