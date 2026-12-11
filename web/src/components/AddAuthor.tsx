@@ -1,117 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, formatBytes } from '../lib/api';
-import type { AuthorLookup, Release } from '../lib/api';
+import { useState } from 'react';
+import { api } from '../lib/api';
+import type { AuthorLookup } from '../lib/api';
 import { Loading, Modal, toast } from './ui';
 import { AuthorSettingsFields, DEFAULT_AUTHOR_SETTINGS } from './AuthorSettingsFields';
 import type { AuthorSettingsValue } from './AuthorSettingsFields';
 
-/** Manual release search for a single book, with a grab action per release. */
-export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; bookTitle: string; onClose: () => void }) {
-  const [state, setState] = useState<{
-    query: string;
-    releases: Release[];
-    rejected: number;
-    rejections?: { title: string; indexer: string; reason: string }[];
-    errors: { indexer: string; error: string }[];
-  } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [grabbing, setGrabbing] = useState<string | null>(null);
-  const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(true);
-
-  const search = useCallback(async (term?: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await api.releases(bookId, term);
-      setState(res);
-      setQuery(res.query);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [bookId]);
-
-  useEffect(() => { search(); }, [search]);
-
-  const grab = async (release: Release) => {
-    setGrabbing(release.guid);
-    try {
-      await api.grab({ bookId, release });
-      toast(`Sent "${release.title}" to the download client`, 'success');
-      onClose();
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    } finally {
-      setGrabbing(null);
-    }
-  };
-
-  return (
-    <Modal title={`Search releases — ${bookTitle}`} onClose={onClose} wide
-      footer={<span className="muted">Releases come from the enabled indexers. Grabbing one sends it to your download client.</span>}>
-      <form className="search-row" onSubmit={(e) => { e.preventDefault(); search(query); }}>
-        <input className="input" value={query} placeholder="Search terms" onChange={(e) => setQuery(e.target.value)} />
-        <button className="btn" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Search'}</button>
-      </form>
-
-      {error && <div className="alert alert-error">{error}</div>}
-      {loading && <Loading label="Searching indexers…" />}
-      {!loading && state && (
-        <>
-          {state.errors.length > 0 && (
-            <div className="alert alert-warn">
-              {state.errors.map((e) => <div key={e.indexer}><strong>{e.indexer}:</strong> {e.error}</div>)}
-            </div>
-          )}
-          {state.rejected > 0 && (
-            <details className="rejections">
-              <summary className="muted small">
-                {state.rejected} release(s) skipped — see why
-              </summary>
-              <ul className="rejections-list" style={{ maxHeight: 170, overflow: 'auto', margin: '6px 0 0', paddingLeft: 18 }}>
-                {(state.rejections || []).map((row, index) => (
-                  <li key={`${row.indexer}-${index}`} className="small">
-                    <span className="muted">{row.indexer}</span> · {row.title} — <strong>{row.reason}</strong>
-                  </li>
-                ))}
-                {(state.rejections || []).length === 0 && (
-                  <li className="muted small">No reasons were recorded for these.</li>
-                )}
-              </ul>
-            </details>
-          )}
-          <p className="muted small">{state.releases.length} release(s) for “{state.query}”. Edit the terms above if this edition is not listed.</p>
-          {state.releases.length === 0 ? (
-            <p className="muted">No releases found. Try different search terms, or add an indexer in Settings → Indexers.</p>
-          ) : (
-            <table className="table">
-              <thead>
-                <tr><th>Release</th><th>Indexer</th><th>Format</th><th>Size</th><th /></tr>
-              </thead>
-              <tbody>
-                {state.releases.map((release) => (
-                  <tr key={`${release.indexerId}-${release.guid}`}>
-                    <td className="cell-title" title={release.title}>{release.title}</td>
-                    <td className="muted">{release.indexerName}</td>
-                    <td><span className="chip">{release.format.toUpperCase()}</span></td>
-                    <td className="muted">{release.size ? formatBytes(release.size) : '—'}</td>
-                    <td className="cell-actions">
-                      <button className="btn btn-sm btn-primary" disabled={grabbing === release.guid} onClick={() => grab(release)}>
-                        {grabbing === release.guid ? 'Sending…' : 'Grab'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </>
-      )}
-    </Modal>
-  );
-}
+// The release dialog moved to its own file; the four pages that imported it from
+// here keep working through this re-export.
+export { ReleaseSearch } from './ReleaseSearch';
 
 /** Add an author (with their bibliography) from Open Library. */
 export function AddAuthor({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {

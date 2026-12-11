@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book } from '../lib/api';
@@ -7,6 +7,40 @@ import { ReleaseSearch } from '../components/AddAuthor';
 import { AuthorSettingsFields } from '../components/AuthorSettingsFields';
 
 const seriesNameOf = (book: Book) => (book.series || '').trim();
+
+/** Case, punctuation, spacing and a leading article removed, to spot one title twice. */
+const titleKey = (title: string) => title
+  .replace(/\[.*?\]|\(.*?\)/g, ' ')
+  .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  .replace(/^(a|an|the) /, '');
+
+// Words that say nothing about which series it is, so "Earthsea", "Earthsea
+// cycle" and "The Earthsea series" are one collection.
+const SERIES_NOISE = new Set([
+  'the', 'a', 'an', 'series', 'cycle', 'saga', 'trilogy', 'quartet', 'novels', 'novel',
+  'book', 'books', 'chronicles', 'collection',
+]);
+const seriesKey = (name: string) => {
+  const flat = name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const words = flat.split(' ').filter((word) => word && !SERIES_NOISE.has(word));
+  return words.join(' ') || flat;
+};
+
+/**
+ * One row per book. A bibliography can hold the same novel twice (two Open
+ * Library works), and the series list showed it once per copy. The copy with a
+ * file wins, so the row you can open is the one that stays.
+ */
+const oneCopyEach = (list: Book[]) => {
+  const kept = new Map<string, Book>();
+  for (const book of list) {
+    const key = titleKey(book.title) || `id:${book.id}`;
+    const seen = kept.get(key);
+    if (!seen) kept.set(key, book);
+    else if (!seen.hasFile && book.hasFile) kept.set(key, book);
+  }
+  return [...kept.values()];
+};
 
 /** Reading order inside a series: by volume number, then by release date. */
 const bySeriesPosition = (a: Book, b: Book) => {
@@ -27,6 +61,34 @@ export default function AuthorPage() {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [seriesBusy, setSeriesBusy] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [metaPending, setMetaPending] = useState(0);
+  const sawPending = useRef(false);
+
+  // A new bibliography is filled one lookup at a time behind the screen. Watch
+  // the queue and reload once it drains, so the page shows what was added
+  // without a manual refresh.
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = async () => {
+      try {
+        const status = await api.metadataStatus();
+        if (!alive) return;
+        setMetaPending(status.pending);
+        if (status.pending > 0) {
+          sawPending.current = true;
+          timer = setTimeout(check, 4000);
+        } else if (sawPending.current) {
+          sawPending.current = false;
+          reload();
+        }
+      } catch {
+        // A failed poll is not worth a message: the next visit asks again.
+      }
+    };
+    timer = setTimeout(check, 2000);
+    return () => { alive = false; if (timer) clearTimeout(timer); };
+  }, [reload]);
 
   const saveSetting = async (patch: Record<string, unknown>) => {
     if (!data) return;
@@ -120,22 +182,24 @@ export default function AuthorPage() {
     if (a.hasFile !== b.hasFile) return a.hasFile ? -1 : 1;
     return (a.release_date || '9999').localeCompare(b.release_date || '9999');
   });
-  const available = books.filter((b) => b.hasFile).length;
+  const uniqueBooks = oneCopyEach(books);
+  const available = uniqueBooks.filter((b) => b.hasFile).length;
   const initials = data.name.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 
   // Books that belong to a series are grouped, read in volume order; everything
   // else stays in the plain list underneath.
-  const seriesMap = new Map<string, Book[]>();
+  const seriesMap = new Map<string, { name: string; books: Book[] }>();
   const standalone: Book[] = [];
   for (const book of books) {
     const name = seriesNameOf(book);
     if (!name) { standalone.push(book); continue; }
-    const list = seriesMap.get(name);
-    if (list) list.push(book);
-    else seriesMap.set(name, [book]);
+    const key = seriesKey(name);
+    const group = seriesMap.get(key);
+    if (group) group.books.push(book);
+    else seriesMap.set(key, { name, books: [book] });
   }
-  const seriesGroups = [...seriesMap.entries()]
-    .map(([name, list]) => ({ name, books: [...list].sort(bySeriesPosition) }))
+  const seriesGroups = [...seriesMap.values()]
+    .map((group) => ({ name: group.name, books: oneCopyEach(group.books).sort(bySeriesPosition) }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const row = (book: Book) => (
@@ -214,7 +278,12 @@ export default function AuthorPage() {
           <div className="author-avatar author-avatar-lg author-avatar-fallback">{initials}</div>}
         <div className="author-header-info">
           <h1>{data.name}</h1>
-          <p className="muted">{books.length} books · {available} available · {books.length - available} missing</p>
+          <p className="muted">{uniqueBooks.length} books · {available} available · {uniqueBooks.length - available} missing</p>
+          {metaPending > 0 && (
+            <p className="muted small">
+              Filling in metadata for {metaPending} book{metaPending === 1 ? '' : 's'} — this page updates itself when it is done.
+            </p>
+          )}
           {data.description && <p className="muted small">{data.description}</p>}
         </div>
         <div className="author-header-actions">
@@ -248,11 +317,11 @@ export default function AuthorPage() {
             seriesGroups.length > 0 ? (
               <section className={collapsed.__standalone ? 'series-group is-collapsed' : 'series-group'}>
                 {seriesHeader('Standalone', standalone, '__standalone')}
-                {!collapsed.__standalone && <div className="book-list">{standalone.map(row)}</div>}
+                {!collapsed.__standalone && <div className="book-list">{oneCopyEach(standalone).map(row)}</div>}
               </section>
             ) : (
               <section className="series-group">
-                <div className="book-list">{standalone.map(row)}</div>
+                <div className="book-list">{oneCopyEach(standalone).map(row)}</div>
               </section>
             )
           )}

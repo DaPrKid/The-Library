@@ -580,6 +580,9 @@ const qs = (params: Record<string, string | number | undefined>) => {
 
 export const api = {
   health: () => request<{ name: string; version: string; counts: Record<string, number> }>('/health'),
+  /** Books still waiting for a description, cover or series lookup. */
+  metadataStatus: () =>
+    request<{ pending: number; running: boolean; filled: number; failed: number }>('/metadata/status'),
   me: () => request<{ user: { id: number; email: string; username: string; role: string } }>('/auth/me'),
 
   authors: () => request<Author[]>('/authors'),

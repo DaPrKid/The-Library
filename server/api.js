@@ -28,6 +28,7 @@ import {
 import { parseImportList, previewImportList, applyImportList, existingLibrary } from './importlists.js';
 import { listCandidates, lookupWork, applyManualImport, applyManualImportBatch, importTargets } from './manual.js';
 import { repairSeries } from './series.js';
+import { queueMetadata, booksNeedingMetadata, metadataStatus } from './metafill.js';
 import { refreshBook, applyEditionFields } from './bookrefresh.js';
 import { startRefreshAll, cancelRefreshAll, refreshAllStatus } from './refreshall.js';
 import { pendingReview, dismissReview, scanDownloadsForReview } from './review.js';
@@ -166,6 +167,11 @@ api.get('/health', (_req, res) => {
   });
 });
 
+/** How many books still wait for a description, cover or series lookup. */
+api.get('/metadata/status', (_req, res) => {
+  res.json(metadataStatus());
+});
+
 // ---------------- authors ----------------
 api.get('/authors', (req, res) => {
   const authors = all(`${authorWithCounts} ORDER BY a.sort_name COLLATE NOCASE`);
@@ -227,15 +233,25 @@ api.post('/authors', adminOnly, wrap(async (req, res) => {
       warning = `Author added, but fetching their bibliography failed: ${err.message}`;
     }
     const insertBook = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
+    // Two Open Library works can be the same novel, so a title is added once.
+    const seen = new Set();
+    let inserted = 0;
     for (const work of works) {
-      run(insertBook, authorId, work.foreignId, work.title, work.sortTitle, work.releaseDate,
+      const title = normTitle(work.title);
+      if (title && seen.has(title)) continue;
+      if (title) seen.add(title);
+      const info = run(insertBook, authorId, work.foreignId, work.title, work.sortTitle, work.releaseDate,
         work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
+      if (Number(info.changes) > 0) inserted += 1;
     }
     // A policy other than `all` decides which of those books are actually wanted.
     if (policy !== 'all') applyMonitorPolicy(authorId, policy);
-    logEvent('authorAdded', name, `Added author with ${works.length} book${works.length === 1 ? '' : 's'}`, null);
+    // The bibliography lists titles and dates only: the description, the cover
+    // and the series come from one lookup per book, queued now.
+    queueMetadata(booksNeedingMetadata(authorId));
+    logEvent('authorAdded', name, `Added author with ${inserted} book${inserted === 1 ? '' : 's'}`, null);
     await fillAuthorFromWikipedia(authorId, name);
-    return { booksAdded: works.length, warning };
+    return { booksAdded: inserted, warning };
   })().catch((err) => {
     logEvent('metadataFailed', name, `Importing the bibliography failed: ${err.message}`, null);
     return { booksAdded: 0, warning: `Author added, but importing the bibliography failed: ${err.message}` };
@@ -304,6 +320,7 @@ api.post('/authors/:id/refresh', adminOnly, wrap(async (req, res) => {
   const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
   if (!author) return res.status(404).json({ error: 'Author not found' });
   const imported = await importAuthorWorks(author, !!author.monitored);
+  queueMetadata(booksNeedingMetadata(author.id));
   if (!imported.key) {
     return res.status(502).json({ error: `Could not find ${author.name} on Open Library — check the name` });
   }
@@ -412,6 +429,7 @@ api.post('/books', adminOnly, wrap(async (req, res) => {
     // A search result carries the work-level cover; ask the printings for a real
     // jacket before the book reaches the shelf.
     await resolveCover(bookId).catch(() => {});
+    queueMetadata([bookId]);
     if (authorCreated) {
       const imported = await importAuthorWorks(author, monitored);
       booksAdded = imported.added;
@@ -961,10 +979,13 @@ api.get('/manual-import/lookup', wrap(async (req, res) => {
 }));
 
 api.post('/manual-import', adminOnly, wrap(async (req, res) => {
-  res.json(await applyManualImport({
+  const result = await applyManualImport({
     path: req.body?.path, paths: req.body?.paths,
     bookId: req.body?.bookId, work: req.body?.work,
-  }));
+  });
+  // A file brings its own title, so the rest of the metadata is still missing.
+  if (result?.bookId) queueMetadata([result.bookId]);
+  res.json(result);
 }));
 
 /** Imports the rows the screen already showed, in one request. */

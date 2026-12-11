@@ -47,13 +47,24 @@ export async function importAuthorWorks(author, monitored) {
   if (!key) return { added: 0, found: 0, key: null };
   if (key !== author.foreign_id) run('UPDATE authors SET foreign_id = ? WHERE id = ?', key, author.id);
   const insert = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
+  // One novel can be several Open Library works, so a refresh used to add the
+  // same title again. A title the author already holds is skipped.
+  const titles = new Set(
+    all('SELECT title FROM books WHERE author_id = ?', author.id).map((row) => normTitle(row.title))
+  );
   let added = 0;
+  let duplicates = 0;
   for (const work of works) {
+    const title = normTitle(work.title);
+    if (title && titles.has(title)) { duplicates += 1; continue; }
     const info = run(insert, author.id, work.foreignId, work.title, work.sortTitle, work.releaseDate,
       work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
-    if (Number(info.changes) > 0) added += 1;
+    if (Number(info.changes) > 0) {
+      added += 1;
+      if (title) titles.add(title);
+    }
   }
-  return { added, found: works.length, key };
+  return { added, found: works.length, key, duplicates };
 }
 
 /**

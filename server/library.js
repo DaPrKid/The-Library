@@ -573,6 +573,26 @@ export function findDuplicates() {
   return result;
 }
 
+const SERIES_NOISE = new Set([
+  'the', 'a', 'an', 'series', 'cycle', 'saga', 'trilogy', 'quartet', 'novels', 'novel',
+  'book', 'books', 'chronicles', 'collection',
+]);
+
+/** A series name without the words that do not name it, so variants group together. */
+function seriesKey(name = '') {
+  const flat = String(name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const words = flat.split(' ').filter((word) => word && !SERIES_NOISE.has(word));
+  return words.join(' ') || flat;
+}
+
+/** A title without case, punctuation or a leading article, to spot one novel twice. */
+function titleKeyOf(title = '') {
+  return String(title)
+    .replace(/\[.*?\]|\(.*?\)/g, ' ')
+    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    .replace(/^(a|an|the) /, '');
+}
+
 /** Series with the volume numbers that are on the shelf, and the ones that are not. */
 export function seriesOverview() {
   const rows = all(
@@ -585,7 +605,7 @@ export function seriesOverview() {
 
   const groups = new Map();
   for (const row of rows) {
-    const key = `${normTitle(row.series)}|${normTitle(row.author_name)}`;
+    const key = `${seriesKey(row.series)}|${normTitle(row.author_name)}`;
     if (!groups.has(key)) {
       groups.set(key, { name: row.series, author: row.author_name, books: [], numbers: new Set() });
     }
@@ -599,6 +619,16 @@ export function seriesOverview() {
   }
 
   return [...groups.values()].map((group) => {
+    // A series listed every copy of one novel once per row. Keep one row for a
+    // title, preferring the copy that has a file.
+    const seen = new Map();
+    for (const book of group.books) {
+      const key = titleKeyOf(book.title) || `id:${book.id}`;
+      const kept = seen.get(key);
+      if (!kept) seen.set(key, book);
+      else if (!kept.hasFile && book.hasFile) seen.set(key, book);
+    }
+    group.books = [...seen.values()];
     const owned = [...group.numbers].sort((a, b) => a - b);
     const highest = owned.length ? Math.max(...owned) : 0;
     const missing = [];
