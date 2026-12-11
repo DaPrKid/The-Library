@@ -40,6 +40,18 @@ export function pickClient(clientId, protocol, indexerId = null) {
   return enabled.find((client) => client.type !== 'builtin') || enabled[0];
 }
 
+/** The release protocols a client is ready to take right now, e.g. torrent, usenet. */
+export function availableProtocols() {
+  const enabled = all('SELECT type FROM clients WHERE enabled = 1');
+  const protocols = new Set();
+  for (const client of enabled) {
+    for (const [protocol, types] of Object.entries(clientProtocols)) {
+      if (types.includes(client.type)) protocols.add(protocol);
+    }
+  }
+  return protocols;
+}
+
 /** Send a release to a download client and add it to the queue. */
 export async function grabRelease(bookId, release, clientId) {
   if (!bookId || !release?.downloadUrl) throw fail(400, 'bookId and release.downloadUrl are required');

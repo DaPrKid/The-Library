@@ -2,7 +2,7 @@
 import { all, run, now, getSettings, logEvent } from './db.js';
 import { backupState } from './backup.js';
 import { cleanQuery, searchAll, summarizeRejections } from './indexers.js';
-import { grabRelease } from './grab.js';
+import { grabRelease, availableProtocols } from './grab.js';
 import { profileAllows, profileFor, profileRank, wantsUpgrade } from './quality.js';
 import { releaseProfilesFor } from './releaseprofiles.js';
 
@@ -106,8 +106,22 @@ export async function runAutoSearch({ limit = BATCH, force = false } = {}) {
         });
         for (const err of errors) summary.errors.push(`${err.indexer}: ${err.error}`);
 
+        // A torrent indexer and a client that only speaks NZB cannot work together.
+        // Picking the NZB anyway failed the whole book with a client error, every run.
+        const protocols = availableProtocols();
+        const reachable = protocols.size
+          ? releases.filter((release) => !release.protocol || protocols.has(String(release.protocol).toLowerCase()))
+          : releases;
+        if (!reachable.length && releases.length) {
+          const only = [...new Set(releases.map((release) => release.protocol).filter(Boolean))].join(', ');
+          rememberReason(book.id, `No download client for ${only || 'these'} releases`);
+          summary.reasons.push(`${book.title}: no download client for ${only || 'these'} releases`);
+          summary.notFound += 1;
+          continue;
+        }
+
         const currentRank = book.file_format ? profileRank(book.file_format, profile, settings) : null;
-        const allowed = releases
+        const allowed = reachable
           .filter((r) => profileAllows(r.format, profile, settings))
           .filter((r) => currentRank === null || profileRank(r.format, profile, settings) < currentRank);
         if (!allowed.length) {
