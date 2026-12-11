@@ -215,6 +215,13 @@ export async function searchProwlarr(indexer, query) {
       format: formatOf(`${item.title || ''} ${category}`),
       category,
       protocol: item.protocol === 'usenet' ? 'usenet' : item.protocol === 'torrent' ? 'torrent' : '',
+      // The list shows these the way Prowlarr itself does: peers, language, quality.
+      seeders: Number(item.seeders) || 0,
+      leechers: Number(item.leechers) || 0,
+      language: Array.isArray(item.languages)
+        ? item.languages.map((entry) => entry?.name || entry).filter(Boolean).join(', ')
+        : (item.language || ''),
+      quality: item.quality?.quality?.name || item.quality?.name || '',
       magnetUrl: item.magnetUrl || '',
       infoUrl: item.infoUrl || '',
       indexerId: indexer.id,

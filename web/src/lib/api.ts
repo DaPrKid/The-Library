@@ -137,6 +137,12 @@ export interface Release {
   magnetUrl?: string;
   source?: string;
   language?: string;
+  /** Which kind of indexer answered: prowlarr, newznab, torznab, gutenberg. */
+  indexerType?: string;
+  seeders?: number;
+  leechers?: number;
+  quality?: string;
+  pubDate?: string | null;
 }
 
 export interface QueueItem {

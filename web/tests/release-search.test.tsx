@@ -61,7 +61,7 @@ describe('ReleaseSearch', () => {
     const toggle = await screen.findByRole('button', { name: '2 releases' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(document.querySelector('.release-headline')?.textContent).toContain('3 releases');
-    expect(document.querySelectorAll('.release-entry')).toHaveLength(2);
+    expect(document.querySelectorAll('.release-group')).toHaveLength(2);
   });
 
   it('keeps a book by another author out of the best matches', async () => {
@@ -104,9 +104,47 @@ describe('ReleaseSearch', () => {
       })],
     });
     renderDialog();
+    // The format chips sit behind the Filter button, as in a download client.
+    fireEvent.click(await screen.findByRole('button', { name: /Filter/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'PDF (1)' }));
     await waitFor(() => expect(screen.queryByText(/Lord of the Rings 03/)).not.toBeInTheDocument());
     expect(screen.getByText('J R R Tolkien - The Return of the King (pdf)')).toBeInTheDocument();
+  });
+
+  it('shows the indexer, size, peers, language and quality of a release', async () => {
+    vi.mocked(api.releases).mockResolvedValue({
+      ...response,
+      releases: [release({
+        title: kingTitle, size: 20_000_000, guid: 'a', indexerId: 1,
+        indexerName: 'altHUB', indexerType: 'prowlarr',
+        seeders: 12, leechers: 3, language: 'english', quality: 'EPUB',
+      })],
+    });
+    renderDialog();
+    await screen.findByText(/Lord of the Rings 03/);
+    const row = document.querySelector('.release-row') as HTMLElement;
+    expect(row.textContent).toContain('altHUB (Prowlarr)');
+    expect(row.textContent).toContain('12 / 3');
+    expect(row.textContent).toContain('English');
+    expect(row.textContent).toContain('EPUB');
+    expect(row.textContent).toContain('19.1 MB');
+  });
+
+  it('sorts by size when the Size column is clicked', async () => {
+    vi.mocked(api.releases).mockResolvedValue({
+      ...response,
+      releases: [
+        release({ title: 'The Return of the King small (epub)', size: 1_000_000, guid: 's', indexerId: 1, indexerName: 'altHUB' }),
+        release({ title: 'The Return of the King large (epub)', size: 9_000_000, guid: 'l', indexerId: 2, indexerName: 'NZBgeek' }),
+      ],
+    });
+    renderDialog();
+    fireEvent.click(await screen.findByRole('button', { name: /Size/ }));
+    const first = document.querySelector('.release-row .release-title')?.textContent || '';
+    expect(first).toContain('large');
+    fireEvent.click(screen.getByRole('button', { name: /Size/ }));
+    const second = document.querySelector('.release-row .release-title')?.textContent || '';
+    expect(second).toContain('small');
   });
 
   it('says what to do when nothing comes back', async () => {

@@ -4,10 +4,16 @@ import type { Release } from '../lib/api';
 import { Empty, Loading, Modal, toast } from './ui';
 
 type SearchResponse = Awaited<ReturnType<typeof api.releases>>;
-type SortKey = 'match' | 'largest' | 'smallest';
 
-// Words that say nothing about which book a release holds. A search for "The
-// Return of the King" found 194 rows because every word counted equally.
+// The columns a person sorts by. "match" is the default: the edition that is
+// most probably this book first.
+type SortKey = 'match' | 'title' | 'indexer' | 'size' | 'peers' | 'quality';
+interface SortValue {
+  key: SortKey;
+  dir: 1 | -1;
+}
+
+// Words that say nothing about which book a release holds.
 const STOP_WORDS = new Set([
   'the', 'a', 'an', 'of', 'and', 'or', 'in', 'to', 'for', 'on', 'with', 'at', 'by',
   'from', 'as', 'is', 'its', 'volume', 'vol', 'book', 'novel', 'edition', 'retail',
@@ -49,15 +55,37 @@ function surnameOf(author: string): string {
   return parts.length ? parts[parts.length - 1] : '';
 }
 
-/** One row of the list: an edition, and every source that carries it. */
+/** `altHUB (Prowlarr)` — the app's own name, and where it came from. */
+function indexerLabel(release: Release): string {
+  return `${release.indexerName}${release.indexerType === 'prowlarr' ? ' (Prowlarr)' : ''}`;
+}
+
+/** Seeders and leechers for a torrent, a dash for anything else. */
+function peersOf(release: Release): string {
+  const seeders = Number(release.seeders) || 0;
+  if (!seeders) return '—';
+  return `${seeders} / ${Number(release.leechers) || 0}`;
+}
+
+function languageLabel(value: string): string {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** One row of the table: an edition, and every source that carries it. */
 interface ReleaseGroup {
   key: string;
   title: string;
   releases: Release[];
   best: Release;
   sources: string[];
+  languages: string[];
   format: string;
+  quality: string;
   size: number;
+  seeders: number;
+  leechers: number;
   match: boolean;
 }
 
@@ -70,37 +98,46 @@ function groupReleases(releases: Release[], titleWords: string[], surname: strin
     const existing = map.get(key);
     if (existing) {
       existing.releases.push(release);
-      if (!existing.sources.includes(release.indexerName)) existing.sources.push(release.indexerName);
+      const label = indexerLabel(release);
+      if (!existing.sources.includes(label)) existing.sources.push(label);
       if (!existing.size && release.size) existing.size = release.size;
+      existing.size = Math.max(existing.size, Number(release.size) || 0);
+      existing.seeders = Math.max(existing.seeders, Number(release.seeders) || 0);
+      existing.leechers = Math.max(existing.leechers, Number(release.leechers) || 0);
+      const language = languageLabel(release.language || '');
+      if (language && !existing.languages.includes(language)) existing.languages.push(language);
+      if (!existing.quality && release.quality) existing.quality = release.quality;
       continue;
     }
     map.set(key, {
       key,
+      // A title from three indexers is the same title; the first one is enough.
       title: cleanTitle(release.title),
       releases: [release],
       best: release,
-      sources: [release.indexerName],
+      sources: [indexerLabel(release)],
+      languages: languageLabel(release.language || '') ? [languageLabel(release.language || '')] : [],
       format: (release.format || '').toLowerCase(),
-      size: release.size || 0,
+      quality: release.quality || '',
+      size: Number(release.size) || 0,
+      seeders: Number(release.seeders) || 0,
+      leechers: Number(release.leechers) || 0,
       match: false,
     });
   }
 
-  const groups = [...map.values()];
-  const haystack = (group: ReleaseGroup) => ` ${groupKey(group.title)} `;
-  for (const group of groups) {
-    const hay = haystack(group);
+  for (const group of map.values()) {
+    const hay = ` ${groupKey(group.title)} `;
     const hits = titleWords.filter((word) => hay.includes(` ${word} `)).length;
-    // The dialog says "Best matches" only when the whole title is there, and the
-    // author's surname too — the author is unknown, so only the title counts.
     const titleSeen = titleWords.length > 0 ? hits === titleWords.length : hits > 0;
-    const authorSeen = !surname || hay.includes(surname) || group.releases.some((r) => groupKey(r.title).includes(surname));
+    const authorSeen = !surname || hay.includes(surname)
+      || group.releases.some((release) => groupKey(release.title).includes(surname));
     group.match = titleSeen && authorSeen;
   }
-  return groups;
+  return [...map.values()];
 }
 
-/** Manual release search for a single book, with a grab action per release. */
+/** Manual release search for a single book: a table, with a grab per edition. */
 export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; bookTitle: string; onClose: () => void }) {
   const [state, setState] = useState<SearchResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -109,7 +146,9 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
   const [loading, setLoading] = useState(true);
   const [format, setFormat] = useState('all');
   const [source, setSource] = useState('all');
-  const [sort, setSort] = useState<SortKey>('match');
+  const [language, setLanguage] = useState('all');
+  const [sort, setSort] = useState<SortValue>({ key: 'match', dir: -1 });
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
 
   const search = useCallback(async (term?: string) => {
@@ -118,7 +157,8 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
     // A new search is a new result set: old filters would hide what it found.
     setFormat('all');
     setSource('all');
-    setSort('match');
+    setLanguage('all');
+    setSort({ key: 'match', dir: -1 });
     setOpenGroups({});
     try {
       const res = await api.releases(bookId, term);
@@ -147,7 +187,8 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
   };
 
   const author = state?.book.author || '';
-  const titleWords = useMemo(() => words(bookTitle || state?.book.title || ''), [bookTitle, state]);
+  // The server knows the book it searched for; the page title is the fallback.
+  const titleWords = useMemo(() => words(state?.book.title || bookTitle || ''), [bookTitle, state]);
   const surname = useMemo(() => surnameOf(author), [author]);
 
   const allGroups = useMemo(
@@ -170,77 +211,178 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
     return [...names].sort((a, b) => a.localeCompare(b));
   }, [allGroups]);
 
-  const visible = useMemo(() => {
+  const languages = useMemo(() => {
+    const names = new Set<string>();
+    for (const group of allGroups) for (const name of group.languages) names.add(name);
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [allGroups]);
+
+  /** The select is a shortcut for the same order the columns set. */
+  const quickSort = sort.key === 'size'
+    ? (sort.dir === -1 ? 'largest' : 'smallest')
+    : sort.key === 'peers' || sort.key === 'title' || sort.key === 'indexer' || sort.key === 'quality'
+      ? sort.key
+      : 'match';
+
+  const setQuickSort = (value: string) => {
+    if (value === 'largest') setSort({ key: 'size', dir: -1 });
+    else if (value === 'smallest') setSort({ key: 'size', dir: 1 });
+    else if (value === 'peers') setSort({ key: 'peers', dir: -1 });
+    else if (value === 'title') setSort({ key: 'title', dir: 1 });
+    else if (value === 'indexer') setSort({ key: 'indexer', dir: 1 });
+    else if (value === 'quality') setSort({ key: 'quality', dir: 1 });
+    else setSort({ key: 'match', dir: -1 });
+  };
+
+  const toggleSort = (key: SortKey) => {
+    setSort((prev) => {
+      if (prev.key === key) return { key, dir: prev.dir === 1 ? -1 : 1 };
+      // Numbers read best largest first; names read best A to Z.
+      return { key, dir: key === 'size' || key === 'peers' ? -1 : 1 };
+    });
+  };
+
+  const sortValue = (group: ReleaseGroup): string | number => {
+    switch (sort.key) {
+      case 'title': return group.title.toLowerCase();
+      case 'indexer': return (group.sources[0] || '').toLowerCase();
+      case 'size': return group.size;
+      case 'peers': return group.seeders;
+      case 'quality': return (group.quality || group.format || '').toLowerCase();
+      default: return Number(group.match);
+    }
+  };
+
+  const ordered = useMemo(() => {
     const filtered = allGroups.filter((group) => {
       if (format !== 'all' && (group.format || 'other') !== format) return false;
       if (source !== 'all' && !group.sources.includes(source)) return false;
+      if (language !== 'all' && !group.languages.includes(language)) return false;
       return true;
     });
-    const sorted = [...filtered];
-    if (sort === 'largest') sorted.sort((a, b) => b.size - a.size);
-    else if (sort === 'smallest') sorted.sort((a, b) => a.size - b.size);
-    else sorted.sort((a, b) => Number(b.match) - Number(a.match) || b.size - a.size);
-    return sorted;
-  }, [allGroups, format, source, sort]);
+    return [...filtered].sort((a, b) => {
+      const av = sortValue(a);
+      const bv = sortValue(b);
+      if (av !== bv) {
+        const compared = typeof av === 'number' && typeof bv === 'number'
+          ? av - bv
+          : String(av).localeCompare(String(bv));
+        return compared * sort.dir;
+      }
+      // Equal on the chosen column: the closer match, then the larger file.
+      return Number(b.match) - Number(a.match) || b.size - a.size;
+    });
+  }, [allGroups, format, source, language, sort]);
 
-  const best = visible.filter((group) => group.match);
-  const other = visible.filter((group) => !group.match);
+  const best = ordered.filter((group) => group.match);
+  const other = ordered.filter((group) => !group.match);
+  const activeFilters = [format !== 'all', source !== 'all', language !== 'all'].filter(Boolean).length;
 
-  const entry = (group: ReleaseGroup) => {
+  const sortHeader = (key: SortKey, label: string, extra = '') => (
+    <th className={extra} aria-sort={sort.key === key ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'}>
+      <button type="button" className={sort.key === key ? 'release-sort is-active' : 'release-sort'}
+        onClick={() => toggleSort(key)} title={`Sort by ${label.toLowerCase()}`}>
+        {label}
+        <span className="release-sort-arrow" aria-hidden="true">{sort.key === key ? (sort.dir === 1 ? '▲' : '▼') : ''}</span>
+      </button>
+    </th>
+  );
+
+  const openToggle = (group: ReleaseGroup) => {
+    const open = !!openGroups[group.key];
+    return (
+      <button
+        type="button"
+        className="release-toggle"
+        aria-expanded={open}
+        aria-label={`${group.releases.length} releases`}
+        onClick={() => setOpenGroups((prev) => ({ ...prev, [group.key]: !open }))}
+      >
+        <span className="release-caret" aria-hidden="true">{open ? '▾' : '▸'}</span>
+        {group.releases.length} releases
+      </button>
+    );
+  };
+
+  const indexerCell = (group: ReleaseGroup) => {
+    if (group.sources.length <= 2) return group.sources.join(', ');
+    return `${group.sources.slice(0, 2).join(', ')} +${group.sources.length - 2}`;
+  };
+
+  const row = (group: ReleaseGroup) => {
     const open = !!openGroups[group.key];
     const busy = grabbing !== null && group.releases.some((release) => release.guid === grabbing);
     return (
-      <article key={group.key} className="release-entry">
-        <div className="release-entry-main">
-          <div className="release-title" title={group.releases[0].title}>{group.title}</div>
-          <div className="release-meta">
-            {group.format && <span className="chip chip-accent">{group.format.toUpperCase()}</span>}
-            <span className="muted small">{group.size ? formatBytes(group.size) : 'Size unknown'}</span>
-            <span className="muted small">{group.sources.length} source{group.sources.length === 1 ? '' : 's'}</span>
-            <span className="release-sources muted small">{group.sources.join(', ')}</span>
-          </div>
-        </div>
-        <div className="release-actions">
-          {group.releases.length > 1 && (
+      <tbody key={group.key} className="release-group">
+        <tr className="release-row">
+          <td className="release-col-release">
+            <div className="release-main">
+              {group.releases.length > 1 && openToggle(group)}
+              <span className="release-title" title={group.releases[0].title}>{group.title}</span>
+            </div>
+          </td>
+          <td className="release-col-indexer" title={group.sources.join(', ')}>{indexerCell(group)}</td>
+          <td className="release-col-size">{group.size ? formatBytes(group.size) : '—'}</td>
+          <td className="release-col-peers">{group.seeders ? `${group.seeders} / ${group.leechers}` : '—'}</td>
+          <td className="release-col-lang">{group.languages.length ? group.languages.join(', ') : '—'}</td>
+          <td className="release-col-quality">
+            <span className="chip chip-accent">{(group.quality || group.format || 'other').toUpperCase()}</span>
+          </td>
+          <td className="release-col-grab">
             <button
-              type="button"
-              className="btn btn-sm btn-ghost release-toggle"
-              aria-expanded={open}
-              onClick={() => setOpenGroups((prev) => ({ ...prev, [group.key]: !open }))}
+              className="btn btn-sm btn-primary"
+              disabled={busy}
+              aria-label={`Grab ${group.title} from ${group.best.indexerName}`}
+              onClick={() => grab(group.best)}
             >
-              {group.releases.length} release{group.releases.length === 1 ? '' : 's'}
+              {busy ? 'Sending…' : 'Grab'}
             </button>
-          )}
-          <button
-            className="btn btn-sm btn-primary"
-            disabled={busy}
-            aria-label={`Grab ${group.title} from ${group.best.indexerName}`}
-            onClick={() => grab(group.best)}
-          >
-            {busy ? 'Sending…' : 'Grab'}
-          </button>
-        </div>
+          </td>
+        </tr>
         {open && group.releases.length > 1 && (
-          <ul className="release-sources-list">
-            {group.releases.map((release) => (
-              <li key={`${release.indexerId}-${release.guid}`}>
-                <span className="release-source-name">{release.indexerName}</span>
-                <span className="muted small">{release.size ? formatBytes(release.size) : 'Size unknown'}</span>
-                <button
-                  className="btn btn-sm"
-                  disabled={grabbing === release.guid}
-                  aria-label={`Grab ${group.title} from ${release.indexerName}`}
-                  onClick={() => grab(release)}
-                >
-                  {grabbing === release.guid ? 'Sending…' : 'Grab'}
-                </button>
-              </li>
-            ))}
-          </ul>
+          <tr className="release-subrow">
+            <td colSpan={7}>
+              <ul className="release-sources-list">
+                {group.releases.map((release) => (
+                  <li key={`${release.indexerId}-${release.guid}`}>
+                    <span className="release-source-name" title={release.title}>{cleanTitle(release.title)}</span>
+                    <span className="release-source-indexer">{indexerLabel(release)}</span>
+                    <span className="muted small">{release.size ? formatBytes(release.size) : '—'}</span>
+                    <span className="muted small">{peersOf(release)}</span>
+                    <button
+                      className="btn btn-sm"
+                      disabled={grabbing === release.guid}
+                      aria-label={`Grab ${cleanTitle(release.title)} from ${release.indexerName}`}
+                      onClick={() => grab(release)}
+                    >
+                      {grabbing === release.guid ? 'Sending…' : 'Grab'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </td>
+          </tr>
         )}
-      </article>
+      </tbody>
     );
   };
+
+  const table = (groups: ReleaseGroup[]) => (
+    <table className="release-table">
+      <thead>
+        <tr>
+          {sortHeader('title', 'Release', 'release-col-release')}
+          {sortHeader('indexer', 'Indexer', 'release-col-indexer')}
+          {sortHeader('size', 'Size', 'release-col-size')}
+          {sortHeader('peers', 'Peers', 'release-col-peers')}
+          <th className="release-col-lang">Languages</th>
+          {sortHeader('quality', 'Quality', 'release-col-quality')}
+          <th className="release-col-grab"><span className="release-sr">Grab</span></th>
+        </tr>
+      </thead>
+      {groups.map(row)}
+    </table>
+  );
 
   return (
     <Modal title={`Search releases — ${bookTitle}`} onClose={onClose} wide
@@ -265,6 +407,30 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
           </div>
 
           {!loading && allGroups.length > 0 && (
+            <div className="release-toolbar">
+              <button
+                type="button"
+                className={filtersOpen ? 'btn btn-sm release-filter is-open' : 'btn btn-sm release-filter'}
+                aria-expanded={filtersOpen}
+                onClick={() => setFiltersOpen((open) => !open)}
+              >
+                <span aria-hidden="true">▾</span> Filter
+                {activeFilters > 0 && <span className="release-filter-count">{activeFilters}</span>}
+              </button>
+              <select className="input release-select" aria-label="Sort releases" value={quickSort}
+                onChange={(e) => setQuickSort(e.target.value)}>
+                <option value="match">Best match</option>
+                <option value="largest">Largest first</option>
+                <option value="smallest">Smallest first</option>
+                <option value="peers">Most peers</option>
+                <option value="title">Title A–Z</option>
+                <option value="indexer">Indexer A–Z</option>
+                <option value="quality">Quality</option>
+              </select>
+            </div>
+          )}
+
+          {!loading && allGroups.length > 0 && filtersOpen && (
             <div className="release-filters">
               <div className="release-chips">
                 <button
@@ -293,11 +459,10 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
                   <option value="all">All sources</option>
                   {sources.map((name) => <option key={name} value={name}>{name}</option>)}
                 </select>
-                <select className="input release-select" aria-label="Sort releases" value={sort}
-                  onChange={(e) => setSort(e.target.value as SortKey)}>
-                  <option value="match">Best match</option>
-                  <option value="largest">Largest first</option>
-                  <option value="smallest">Smallest first</option>
+                <select className="input release-select" aria-label="Filter by language" value={language}
+                  onChange={(e) => setLanguage(e.target.value)}>
+                  <option value="all">All languages</option>
+                  {languages.map((name) => <option key={name} value={name}>{name}</option>)}
                 </select>
               </div>
             </div>
@@ -320,9 +485,9 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
                   {state.rejected} release{state.rejected === 1 ? '' : 's'} skipped — see why
                 </summary>
                 <ul className="release-rejections-list">
-                  {(state.rejections || []).map((row, index) => (
-                    <li key={`${row.indexer}-${index}`} className="small">
-                      <span className="muted">{row.indexer}</span> · {row.title} — <strong>{row.reason}</strong>
+                  {(state.rejections || []).map((row2, index) => (
+                    <li key={`${row2.indexer}-${index}`} className="small">
+                      <span className="muted">{row2.indexer}</span> · {row2.title} — <strong>{row2.reason}</strong>
                     </li>
                   ))}
                   {(state.rejections || []).length === 0 && (
@@ -340,7 +505,7 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
                 {best.length > 0 && (
                   <section className="release-section">
                     <h3 className="release-heading">Best matches <span className="muted small">{best.length}</span></h3>
-                    {best.map(entry)}
+                    {table(best)}
                   </section>
                 )}
                 {other.length > 0 && (
@@ -348,11 +513,11 @@ export function ReleaseSearch({ bookId, bookTitle, onClose }: { bookId: number; 
                     <summary className="release-heading">
                       Other results <span className="muted small">{other.length}</span>
                     </summary>
-                    {other.map(entry)}
+                    {table(other)}
                   </details>
                 )}
-                {visible.length === 0 && (
-                  <p className="muted">No release matches that filter. Pick “All formats” and “All sources”.</p>
+                {ordered.length === 0 && (
+                  <p className="muted">No release matches that filter. Press Filter and pick “All formats”, “All sources” and “All languages”.</p>
                 )}
               </div>
             )}

@@ -359,6 +359,8 @@ export async function searchAll(indexers, query, options = {}) {
       continue;
     }
     const { indexerRow, ...clean } = release;
+    // The screen shows "altHUB (Prowlarr)", so the kind of indexer travels too.
+    clean.indexerType = indexerRow?.type || '';
     // The score travels with the release so ranking never needs the profiles again.
     clean.profileScore = preferredScore(release, profiles);
     kept.push(clean);
