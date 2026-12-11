@@ -747,6 +747,27 @@ api.delete('/queue/:id', adminOnly, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+/** Retry a failed release: drop it, then search the book again now. */
+api.post('/queue/:id/retry', adminOnly, wrap(async (req, res) => {
+  const row = get('SELECT * FROM queue WHERE id = ?', req.params.id);
+  if (!row) return res.status(404).json({ error: 'Queue item not found' });
+  const client = row.client_id ? get('SELECT * FROM clients WHERE id = ?', row.client_id) : null;
+  if (client) {
+    const { removeFromClient } = await import('./clients.js');
+    await removeFromClient(row, client).catch(() => {});
+  }
+  run('DELETE FROM queue WHERE id = ?', row.id);
+  if (row.book_id) {
+    // The retry must not wait out the search cooldown the failure started.
+    run("UPDATE books SET status = 'wanted', last_search_at = NULL WHERE id = ? AND NOT EXISTS (SELECT 1 FROM book_files WHERE book_id = ?)",
+      row.book_id, row.book_id);
+  }
+  logEvent('queueRemoved', row.book_title, `Removed ${row.title} — searching again`, row.book_id);
+  const { searchBookNow } = await import('./autosearch.js');
+  const result = row.book_id ? await searchBookNow(row.book_id) : null;
+  res.json({ ok: true, result });
+}));
+
 api.post('/queue/:id/import', adminOnly, wrap(async (req, res) => {
   const row = get('SELECT * FROM queue WHERE id = ?', req.params.id);
   if (!row) return res.status(404).json({ error: 'Queue item not found' });

@@ -4,6 +4,7 @@ import { Empty, Loading, Progress, StatusBadge, toast, useApi } from '../compone
 
 export default function Activity() {
   const [tab, setTab] = useState<'queue' | 'history' | 'blocklist'>('queue');
+  const [retrying, setRetrying] = useState(0);
   const queue = useApi(() => api.queue(), []);
   const history = useApi(() => api.history(), []);
   const blocked = useApi(() => api.blocklist(), []);
@@ -22,6 +23,20 @@ export default function Activity() {
       queue.reload();
       blocked.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  /** Drop the failed release and search the book again right away. */
+  const retry = async (id: number) => {
+    setRetrying(id);
+    try {
+      const res = await api.retryQueue(id);
+      const result = res.result;
+      if (result?.grabbed) toast('Searched again — a new release was grabbed', 'success');
+      else if (result?.reasons?.length) toast(`Searched again — ${result.reasons[0]}`, 'info');
+      else toast('Searched again — no usable release yet', 'info');
+      queue.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setRetrying(0); }
   };
 
   const unblock = async (id: number) => {
@@ -81,6 +96,13 @@ export default function Activity() {
                   </div>
                   <div className="queue-side">
                     <StatusBadge status={item.status} />
+                    {item.status === 'failed' && (
+                      <button className="btn btn-xs" disabled={retrying === item.id}
+                        title="Drop this release and search the book again"
+                        onClick={() => retry(item.id)}>
+                        {retrying === item.id ? 'Searching…' : 'Retry'}
+                      </button>
+                    )}
                     <button className="btn btn-xs btn-danger-ghost" title="Remove and never grab this release again"
                       onClick={() => remove(item.id, true)}>Block</button>
                     <button className="icon-btn" title="Remove from queue" onClick={() => remove(item.id)}>×</button>

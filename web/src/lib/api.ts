@@ -672,6 +672,8 @@ export const api = {
   queue: () => request<QueueItem[]>('/queue'),
   removeQueue: (id: number, blocklist = false) =>
     request<{ ok: boolean }>(`/queue/${id}${blocklist ? '?blocklist=true' : ''}`, { method: 'DELETE' }),
+  retryQueue: (id: number) =>
+    request<{ ok: boolean; result: AutoSearchResult | null }>(`/queue/${id}/retry`, { method: 'POST' }),
   blocklist: () => request<BlockedRelease[]>('/blocklist'),
   unblock: (id: number) => request<{ ok: boolean }>(`/blocklist/${id}`, { method: 'DELETE' }),
   organizeBook: (id: number) => request<OrganizeResult>(`/books/${id}/organize`, { method: 'POST' }),

@@ -1,5 +1,5 @@
 // Automatic search: look for missing monitored books and grab the best release.
-import { all, run, now, getSettings, logEvent } from './db.js';
+import { all, get, run, now, getSettings, logEvent } from './db.js';
 import { backupState } from './backup.js';
 import { cleanQuery, searchAll, summarizeRejections } from './indexers.js';
 import { grabRelease, availableProtocols } from './grab.js';
@@ -22,6 +22,105 @@ const emptyResult = (extra = {}) => ({
   checked: 0, searched: 0, grabbed: 0, upgraded: 0, notFound: 0, failed: 0,
   titles: [], reasons: [], errors: [], ...extra,
 });
+
+/** A book with the author settings the search needs, for one row or a list. */
+const BOOK_ROW = `SELECT b.*, a.name AS author_name, a.quality_profile_id AS author_profile_id,
+              a.release_profile_id AS author_release_profile_id,
+              a.monitor_policy AS monitor_policy,
+              (SELECT format FROM book_files f WHERE f.book_id = b.id ORDER BY id LIMIT 1) AS file_format
+       FROM books b
+       JOIN authors a ON a.id = b.author_id`;
+
+/**
+ * Search one book and grab the best allowed release. The automatic pass and a
+ * manual retry share this, so both make the same decision.
+ */
+async function searchOne(book, summary, settings) {
+  // Claim the attempt first so a crash never causes a tight search loop.
+  run('UPDATE books SET last_search_at = ? WHERE id = ?', now(), book.id);
+  summary.searched += 1;
+  try {
+    const profile = profileFor({ book, author: { quality_profile_id: book.author_profile_id } });
+    const releaseProfiles = releaseProfilesFor({
+      book,
+      author: { release_profile_id: book.author_release_profile_id },
+    });
+    const { releases, errors, rejections } = await searchAll(indexerRows(), cleanQuery(book.title), {
+      profile,
+      settings,
+      mediaType: book.media_type || 'ebook',
+      language: book.language || '',
+      releaseProfiles,
+    });
+    for (const err of errors) summary.errors.push(`${err.indexer}: ${err.error}`);
+
+    // A torrent indexer and a client that only speaks NZB cannot work together.
+    // Picking the NZB anyway failed the whole book with a client error, every run.
+    const protocols = availableProtocols();
+    const reachable = protocols.size
+      ? releases.filter((release) => !release.protocol || protocols.has(String(release.protocol).toLowerCase()))
+      : releases;
+    if (!reachable.length && releases.length) {
+      const only = [...new Set(releases.map((release) => release.protocol).filter(Boolean))].join(', ');
+      rememberReason(book.id, `No download client for ${only || 'these'} releases`);
+      summary.reasons.push(`${book.title}: no download client for ${only || 'these'} releases`);
+      summary.notFound += 1;
+      return;
+    }
+
+    const currentRank = book.file_format ? profileRank(book.file_format, profile, settings) : null;
+    const allowed = reachable
+      .filter((r) => profileAllows(r.format, profile, settings))
+      .filter((r) => currentRank === null || profileRank(r.format, profile, settings) < currentRank);
+    if (!allowed.length) {
+      // Indexer errors mean "unknown", not "no release" — retry on the next run.
+      if (errors.length && releases.length === 0) {
+        summary.failed += 1;
+        summary.errors.push(`${book.title}: ${errors[0].indexer} did not answer`);
+        run('UPDATE books SET last_search_at = NULL WHERE id = ?', book.id);
+        rememberReason(book.id, `Search failed — retrying: ${errors[0].indexer}: ${errors[0].error}`);
+      } else {
+        summary.notFound += 1;
+        const detail = summarizeRejections(rejections);
+        let reason;
+        if (releases.length === 0) {
+          reason = detail ? `No usable release — ${detail}` : 'No releases found';
+        } else if (currentRank !== null) {
+          reason = 'Nothing better than the file already on disk';
+        } else {
+          reason = detail || 'No release passed this quality profile';
+        }
+        rememberReason(book.id, reason);
+        summary.reasons.push(`${book.title}: ${reason}`);
+      }
+      return;
+    }
+
+    const best = allowed[0];
+    await grabRelease(book.id, best, null);
+    // A grab answers the question the stored reason was recording.
+    run("UPDATE books SET last_search_reason = '' WHERE id = ?", book.id);
+    summary.grabbed += 1;
+    if (book.file_format) summary.upgraded += 1;
+    summary.titles.push(
+      `${book.title} → ${String(best.format || 'epub').toUpperCase()}${book.file_format ? ` (upgrade from ${String(book.file_format).toUpperCase()})` : ''}`
+    );
+  } catch (err) {
+    summary.failed += 1;
+    summary.errors.push(`${book.title}: ${err.message}`);
+    // A transient indexer failure should not cost the book its retry window.
+    run('UPDATE books SET last_search_at = NULL WHERE id = ?', book.id);
+  }
+}
+
+/** Search one book now, for a retry from the queue. */
+export async function searchBookNow(bookId) {
+  const book = get(`${BOOK_ROW} WHERE b.id = ?`, Number(bookId));
+  if (!book) throw Object.assign(new Error('Book not found'), { status: 404 });
+  const summary = emptyResult();
+  await searchOne(book, summary, getSettings());
+  return summary;
+}
 
 export function automationState() {
   const settings = getSettings();
@@ -64,12 +163,7 @@ export async function runAutoSearch({ limit = BATCH, force = false, authorId = n
 
   try {
     const candidates = all(
-      `SELECT b.*, a.name AS author_name, a.quality_profile_id AS author_profile_id,
-              a.release_profile_id AS author_release_profile_id,
-              a.monitor_policy AS monitor_policy,
-              (SELECT format FROM book_files f WHERE f.book_id = b.id ORDER BY id LIMIT 1) AS file_format
-       FROM books b
-       JOIN authors a ON a.id = b.author_id
+      `${BOOK_ROW}
        WHERE b.monitored = 1
          AND a.monitored = 1
          AND COALESCE(a.monitor_policy, 'all') <> 'none'
@@ -91,81 +185,7 @@ export async function runAutoSearch({ limit = BATCH, force = false, authorId = n
     summary.checked = books.length;
 
     for (const book of books) {
-      // Claim the attempt first so a crash never causes a tight search loop.
-      run('UPDATE books SET last_search_at = ? WHERE id = ?', now(), book.id);
-      summary.searched += 1;
-      try {
-        const profile = profileFor({ book, author: { quality_profile_id: book.author_profile_id } });
-        const releaseProfiles = releaseProfilesFor({
-          book,
-          author: { release_profile_id: book.author_release_profile_id },
-        });
-        const { releases, errors, rejections } = await searchAll(indexerRows(), cleanQuery(book.title), {
-          profile,
-          settings,
-          mediaType: book.media_type || 'ebook',
-          language: book.language || '',
-          releaseProfiles,
-        });
-        for (const err of errors) summary.errors.push(`${err.indexer}: ${err.error}`);
-
-        // A torrent indexer and a client that only speaks NZB cannot work together.
-        // Picking the NZB anyway failed the whole book with a client error, every run.
-        const protocols = availableProtocols();
-        const reachable = protocols.size
-          ? releases.filter((release) => !release.protocol || protocols.has(String(release.protocol).toLowerCase()))
-          : releases;
-        if (!reachable.length && releases.length) {
-          const only = [...new Set(releases.map((release) => release.protocol).filter(Boolean))].join(', ');
-          rememberReason(book.id, `No download client for ${only || 'these'} releases`);
-          summary.reasons.push(`${book.title}: no download client for ${only || 'these'} releases`);
-          summary.notFound += 1;
-          continue;
-        }
-
-        const currentRank = book.file_format ? profileRank(book.file_format, profile, settings) : null;
-        const allowed = reachable
-          .filter((r) => profileAllows(r.format, profile, settings))
-          .filter((r) => currentRank === null || profileRank(r.format, profile, settings) < currentRank);
-        if (!allowed.length) {
-          // Indexer errors mean "unknown", not "no release" — retry on the next run.
-          if (errors.length && releases.length === 0) {
-            summary.failed += 1;
-            summary.errors.push(`${book.title}: ${errors[0].indexer} did not answer`);
-            run('UPDATE books SET last_search_at = NULL WHERE id = ?', book.id);
-            rememberReason(book.id, `Search failed — retrying: ${errors[0].indexer}: ${errors[0].error}`);
-          } else {
-            summary.notFound += 1;
-            const detail = summarizeRejections(rejections);
-            let reason;
-            if (releases.length === 0) {
-              reason = detail ? `No usable release — ${detail}` : 'No releases found';
-            } else if (currentRank !== null) {
-              reason = 'Nothing better than the file already on disk';
-            } else {
-              reason = detail || 'No release passed this quality profile';
-            }
-            rememberReason(book.id, reason);
-            summary.reasons.push(`${book.title}: ${reason}`);
-          }
-          continue;
-        }
-
-        const best = allowed[0];
-        await grabRelease(book.id, best, null);
-        // A grab answers the question the stored reason was recording.
-        run("UPDATE books SET last_search_reason = '' WHERE id = ?", book.id);
-        summary.grabbed += 1;
-        if (book.file_format) summary.upgraded += 1;
-        summary.titles.push(
-          `${book.title} → ${String(best.format || 'epub').toUpperCase()}${book.file_format ? ` (upgrade from ${String(book.file_format).toUpperCase()})` : ''}`
-        );
-      } catch (err) {
-        summary.failed += 1;
-        summary.errors.push(`${book.title}: ${err.message}`);
-        // A transient indexer failure should not cost the book its retry window.
-        run('UPDATE books SET last_search_at = NULL WHERE id = ?', book.id);
-      }
+      await searchOne(book, summary, settings);
     }
   } finally {
     autoSearchState.running = false;
