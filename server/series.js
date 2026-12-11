@@ -3,7 +3,7 @@
 // a manual Refresh, but a library that predates the panel has none of that — so a
 // budgeted worker works through `series_checked = 0` in the background, exactly
 // like the cover resolver does.
-import { all, get, run, now } from './db.js';
+import { all, get, run, now, logEvent } from './db.js';
 import { backupState } from './backup.js';
 import { getWorkDetails, seriesFromEditions } from './metadata.js';
 import { normTitle, wikidataCatalogue } from './sources.js';
