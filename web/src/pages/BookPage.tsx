@@ -276,7 +276,19 @@ function MatchModal({ book, onClose, onMatched }: { book: Book; onClose: () => v
 function SeriesPanel({ book }: { book: Book }) {
   const series = useApi(() => api.seriesGaps(), [book.series]);
   const [searching, setSearching] = useState(false);
+  const [busy, setBusy] = useState(0);
   const name = (book.series || '').trim();
+
+  /** Watch or unwatch one volume straight from the series list. */
+  const toggleMonitor = async (id: number, monitored: boolean) => {
+    setBusy(id);
+    try {
+      await api.monitorBooks([id], !monitored);
+      toast(!monitored ? 'Volume monitored — Shelfarr will look for it' : 'Volume unmonitored', 'success');
+      series.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(0); }
+  };
 
   const searchMissing = async (author: string) => {
     setSearching(true);
@@ -302,14 +314,15 @@ function SeriesPanel({ book }: { book: Book }) {
   }
 
   const group = (series.data || []).find((entry) => entry.name.toLowerCase() === name.toLowerCase());
-  const volumes = (group?.books || []).filter((entry) => entry.id !== book.id);
+  // Every volume in the library, this one included, so the list matches the count.
+  const volumes = group?.books || [];
 
   return (
     <section className="panel">
       <h2>Series</h2>
       <p className="series-head">
         <span>{name}{book.series_index ? ` #${book.series_index}` : ''}</span>
-        {group && <span className="muted small">{group.owned} of {group.total} on the shelf</span>}
+        {group && <span className="muted small">{group.owned} on the shelf · {group.total} in the library</span>}
       </p>
       {group && group.missing.length > 0 && (
         <div className="series-missing">
@@ -326,11 +339,23 @@ function SeriesPanel({ book }: { book: Book }) {
         <ol className="series-volumes">
           {volumes.map((volume) => (
             <li key={volume.id}>
-              <Link to={`/book/${volume.id}`} className="series-volume">
-                <span className="series-number">{volume.index || '—'}</span>
-                <span className="series-volume-title">{volume.title}</span>
-                <StatusBadge status={volume.hasFile ? 'available' : volume.status} />
-              </Link>
+              <div className="series-volume-row">
+                <Link to={`/book/${volume.id}`} className="series-volume">
+                  <span className="series-number">{volume.index || '—'}</span>
+                  <span className="series-volume-title">
+                    {volume.title}
+                    {volume.id === book.id && <span className="muted small"> · this book</span>}
+                  </span>
+                  <StatusBadge status={volume.hasFile ? 'available' : volume.status} />
+                </Link>
+                {!volume.hasFile && (
+                  <button className="btn btn-xs" type="button" disabled={busy === volume.id}
+                    title={volume.monitored ? 'Stop watching this volume' : 'Watch this volume'}
+                    onClick={() => toggleMonitor(volume.id, volume.monitored)}>
+                    {busy === volume.id ? 'Saving…' : volume.monitored ? 'Unmonitor' : 'Monitor'}
+                  </button>
+                )}
+              </div>
             </li>
           ))}
         </ol>
