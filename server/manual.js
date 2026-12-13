@@ -6,7 +6,7 @@ import path from 'node:path';
 import { all, get, run, now, getSettings, logEvent } from './db.js';
 import {
   buildImportPath, buildAudiobookDir, availablePath, hasBookExtension, isAudioFile, isInside, libraryRoot,
-  moveFile, pruneEmptyDirs, sanitize,
+  placeFile, pruneEmptyDirs, sanitize,
 } from './paths.js';
 import { titleScore, normaliseName } from './queue.js';
 import { embedBookMetadata } from './embed.js';
@@ -301,6 +301,8 @@ export async function listCandidates() {
       relative: path.relative(root, candidate.path),
       format: candidate.folder ? 'audiobook' : path.extname(candidate.path).slice(1).toLowerCase(),
       size: stat.size,
+      // The watcher checks this to leave a file that is still being written.
+      mtimeMs: stat.mtimeMs,
       guess,
       suggestions,
       matches: [],
@@ -429,7 +431,11 @@ export async function bookFromWork(work, source, {
   return bookWithAuthor(bookId);
 }
 
-/** Moves one file (or every track of an audiobook folder) into the library. */
+/**
+ * Puts one file (or every track of an audiobook folder) into the library,
+ * following the import mode: move, hardlink or copy. A link or a copy leaves
+ * the download in place, so a torrent keeps seeding it.
+ */
 export async function applyManualImport({ path: filePath, paths: filePaths, bookId, work }) {
   const settings = getSettings();
   const downloads = path.resolve(settings.downloadsFolder || '');
@@ -480,7 +486,7 @@ export async function applyManualImport({ path: filePath, paths: filePaths, book
     const moved = [];
     for (const track of tracks) {
       const target = availablePath(path.join(dir, sanitize(path.basename(track))));
-      await moveFile(track, target);
+      await placeFile(track, target, settings.importMode || 'move');
       const size = (await fsp.stat(target)).size;
       run(
         `INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)
@@ -500,7 +506,9 @@ export async function applyManualImport({ path: filePath, paths: filePaths, book
   const previous = get('SELECT * FROM book_files WHERE book_id = ? AND format = ?', book.id, format);
   const target = availablePath(buildImportPath(book, author, { format }), previous?.path);
 
-  await moveFile(source, target);
+  // move by default; a hardlink keeps a torrent seeding, a copy keeps the
+  // download entirely. Both leave the source where it is.
+  await placeFile(source, target, settings.importMode || 'move');
   const size = (await fsp.stat(target)).size;
   run(
     `INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)

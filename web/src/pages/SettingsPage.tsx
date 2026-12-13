@@ -190,6 +190,15 @@ function GeneralSettings() {
             Copy leaves the download in place even across disks.
           </small>
         </label>
+        <label className="field field-full checkline">
+          <input type="checkbox" checked={form.autoImportDownloads === 'true'}
+            onChange={(e) => setForm({ ...form, autoImportDownloads: e.target.checked ? 'true' : 'false' })} />
+          <span>Import finished downloads automatically</span>
+        </label>
+        <small className="muted field-full">
+          A file downloaded outside Shelfarr is filed when its name clearly names one book. Books that are less
+          certain still wait on the review screen. Checked by default.
+        </small>
         <label className="field field-full">
           <span>File naming template</span>
           <input className="input" value={form.namingTemplate} onChange={set('namingTemplate')} />

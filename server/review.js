@@ -1,18 +1,21 @@
 // Downloads watcher: a file can arrive from a client Shelfarr did not grab, or
-// from a person copying something in. Nothing is ever filed automatically — the
-// watcher only notices a settled file and puts it in a review queue, so the
-// manual import screen is reached before anything is guessed at.
+// from a person copying something in. A settled file whose name clearly points
+// at one book is filed on its own; anything less certain waits in a review
+// queue, so nothing is guessed at silently.
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { all, get, run, now, getSettings, logEvent } from './db.js';
 import { backupState } from './backup.js';
 import { hasBookExtension } from './paths.js';
-import { guessFromPath } from './manual.js';
+import { guessFromPath, listCandidates, applyManualImportBatch } from './manual.js';
 
 const SKIP = new Set(['_unmatched', '.shelfarr-extract']);
-const MIN_AGE_MS = Math.max(0, Number(process.env.REVIEW_MIN_AGE_MS || 600_000));
-const CHECK_MS = Math.max(30_000, Number(process.env.REVIEW_CHECK_MS || 300_000));
+// A file is settled once its name and size have stopped changing. Two minutes
+// of quiet is enough for a client to finish writing an EPUB or one track.
+const MIN_AGE_MS = Math.max(0, Number(process.env.REVIEW_MIN_AGE_MS || 120_000));
+const CHECK_MS = Math.max(30_000, Number(process.env.REVIEW_CHECK_MS || 120_000));
 const LIMIT = Math.max(1, Number(process.env.REVIEW_LIMIT || 500));
+const AUTO_IMPORT_LIMIT = Math.max(1, Number(process.env.AUTO_IMPORT_LIMIT || 25));
 
 async function walk(root, limit = LIMIT) {
   const files = [];
@@ -33,6 +36,48 @@ async function walk(root, limit = LIMIT) {
     }
   }
   return files;
+}
+
+/**
+ * Files a person would file without thinking: the name points at exactly one
+ * book the library holds, or at one work the metadata sources know. Those are
+ * imported. The rest still wait for a person. One setting turns this off.
+ */
+export async function autoImportDownloads({
+  minAgeMs = MIN_AGE_MS, list = listCandidates, apply = applyManualImportBatch,
+} = {}) {
+  const settings = getSettings();
+  if (String(settings.autoImportDownloads ?? 'true') !== 'true') return { imported: 0, failed: 0, results: [] };
+  if (!settings.downloadsFolder) return { imported: 0, failed: 0, results: [] };
+
+  const listed = await list();
+  const items = [];
+  for (const file of listed.files || []) {
+    // Only a file the candidate scan was sure about; a doubt means review.
+    if (!file.confident || !file.target) continue;
+    if (Date.now() - Number(file.mtimeMs || 0) < minAgeMs) continue;
+    // A file already on the review list is still imported. Only a dismissal is
+    // a person's answer, and that one is kept.
+    if (get('SELECT dismissed_at FROM review_queue WHERE path = ?', path.resolve(file.path))?.dismissed_at) continue;
+    items.push({ path: file.path, paths: file.paths, bookId: file.target.bookId, work: file.target.work });
+    if (items.length >= AUTO_IMPORT_LIMIT) break;
+  }
+  if (!items.length) return { imported: 0, failed: 0, results: [] };
+
+  const batch = await apply(items);
+  for (const result of batch.results) {
+    if (!result.ok) continue;
+    // Mark the download handled, so a kept copy (hardlink or copy mode) and a
+    // file that was already waiting are not offered again.
+    run(`INSERT INTO review_queue(path, size, format, discovered_at, dismissed_at) VALUES(?,?,?,?,?)
+      ON CONFLICT(path) DO UPDATE SET dismissed_at = excluded.dismissed_at`,
+      path.resolve(result.path), 0, path.extname(result.path).slice(1).toLowerCase(), now(), now());
+  }
+  if (batch.imported) {
+    logEvent('imported', 'Downloads',
+      `${batch.imported} finished download${batch.imported === 1 ? '' : 's'} filed automatically`);
+  }
+  return { imported: batch.imported, failed: batch.failed, results: batch.results };
 }
 
 /**
@@ -95,10 +140,16 @@ export function dismissReview(id) {
 }
 
 export function startReviewWorker() {
-  const tick = () => {
+  const tick = async () => {
     // A restore swaps the database file, so no worker may touch it mid-swap.
     if (backupState.running) return;
-    scanDownloadsForReview().catch((err) => console.error('[review]', err.message));
+    try {
+      // File what is certain first; the rest of the walk becomes the queue.
+      await autoImportDownloads();
+      await scanDownloadsForReview();
+    } catch (err) {
+      console.error('[review]', err.message);
+    }
   };
   const timer = setInterval(tick, CHECK_MS);
   timer.unref?.();

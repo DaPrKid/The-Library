@@ -359,6 +359,7 @@ export interface Settings {
   downloadsFolder: string;
   namingTemplate: string;
   importMode: string;
+  autoImportDownloads: string;
   preferredFormat: string;
   autoSearch: string;
   autoSearchInterval: string;

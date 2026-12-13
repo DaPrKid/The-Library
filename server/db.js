@@ -351,8 +351,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 `);
 
-// Files that appeared in downloads without Shelfarr grabbing them. They wait here
-// for a person; nothing is ever filed automatically from this table.
+// Files that appeared in downloads without Shelfarr grabbing them. A clear match
+// is filed automatically; the rest wait here for a person.
 db.exec(`
 CREATE TABLE IF NOT EXISTS review_queue (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -451,6 +451,9 @@ const DEFAULTS = {
   // move | hardlink | copy. Hardlinks let a torrent keep seeding the file it
   // already has; copy keeps the download even when a link is impossible.
   importMode: 'move',
+  // A finished download whose name clearly names one book is filed on its own.
+  // A file with any doubt still waits on the review screen.
+  autoImportDownloads: 'true',
   preferredFormat: 'epub,mobi,azw3,pdf',
   autoSearch: 'true',
   autoSearchInterval: '60',

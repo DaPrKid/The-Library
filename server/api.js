@@ -31,7 +31,7 @@ import { repairSeriesForAuthors, queueSeriesForAuthor, seriesPendingCount, impor
 import { queueMetadata, queueOwnedMetadata, booksNeedingMetadata, metadataStatus } from './metafill.js';
 import { refreshBook, applyEditionFields } from './bookrefresh.js';
 import { startRefreshAll, cancelRefreshAll, refreshAllStatus } from './refreshall.js';
-import { pendingReview, dismissReview, scanDownloadsForReview } from './review.js';
+import { pendingReview, dismissReview, scanDownloadsForReview, autoImportDownloads } from './review.js';
 import { coverFilePath, coverUrlFor } from './covercache.js';
 import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './editions.js';
 import { grabRelease } from './grab.js';
@@ -1121,7 +1121,7 @@ api.get('/settings', (_req, res) => {
 });
 
 api.put('/settings', adminOnly, (req, res) => {
-  const allowed = ['rootFolder', 'downloadsFolder', 'namingTemplate', 'importMode', 'preferredFormat', 'autoSearch',
+  const allowed = ['rootFolder', 'downloadsFolder', 'namingTemplate', 'importMode', 'autoImportDownloads', 'preferredFormat', 'autoSearch',
     'autoSearchInterval', 'autoSearchRetryHours', 'refreshIntervalHours', 'cutoffFormat', 'notifyWebhook', 'notifyEmail',
     'smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'kindleEmail',
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',
@@ -1409,7 +1409,11 @@ api.get('/review-queue', (_req, res) => {
 });
 
 api.post('/review-queue/scan', adminOnly, wrap(async (_req, res) => {
-  res.json({ ...await scanDownloadsForReview(), count: pendingReview().length });
+  const auto = await autoImportDownloads();
+  res.json({
+    ...await scanDownloadsForReview(),
+    autoImported: auto.imported, autoFailed: auto.failed, count: pendingReview().length,
+  });
 }));
 
 api.delete('/review-queue/:id', adminOnly, (req, res) => {
