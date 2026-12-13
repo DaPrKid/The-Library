@@ -11,6 +11,7 @@ process.env.DOWNLOADS_PATH = path.join(dir, 'downloads');
 process.env.EMBED_METADATA = '0';
 
 const { importRelease } = await import('../server/queue.js');
+const { placeFile } = await import('../server/paths.js');
 const { setSettings, getSettings, run, get, now } = await import('../server/db.js');
 
 const downloads = process.env.DOWNLOADS_PATH;
@@ -44,6 +45,19 @@ const download = (name, content) => {
   fs.writeFileSync(full, content);
   return full;
 };
+
+test('a copy that fails leaves the file it would replace alone', async () => {
+  const target = download('replace/Keep Me.epub', 'old data');
+  const notAFile = path.join(downloads, 'replace', 'folder-not-a-file');
+  fs.mkdirSync(notAFile, { recursive: true });
+
+  await assert.rejects(placeFile(notAFile, target, 'copy'));
+  assert.equal(fs.readFileSync(target, 'utf8'), 'old data', 'the old file is untouched');
+  assert.equal(fs.readdirSync(path.dirname(target)).some((name) => name.includes('.part-')), false);
+
+  await assert.rejects(placeFile(notAFile, target, 'move'));
+  assert.equal(fs.readFileSync(target, 'utf8'), 'old data');
+});
 
 test('the default import still moves the file out of downloads', async () => {
   assert.equal(getSettings().importMode, 'move');

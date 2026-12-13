@@ -95,6 +95,24 @@ export function availablePath(target, ignore = '') {
 }
 
 /**
+ * Copies through a temporary name beside the target. A network share can refuse
+ * to overwrite a file halfway through, which leaves the old file empty; writing
+ * beside it and renaming keeps the old file until the whole new one is there.
+ */
+async function copyInto(from, to) {
+  const temp = `${to}.part-${process.pid}`;
+  try {
+    await fsp.copyFile(from, temp);
+    const [source, copied] = await Promise.all([fsp.stat(from), fsp.stat(temp)]);
+    if (source.size !== copied.size) throw new Error('Copy did not verify: the sizes differ');
+    await fsp.rename(temp, to);
+  } catch (err) {
+    await fsp.rm(temp, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+/**
  * Moves a file, surviving Docker bind mounts. `rename` is atomic but fails with
  * EXDEV across devices, which is the normal case when /downloads and /books are
  * separate mounts — then it falls back to copy, verify and unlink so the source
@@ -109,12 +127,7 @@ export async function moveFile(from, to) {
   } catch (err) {
     if (err.code !== 'EXDEV') throw err;
   }
-  await fsp.copyFile(from, to);
-  const [source, copied] = await Promise.all([fsp.stat(from), fsp.stat(to)]);
-  if (source.size !== copied.size) {
-    await fsp.rm(to, { force: true });
-    throw new Error('Copy did not verify: the sizes differ');
-  }
+  await copyInto(from, to);
   await fsp.rm(from, { force: true });
   return 'copy';
 }
@@ -138,13 +151,16 @@ export async function placeFile(from, to, mode = 'move') {
   if (path.resolve(from) === path.resolve(to)) return { method: 'same', source: 'kept' };
 
   if (how === 'hardlink') {
-    // Replacing a format in place: the old file has to go before a link exists,
-    // and the download it is being replaced by is still there.
-    await fsp.rm(to, { force: true }).catch(() => {});
+    // Link beside the target and rename over it, so a refused link cannot delete
+    // the file the shelf already shows.
+    const temp = `${to}.part-${process.pid}`;
     try {
-      await fsp.link(from, to);
+      await fsp.rm(temp, { force: true }).catch(() => {});
+      await fsp.link(from, temp);
+      await fsp.rename(temp, to);
       return { method: 'hardlink', source: 'kept' };
     } catch (err) {
+      await fsp.rm(temp, { force: true }).catch(() => {});
       // A link across mounts is impossible; fall through to a move so the import
       // still succeeds and nothing is duplicated.
       if (!['EXDEV', 'EPERM', 'EACCES', 'ENOSYS', 'EMLINK'].includes(err.code)) throw err;
@@ -152,12 +168,7 @@ export async function placeFile(from, to, mode = 'move') {
     }
   }
 
-  await fsp.copyFile(from, to);
-  const [source, copied] = await Promise.all([fsp.stat(from), fsp.stat(to)]);
-  if (source.size !== copied.size) {
-    await fsp.rm(to, { force: true });
-    throw new Error('Copy did not verify: the sizes differ');
-  }
+  await copyInto(from, to);
   return { method: 'copy', source: 'kept' };
 }
 
