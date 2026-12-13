@@ -3,7 +3,8 @@
 // Several roots exist because an ebook library and an audiobook library usually
 // live on different shares (or different disks) and must never be mixed. The
 // setting `rootFolder` stays as the fallback so an upgrade in place keeps working.
-import { all, get, run, now, getSettings } from './db.js';
+import { all, get, run, now, bool, getSettings } from './db.js';
+import { isGoogleBookId } from './sources.js';
 
 export const MEDIA_TYPES = ['ebook', 'audiobook'];
 const mediaType = (value) => (String(value) === 'audiobook' ? 'audiobook' : 'ebook');
@@ -105,10 +106,26 @@ export function booksForPolicy(authorId, policy) {
   }).map((book) => book.id);
 }
 
+/** Every book under an author, so the Google-only leads can be left out. */
+const booksOf = (authorId) => all('SELECT id, foreign_id FROM books WHERE author_id = ?', Number(authorId));
+
 export function applyMonitorPolicy(authorId, policy = get('SELECT monitor_policy FROM authors WHERE id = ?', Number(authorId))?.monitor_policy || 'all') {
   const wanted = new Set(booksForPolicy(Number(authorId), policy));
-  for (const book of all('SELECT id FROM books WHERE author_id = ?', Number(authorId))) {
-    run('UPDATE books SET monitored = ? WHERE id = ?', wanted.has(book.id) ? 1 : 0, book.id);
+  let watched = 0;
+  for (const book of booksOf(authorId)) {
+    // A lead from Google Books is outside the rule: it keeps the switch the
+    // reader gave it, so a rule can never start a search for one.
+    if (isGoogleBookId(book.foreign_id)) continue;
+    const on = wanted.has(book.id) ? 1 : 0;
+    run('UPDATE books SET monitored = ? WHERE id = ?', on, book.id);
+    watched += on;
   }
-  return wanted.size;
+  return watched;
+}
+
+/** The "monitor all books" switch on an author. Google-only leads stay as they are. */
+export function monitorAllBooks(authorId, monitored) {
+  for (const book of booksOf(authorId)) {
+    if (!isGoogleBookId(book.foreign_id)) run('UPDATE books SET monitored = ? WHERE id = ?', bool(monitored), book.id);
+  }
 }

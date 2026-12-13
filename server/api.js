@@ -15,14 +15,14 @@ import { searchAll, testIndexer, isFormatAllowed, cleanQuery, clearQuarantine } 
 import { testClient, clientTypes } from './clients.js';
 import { prowlarrStatus, syncProwlarr } from './prowlarr.js';
 import { listProfiles, createProfile, updateProfile, deleteProfile, profileFor } from './quality.js';
-import { listRoots, createRoot, updateRoot, deleteRoot, applyMonitorPolicy } from './roots.js';
+import { listRoots, createRoot, updateRoot, deleteRoot, applyMonitorPolicy, monitorAllBooks } from './roots.js';
 import { listMappings, createMapping, updateMapping, deleteMapping } from './remotepaths.js';
 import { listTargets, createTarget, updateTarget, deleteTarget, testTargets, notificationTypes } from './notifications.js';
 import {
   listReleaseProfiles, createReleaseProfile, updateReleaseProfile, deleteReleaseProfile, releaseProfilesFor,
 } from './releaseprofiles.js';
 import {
-  importAuthorWorks, enrichSeries, fillAuthorFromWikipedia,
+  importAuthorWorks, enrichSeries, fillAuthorFromWikipedia, mergeGoogleWorks, fillAuthorSeries,
   refreshStaleAuthors, authorRefreshStatus,
 } from './authorrefresh.js';
 import { parseImportList, previewImportList, applyImportList, existingLibrary } from './importlists.js';
@@ -238,6 +238,8 @@ api.post('/authors', adminOnly, wrap(async (req, res) => {
     } catch (err) {
       warning = `Author added, but fetching their bibliography failed: ${err.message}`;
     }
+    // Both catalogues: Open Library's list plus the titles only Google Books has.
+    works = await mergeGoogleWorks(works, name);
     const insertBook = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
     // Two Open Library works can be the same novel, so a title is added once.
     const seen = new Set();
@@ -246,8 +248,10 @@ api.post('/authors', adminOnly, wrap(async (req, res) => {
       const title = normTitle(work.title);
       if (title && seen.has(title)) continue;
       if (title) seen.add(title);
+      // A title only Google Books listed stays unmonitored, so adding an author
+      // never starts a search for books Open Library does not confirm.
       const info = run(insertBook, authorId, work.foreignId, work.title, work.sortTitle, work.releaseDate,
-        work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
+        work.overview || '', work.coverUrl || '', bool(monitored && !work.fromGoogle), 'wanted', now());
       if (Number(info.changes) > 0) inserted += 1;
     }
     // A policy other than `all` decides which of those books are actually wanted.
@@ -279,7 +283,7 @@ api.put('/authors/:id', adminOnly, (req, res) => {
   if (!author) return res.status(404).json({ error: 'Author not found' });
   const monitored = req.body.monitored === undefined ? !!author.monitored : !!req.body.monitored;
   run('UPDATE authors SET monitored = ? WHERE id = ?', bool(monitored), author.id);
-  if (req.body.monitorBooks) run('UPDATE books SET monitored = ? WHERE author_id = ?', bool(monitored), author.id);
+  if (req.body.monitorBooks) monitorAllBooks(author.id, monitored);
   if (req.body.qualityProfileId !== undefined) {
     run('UPDATE authors SET quality_profile_id = ? WHERE id = ?',
       req.body.qualityProfileId ? Number(req.body.qualityProfileId) : null, author.id);
@@ -323,7 +327,7 @@ api.delete('/authors/:id', adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
-/** Pull the author's current bibliography and biography from Open Library. */
+/** Pull the author's current bibliography and biography from both catalogues. */
 api.post('/authors/:id/refresh', adminOnly, wrap(async (req, res) => {
   const author = get('SELECT * FROM authors WHERE id = ?', req.params.id);
   if (!author) return res.status(404).json({ error: 'Author not found' });
@@ -340,8 +344,13 @@ api.post('/authors/:id/refresh', adminOnly, wrap(async (req, res) => {
   await fillAuthorFromWikipedia(author.id, author.name);
 
   const grouped = await enrichSeries(author.id);
+  // A series is only complete when every volume is asked for by name. That is
+  // several lookups per series, so it runs behind the response and the page
+  // shows the new volumes as they arrive.
+  fillAuthorSeries(author.id).catch(() => {});
   const added = imported.added;
-  logEvent('authorUpdated', author.name, `Refreshed bibliography: ${added} new book${added === 1 ? '' : 's'}${grouped.series ? `, ${grouped.series} in series` : ''}`);
+  logEvent('authorUpdated', author.name,
+    `Refreshed bibliography: ${added} new book${added === 1 ? '' : 's'}${grouped.series ? `, ${grouped.series} in series` : ''}`);
   res.json({
     ok: true, added, key: imported.key,
     seriesGrouped: grouped.series, seriesPending: grouped.pending,

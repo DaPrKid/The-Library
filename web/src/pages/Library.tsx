@@ -5,7 +5,7 @@ import type { Author, Book, ManualCandidate, ManualImportTarget, ManualMatch, Re
 import { AddAuthor } from '../components/AddAuthor';
 import { AddBook } from '../components/AddBook';
 import { ReleaseSearch } from '../components/AddAuthor';
-import { Cover, Empty, Loading, Modal, StatusBadge, toast } from '../components/ui';
+import { Cover, Empty, Loading, Modal, StatusBadge, toast, useAutoRefresh } from '../components/ui';
 import { useApi } from '../components/ui';
 
 export default function Library() {
@@ -47,6 +47,9 @@ export default function Library() {
   }, [shelf, filter]);
 
   const refresh = () => { authors.reload(); books.reload(); };
+  // Authors and books grow while this screen is open (a refresh, an import, a
+  // download), so the shelf reloads on its own instead of showing old counts.
+  useAutoRefresh(() => { authors.reload(); books.reload(); review.reload(); }, 30_000);
 
   const marked = new Set(selected);
 

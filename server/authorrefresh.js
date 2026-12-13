@@ -5,7 +5,7 @@ import { all, get, run, now, bool, getSettings, logEvent } from './db.js';
 import {
   getAuthorWorks, getAuthorInfo, sortName, normalizeDate, getWorkDetails, seriesFromEditions,
 } from './metadata.js';
-import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, normTitle } from './sources.js';
+import { wikipediaAuthor, wikidataCatalogue, googleBookInfo, googleBooksAuthorWorks, normTitle } from './sources.js';
 import { notify } from './notify.js';
 import { backupState } from './backup.js';
 
@@ -42,10 +42,38 @@ async function findAuthorKeyLoose(name) {
   } catch { return ''; }
 }
 
+/**
+ * Open Library's list plus every title Google Books holds for the author, one
+ * row per title. Open Library stays first: it carries the work keys that the
+ * rest of the app looks up.
+ */
+export async function mergeGoogleWorks(works, authorName) {
+  const merged = [];
+  const seen = new Set();
+  for (const work of works || []) {
+    const title = normTitle(work.title);
+    if (title && seen.has(title)) continue;
+    if (title) seen.add(title);
+    merged.push(work);
+  }
+  const google = await googleBooksAuthorWorks(authorName).catch(() => []);
+  for (const work of google) {
+    const title = normTitle(work.title);
+    if (!title || seen.has(title)) continue;
+    seen.add(title);
+    // Marked so the new row starts unmonitored: a Google title is a lead to
+    // check, not a book the reader already asked Shelfarr to find.
+    merged.push({ ...work, fromGoogle: true });
+  }
+  return merged;
+}
+
 /** Insert any bibliography entries the author is missing; repairs a stale author id. */
 export async function importAuthorWorks(author, monitored) {
   const { key, works } = await resolveAuthorKey(author);
   if (!key) return { added: 0, found: 0, key: null };
+  // Google Books fills in the volumes Open Library does not list at all.
+  const complete = await mergeGoogleWorks(works, author.name);
   if (key !== author.foreign_id) run('UPDATE authors SET foreign_id = ? WHERE id = ?', key, author.id);
   const insert = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
   // One novel can be several Open Library works, so a refresh used to add the
@@ -55,17 +83,19 @@ export async function importAuthorWorks(author, monitored) {
   );
   let added = 0;
   let duplicates = 0;
-  for (const work of works) {
+  for (const work of complete) {
     const title = normTitle(work.title);
     if (title && titles.has(title)) { duplicates += 1; continue; }
+    // A title only Google Books listed is added unmonitored, so a refresh does
+    // not start a search for every book it found.
     const info = run(insert, author.id, work.foreignId, work.title, work.sortTitle, work.releaseDate,
-      work.overview || '', work.coverUrl || '', bool(monitored), 'wanted', now());
+      work.overview || '', work.coverUrl || '', bool(monitored && !work.fromGoogle), 'wanted', now());
     if (Number(info.changes) > 0) {
       added += 1;
       if (title) titles.add(title);
     }
   }
-  return { added, found: works.length, key, duplicates };
+  return { added, found: complete.length, key, duplicates };
 }
 
 /**
@@ -169,6 +199,41 @@ export async function fillAuthorFromWikipedia(authorId, name) {
   return wiki;
 }
 
+const SERIES_FILL_LIMIT = Math.max(1, Number(process.env.SERIES_FILL_LIMIT || 5));
+const SERIES_FILL_BUDGET_MS = Math.max(1000, Number(process.env.SERIES_FILL_BUDGET_MS || 45000));
+
+/**
+ * Every series the author has books in, asked for as a whole, so the author page
+ * lists all volumes and not only the ones that reached the library. Bounded: a
+ * few series per refresh, inside a time budget.
+ */
+export async function fillAuthorSeries(authorId) {
+  const author = get('SELECT id, name FROM authors WHERE id = ?', Number(authorId));
+  const summary = { series: 0, added: 0 };
+  if (!author) return summary;
+  const names = all(
+    `SELECT TRIM(series) AS name FROM books
+      WHERE author_id = ? AND TRIM(COALESCE(series, '')) <> ''
+      GROUP BY TRIM(series) ORDER BY COUNT(*) DESC, name ASC LIMIT ?`,
+    author.id, SERIES_FILL_LIMIT
+  );
+  if (!names.length) return summary;
+  // Imported here, not at the top: series.js already imports this module.
+  const { importSeriesWorks } = await import('./series.js');
+  const started = Date.now();
+  for (const { name } of names) {
+    if (Date.now() - started >= SERIES_FILL_BUDGET_MS) break;
+    try {
+      const result = await importSeriesWorks(name, author.name);
+      summary.series += 1;
+      summary.added += result.added || 0;
+    } catch {
+      // A series the catalogues cannot answer is tried again on the next refresh.
+    }
+  }
+  return summary;
+}
+
 /**
  * The refresh itself, without the HTTP layer: bibliography, biography, and
  * (optionally) series grouping. The route and the scheduled worker share it so a
@@ -235,7 +300,7 @@ export async function refreshStaleAuthors({ limit = BATCH, force = false, refres
   authorRefreshRun.running = true;
   const startedAt = now();
   const since = new Date(Date.now() - Math.max(hours, 1) * 3600_000).toISOString();
-  const summary = { checked: 0, refreshed: 0, added: 0, failed: 0, authors: [], errors: [] };
+  const summary = { checked: 0, refreshed: 0, added: 0, failed: 0, seriesFilled: 0, seriesAdded: 0, authors: [], errors: [] };
 
   try {
     const rows = all(
@@ -267,6 +332,11 @@ export async function refreshStaleAuthors({ limit = BATCH, force = false, refres
             message: `${result.added} new book${result.added === 1 ? '' : 's'} added from Open Library`,
           }).catch(() => {});
         }
+        // The whole series, not only the volumes that reached the library, so
+        // the author page lists every volume the catalogues know.
+        const filled = await fillAuthorSeries(author.id);
+        summary.seriesFilled += filled.series;
+        summary.seriesAdded += filled.added;
       } catch (err) {
         summary.failed += 1;
         summary.errors.push(`${author.name}: ${err.message}`);
@@ -278,9 +348,9 @@ export async function refreshStaleAuthors({ limit = BATCH, force = false, refres
     authorRefreshRun.lastResult = { ...summary, errors: [...new Set(summary.errors)].slice(0, 10), finishedAt: now() };
   }
 
-  if (summary.added > 0) {
+  if (summary.added > 0 || summary.seriesAdded > 0) {
     logEvent('authorRefresh', 'Author refresh',
-      `Found ${summary.added} new book${summary.added === 1 ? '' : 's'} across ${summary.authors.length} author${summary.authors.length === 1 ? '' : 's'}`,
+      `Found ${summary.added} new book${summary.added === 1 ? '' : 's'} across ${summary.authors.length} author${summary.authors.length === 1 ? '' : 's'}${summary.seriesAdded ? `, ${summary.seriesAdded} series volume${summary.seriesAdded === 1 ? '' : 's'}` : ''}`,
       null);
   }
   return summary;

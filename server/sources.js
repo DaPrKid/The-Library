@@ -16,6 +16,14 @@ const WIKIDATA = 'https://www.wikidata.org';
 const WIKIDATA_QUERY = process.env.WIKIDATA_SPARQL_URL || 'https://query.wikidata.org/sparql';
 const WIKIPEDIA = 'https://en.wikipedia.org';
 const GOOGLE_BOOKS = 'https://www.googleapis.com/books/v1/volumes';
+const GOOGLE_AUTHOR_PAGES = 4;
+
+/**
+ * The id prefix for a title that only Google Books listed. It is a lead to
+ * check, not a confirmed work, so the rest of the app can tell the two apart.
+ */
+export const GOOGLE_BOOK_ID_PREFIX = 'gb-';
+export const isGoogleBookId = (foreignId) => String(foreignId || '').startsWith(GOOGLE_BOOK_ID_PREFIX);
 
 const clean = (s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
 
@@ -159,4 +167,45 @@ export async function googleBookInfo(title, authorName = '') {
     coverUrl: (info.imageLinks?.thumbnail || '').replace(/^http:/, 'https:'),
     releaseDate: clean(info.publishedDate || ''),
   };
+}
+
+/**
+ * The author's bibliography from Google Books, for the titles Open Library does
+ * not hold. Google answers 40 editions per page, so the pages are walked and one
+ * title is kept once. Empty without a key, like the other Google calls.
+ */
+export async function googleBooksAuthorWorks(authorName) {
+  const apiKey = googleBooksApiKey();
+  const name = clean(authorName);
+  if (!apiKey || !name) return [];
+  const wanted = normTitle(name);
+  const found = new Map();
+  for (let page = 0; page < GOOGLE_AUTHOR_PAGES; page += 1) {
+    const url = `${GOOGLE_BOOKS}?q=${encodeURIComponent(`inauthor:"${name}"`)}&maxResults=40&startIndex=${page * 40}&key=${encodeURIComponent(apiKey)}`;
+    const data = await getJson(url).catch(() => null);
+    const items = data?.items || [];
+    if (!items.length) break;
+    for (const item of items) {
+      const info = item?.volumeInfo || {};
+      const title = clean(info.title);
+      if (!title) continue;
+      // A study guide or an anthology names the author but is not their book.
+      const writers = (info.authors || []).map(normTitle);
+      if (writers.length && !writers.some((w) => w.includes(wanted) || wanted.includes(w))) continue;
+      // A box set is every volume again, not a volume of its own.
+      if (/\bbox(ed)? set\b/i.test(title)) continue;
+      const titleKey = normTitle(title);
+      if (!titleKey || found.has(titleKey)) continue;
+      found.set(titleKey, {
+        foreignId: `${GOOGLE_BOOK_ID_PREFIX}${item.id || titleKey.replace(/\s+/g, '-')}`,
+        title,
+        sortTitle: title.toLowerCase().replace(/^(the|a|an)\s+/, ''),
+        releaseDate: clean(info.publishedDate || ''),
+        overview: clean(info.description || ''),
+        coverUrl: (info.imageLinks?.thumbnail || '').replace(/^http:/, 'https:'),
+      });
+    }
+    if (items.length < 40) break;
+  }
+  return [...found.values()];
 }

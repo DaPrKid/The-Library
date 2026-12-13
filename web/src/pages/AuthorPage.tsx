@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book } from '../lib/api';
-import { Cover, Empty, Loading, Modal, StatusBadge, Toggle, toast, useApi } from '../components/ui';
+import { Cover, Empty, Loading, Modal, StatusBadge, Toggle, toast, useApi, useAutoRefresh } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { AuthorSettingsFields } from '../components/AuthorSettingsFields';
 
@@ -58,6 +58,9 @@ export default function AuthorPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { data, error, loading, reload } = useApi(() => api.author(id!), [id]);
+  // Books and series arrive from the background workers, so the page keeps
+  // itself current without a manual refresh.
+  useAutoRefresh(reload, 20_000);
   const [searching, setSearching] = useState<Book | null>(null);
   const [busy, setBusy] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -148,6 +151,7 @@ export default function AuthorPage() {
         ? `Added ${res.added} book${res.added === 1 ? '' : 's'} from Open Library`
         : `${data.name} is already up to date`];
       if (res.seriesGrouped) parts.push(`${res.seriesGrouped} sorted into series`);
+      parts.push('finding the rest of each series — this page updates itself');
       toast(parts.join(' · '), res.added ? 'success' : 'info');
       if (res.seriesPending) {
         toast(`${res.seriesPending} book${res.seriesPending === 1 ? '' : 's'} still to check — press Refresh again to finish`, 'info');
@@ -351,7 +355,7 @@ export default function AuthorPage() {
             <button className="btn btn-sm" onClick={() => setSettingsOpen(true)} title="How much of this bibliography is wanted, and where it is filed">
               Settings
             </button>
-            <button className="btn btn-sm" onClick={refreshBibliography} disabled={busy} title="Import any missing books from Open Library and sort them into series">
+            <button className="btn btn-sm" onClick={refreshBibliography} disabled={busy} title="Import missing books from Open Library and Google Books, sort them into series and find every volume">
               Refresh
             </button>
             <button className="btn btn-danger-ghost" onClick={removeAuthor} disabled={busy}>Remove</button>

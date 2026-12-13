@@ -28,6 +28,31 @@ export function useApi<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   return { data, error, loading, reload, setData: update };
 }
 
+/**
+ * Reload a page on a timer while its tab is visible, so books and series that
+ * arrive in the background show up without a manual refresh. A hidden tab is
+ * left alone, and the timer starts again when the reader comes back.
+ */
+export function useAutoRefresh(reload: () => void, intervalMs = 30_000) {
+  const saved = useRef(reload);
+  saved.current = reload;
+  useEffect(() => {
+    if (intervalMs <= 0) return;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const start = () => {
+      if (timer) return;
+      timer = setInterval(() => {
+        if (document.visibilityState === 'visible') saved.current();
+      }, intervalMs);
+    };
+    const stop = () => { if (timer) { clearInterval(timer); timer = undefined; } };
+    const onVisibility = () => (document.visibilityState === 'visible' ? start() : stop());
+    start();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { stop(); document.removeEventListener('visibilitychange', onVisibility); };
+  }, [intervalMs]);
+}
+
 // ---------------- toasts ----------------
 type ToastKind = 'info' | 'success' | 'error';
 type Toast = { id: number; message: string; kind: ToastKind };

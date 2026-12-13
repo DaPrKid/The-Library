@@ -2,13 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book, BookFile, MatchCandidate } from '../lib/api';
-import { Cover, Loading, Markdown, Modal, StatusBadge, Toggle, toast, useApi } from '../components/ui';
+import { Cover, Loading, Markdown, Modal, StatusBadge, Toggle, toast, useApi, useAutoRefresh } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
 
 export default function BookPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { data, error, loading, reload } = useApi(() => api.book(id!), [id]);
+  // A book changes from the queue and the metadata worker; reload on a timer so
+  // the status, series and file appear without a manual refresh.
+  useAutoRefresh(reload, 20_000);
   const [searching, setSearching] = useState(false);
   const [matching, setMatching] = useState(false);
   const [busy, setBusy] = useState(false);

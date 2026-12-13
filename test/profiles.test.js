@@ -105,3 +105,24 @@ test('monitor policies decide which books are watched', () => {
   roots.applyMonitorPolicy(authorId, 'none');
   assert.equal(get('SELECT COUNT(*) AS n FROM books WHERE author_id = ? AND monitored = 1', authorId).n, 0);
 });
+
+test('a title only Google Books listed stays unmonitored under every policy', () => {
+  const authorId = addAuthor('Lemony Snicket');
+  const listed = addBook(authorId, 'The End', { releaseDate: '2006-10-13' });
+  // Google-only rows carry a `gb-` id and start unmonitored.
+  const googleOnly = Number(run(
+    'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    authorId, 'gb-google-only-1', 'A Google Only Title', 'a google only title', '2007-01-01', '', '', 0, 'wanted', now()
+  ).lastInsertRowid);
+
+  for (const policy of ['all', 'future', 'missing', 'all']) {
+    roots.applyMonitorPolicy(authorId, policy);
+    assert.equal(get('SELECT monitored FROM books WHERE id = ?', googleOnly).monitored, 0, `policy ${policy}`);
+  }
+  assert.equal(get('SELECT monitored FROM books WHERE id = ?', listed).monitored, 1);
+
+  // A switch the reader sets by hand stays set: the policy does not undo it.
+  run('UPDATE books SET monitored = 1 WHERE id = ?', googleOnly);
+  roots.applyMonitorPolicy(authorId, 'all');
+  assert.equal(get('SELECT monitored FROM books WHERE id = ?', googleOnly).monitored, 1);
+});
