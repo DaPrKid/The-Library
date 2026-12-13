@@ -11,7 +11,7 @@ process.env.DOWNLOADS_PATH = path.join(dir, 'downloads');
 process.env.EMBED_METADATA = '0';
 
 const {
-  guessFromPath, isbnFromPath, bookFromWork, applyManualImport,
+  guessFromPath, isbnFromPath, bookFromWork, applyManualImport, matchesSeriesVolume,
 } = await import('../server/manual.js');
 const { all, get, run, now } = await import('../server/db.js');
 
@@ -45,6 +45,17 @@ test('reads a dotted, all-lowercase scene name', () => {
     { title: 'a kingdom of flesh and fire', author: 'jennifer l armentrout' });
   assert.deepEqual(guess('brandon.sanderson.-.mistborn.epub'),
     { title: 'mistborn', author: 'brandon sanderson' });
+});
+
+test('names a cut-short series download by its volume', () => {
+  const book = { series: 'Series of Unfortunate Events', series_index: '4', author_name: 'Lemony Snicket' };
+  assert.equal(matchesSeriesVolume(
+    'Snicket,_Lemony_-_A_Series_of_Unfortunate_Events_04_-_The_Miserable_Mill.mobi', book), true);
+  assert.equal(matchesSeriesVolume('A Series of Unfortunate Events 4- The Mi - Snicket_ Lemony.epub', book), true);
+  // A different volume, a different author, or no series at all is not a match.
+  assert.equal(matchesSeriesVolume('Snicket, Lemony - A Series of Unfortunate Events 05 - The Austere Academy', book), false);
+  assert.equal(matchesSeriesVolume('A Series of Unfortunate Events 04 - The Miserable Mill - Another Author', book), false);
+  assert.equal(matchesSeriesVolume('The Miserable Mill - Lemony Snicket', book), false);
 });
 
 test('finds an ISBN sitting in a filename', () => {

@@ -227,8 +227,28 @@ export async function lookupWork(guess, { search = searchBooks } = {}) {
   return result;
 }
 
+/**
+ * A release name often cuts the title short ("… Events 04 - The Miserable Mi"),
+ * so the words left do not name the book. The series name and the volume number
+ * do. Both must be in the name, and so must the author's name.
+ */
+export function matchesSeriesVolume(text, book = {}) {
+  const hay = normaliseName(text);
+  const series = normaliseName(book.series || '');
+  const index = Number(String(book.series_index || '').match(/\d+/)?.[0]);
+  if (!hay || !series || !index) return false;
+  if (!hay.includes(series)) return false;
+  const numbers = [...hay.matchAll(/(?<!\d)(\d{1,3})(?!\d)/g)].map((match) => Number(match[1]));
+  if (!numbers.includes(index)) return false;
+  const authorWords = normaliseName(book.author_name || '').split(' ').filter(Boolean);
+  return authorWords.length > 0 && authorWords.every((word) => hay.includes(word));
+}
+
 /** A target only when the evidence is strong enough to file without a look. */
 function confidentTarget(file) {
+  // One volume of a series is named by its number, not by the cut-off title.
+  const volumes = file.suggestions.filter((row) => row.seriesMatch);
+  if (volumes.length === 1) return { bookId: volumes[0].id };
   const suggestion = file.suggestions[0];
   if (suggestion && suggestion.score >= 3
     && normTitle(suggestion.title) === normTitle(file.guess.title)) {
@@ -255,7 +275,7 @@ export async function listCandidates() {
 
   const { files: onDisk, truncated } = await walk(root);
   const known = new Set(all('SELECT path FROM book_files').map((row) => path.resolve(row.path)));
-  const books = all(`SELECT b.id, b.title, b.media_type, a.name AS author_name,
+  const books = all(`SELECT b.id, b.title, b.media_type, b.series, b.series_index, a.name AS author_name,
       (SELECT format FROM book_files f WHERE f.book_id = b.id ORDER BY id LIMIT 1) AS file_format
     FROM books b JOIN authors a ON a.id = b.author_id`);
 
@@ -285,9 +305,14 @@ export async function listCandidates() {
     guess.isbn = isbnFromPath(candidate.path);
     const suggestions = books
       .map((book) => {
+        const seriesMatch = matchesSeriesVolume(`${candidate.path} ${guess.title} ${guess.author}`, book);
         const score = titleScore(candidate.path, book.title) + (guess.title ? titleScore(guess.title, book.title) : 0)
-          + (guess.author && normaliseName(book.author_name).includes(normaliseName(guess.author)) ? 1 : 0);
-        return { id: book.id, title: book.title, author: book.author_name, mediaType: book.media_type, hasFile: !!book.file_format, score };
+          + (guess.author && normaliseName(book.author_name).includes(normaliseName(guess.author)) ? 1 : 0)
+          + (seriesMatch ? 20 : 0);
+        return {
+          id: book.id, title: book.title, author: book.author_name, mediaType: book.media_type,
+          hasFile: !!book.file_format, seriesMatch, score,
+        };
       })
       .filter((row) => row.score > 0)
       .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
