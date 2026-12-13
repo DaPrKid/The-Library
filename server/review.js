@@ -66,7 +66,11 @@ export async function autoImportDownloads({
 
   const batch = await apply(items);
   for (const result of batch.results) {
-    if (!result.ok) continue;
+    if (!result.ok) {
+      // A refused file stays on the review list, so the log is the only clue.
+      console.error('[autoimport]', result.path, result.error);
+      continue;
+    }
     // Mark the download handled, so a kept copy (hardlink or copy mode) and a
     // file that was already waiting are not offered again.
     run(`INSERT INTO review_queue(path, size, format, discovered_at, dismissed_at) VALUES(?,?,?,?,?)
