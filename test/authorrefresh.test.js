@@ -23,7 +23,7 @@ function addAuthor(name, { monitored = 1, lastRefresh = null } = {}) {
 
 const due = addAuthor('Due Author');
 addAuthor('Recent Author', { lastRefresh: now() });
-addAuthor('Unmonitored Author', { monitored: 0 });
+const unmonitored = addAuthor('Unmonitored Author', { monitored: 0 });
 
 test('the refresh interval defaults to a day, can be off, and is whole hours', () => {
   assert.equal(refreshIntervalHours({ refreshIntervalHours: '24' }), 24);
@@ -34,7 +34,7 @@ test('the refresh interval defaults to a day, can be off, and is whole hours', (
   assert.equal(refreshIntervalHours({ refreshIntervalHours: '-3' }), 24);
 });
 
-test('only monitored authors past the interval are refreshed', async () => {
+test('every author past the interval is refreshed, monitored first', async () => {
   const seen = [];
   const result = await refreshStaleAuthors({
     limit: 10,
@@ -44,9 +44,10 @@ test('only monitored authors past the interval are refreshed', async () => {
     },
   });
 
-  assert.deepEqual(seen, [due]);
-  assert.equal(result.checked, 1);
-  assert.equal(result.refreshed, 1);
+  // An unmonitored author still gets a current catalogue; it just comes second.
+  assert.deepEqual(seen, [due, unmonitored]);
+  assert.equal(result.checked, 2);
+  assert.equal(result.refreshed, 2);
   assert.equal(result.added, 2);
   assert.equal(result.failed, 0);
   assert.deepEqual(result.authors, ['Due Author (+2)']);

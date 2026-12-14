@@ -56,6 +56,8 @@ export interface Book {
   metadata_locked?: number | boolean;
   monitored: boolean;
   status: 'wanted' | 'downloading' | 'available' | 'missing';
+  /** When the book row was created, for sorting the shelf by "Added". */
+  added_at?: string;
   hasFile: boolean;
   file: BookFile | null;
   files?: BookFile[];

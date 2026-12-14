@@ -90,7 +90,10 @@ The same library on a phone: ![The library on a phone](docs/library-mobile.png)
   is new against your shelf, then add the missing rows as wanted books in one go.
 - **Indexer limits** — a minimum seeder count, maximum age and maximum size per indexer, plus
   separate audiobook categories. Releases that fail a limit are reported with the reason
-  instead of silently disappearing.
+  instead of silently disappearing. A switch on each row turns one indexer off without deleting
+  it, and a Prowlarr sync does not switch it back on.
+- **Library order** — sort the shelf by title A–Z or Z–A, by when it was added, by author, or by
+  series so a collection sits together in reading order.
 - **Notifications** — webhook and email, plus Gotify, ntfy, Discord, Telegram, Slack and
   Pushover, each with its own event filter and a Test button that reports what it actually did.
 - **Queue & import** — progress polling, automatic import into
@@ -101,9 +104,10 @@ The same library on a phone: ![The library on a phone](docs/library-mobile.png)
   release in your preferred format and cools down books that have no release yet. A book that
   finds nothing records why — no releases, everything the wrong format, or excluded by a named
   profile — and every run that looked at something writes a History row.
-- **Scheduled author refresh** — monitored authors are checked again every day by default, so a
-  new book by someone you follow appears in Wanted and on the calendar without pressing Refresh.
-  The interval is a setting, and `0` turns it off for a purely manual library.
+- **Scheduled author refresh** — every author in the library is checked again every day by
+  default, so a new book appears in Wanted and on the calendar without pressing Refresh. A
+  refresh also fills blank covers, dates and series names on books it already has. Monitored
+  authors go first. The interval is a setting, and `0` turns it off for a purely manual library.
 - **Upgrades** — set a format cutoff (EPUB by default) and the background search replaces a PDF
   or MOBI with a better edition when one appears, deleting the file it replaced.
 - **Library management** — scan the books folder to adopt files Shelfarr did not download,

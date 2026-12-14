@@ -12,6 +12,9 @@ import { backupState } from './backup.js';
 const CHECK_MS = Number(process.env.AUTHOR_REFRESH_CHECK_MS || 600_000);
 const SERIES_REVISIT_DAYS = Math.max(1, Number(process.env.SERIES_REVISIT_DAYS || 30));
 const BATCH = Math.max(1, Number(process.env.AUTHOR_REFRESH_BATCH || 3));
+// Series and missing covers are filled on a scheduled pass too, but only for a
+// short while, so one huge bibliography never holds the worker for minutes.
+const SCHEDULED_ENRICH_MS = Math.max(1000, Number(process.env.SCHEDULED_ENRICH_MS || 20_000));
 const DEFAULT_INTERVAL_HOURS = 24;
 
 /**
@@ -77,22 +80,34 @@ export async function importAuthorWorks(author, monitored) {
   if (key !== author.foreign_id) run('UPDATE authors SET foreign_id = ? WHERE id = ?', key, author.id);
   const insert = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
   // One novel can be several Open Library works, so a refresh used to add the
-  // same title again. A title the author already holds is skipped.
-  const titles = new Set(
-    all('SELECT title FROM books WHERE author_id = ?', author.id).map((row) => normTitle(row.title))
+  // same title again. A title the author already holds is skipped, but its blank
+  // fields are filled from the fresh record: a refresh updates books too.
+  const held = new Map(
+    all('SELECT id, title, cover_url, release_date, overview FROM books WHERE author_id = ?', author.id)
+      .map((row) => [normTitle(row.title), row])
   );
   let added = 0;
   let duplicates = 0;
   for (const work of complete) {
     const title = normTitle(work.title);
-    if (title && titles.has(title)) { duplicates += 1; continue; }
+    const known = title ? held.get(title) : null;
+    if (known) {
+      duplicates += 1;
+      // COALESCE keeps anything already set, so an edited title or cover stays.
+      run(`UPDATE books SET cover_url = COALESCE(NULLIF(cover_url, ''), ?),
+             release_date = COALESCE(release_date, ?),
+             overview = COALESCE(NULLIF(overview, ''), ?)
+           WHERE id = ?`,
+        work.coverUrl || '', normalizeDate(work.releaseDate), work.overview || '', known.id);
+      continue;
+    }
     // A title only Google Books listed is added unmonitored, so a refresh does
     // not start a search for every book it found.
     const info = run(insert, author.id, work.foreignId, work.title, work.sortTitle, work.releaseDate,
       work.overview || '', work.coverUrl || '', bool(monitored && !work.fromGoogle), 'wanted', now());
     if (Number(info.changes) > 0) {
       added += 1;
-      if (title) titles.add(title);
+      if (title) held.set(title, { id: Number(info.lastInsertRowid) });
     }
   }
   return { added, found: complete.length, key, duplicates };
@@ -303,10 +318,13 @@ export async function refreshStaleAuthors({ limit = BATCH, force = false, refres
   const summary = { checked: 0, refreshed: 0, added: 0, failed: 0, seriesFilled: 0, seriesAdded: 0, authors: [], errors: [] };
 
   try {
+    // Every author in the library is checked, not only the monitored ones: an
+    // unmonitored author still needs a current catalogue. New books stay
+    // unmonitored for such an author, and monitored authors are served first.
     const rows = all(
-      `SELECT id, name, last_refresh_at FROM authors
-        WHERE monitored = 1 AND (last_refresh_at IS NULL OR last_refresh_at < ?)
-        ORDER BY COALESCE(last_refresh_at, '') ASC, id ASC
+      `SELECT id, name, last_refresh_at, monitored FROM authors
+        WHERE last_refresh_at IS NULL OR last_refresh_at < ?
+        ORDER BY monitored DESC, COALESCE(last_refresh_at, '') ASC, id ASC
         LIMIT ?`,
       since, Math.min(Math.max(Number(limit) || BATCH, 1), 25)
     );
@@ -317,7 +335,9 @@ export async function refreshStaleAuthors({ limit = BATCH, force = false, refres
       // first thing every run tries forever.
       run('UPDATE authors SET last_refresh_at = ? WHERE id = ?', now(), author.id);
       try {
-        const result = await refresh(author.id, { enrich: false });
+        // Series names and blank covers are filled on the same pass, inside a
+        // small budget, so a refresh updates the books and not only the counts.
+        const result = await refresh(author.id, { enrich: true, enrichBudgetMs: SCHEDULED_ENRICH_MS });
         if (!result?.key) {
           summary.failed += 1;
           summary.errors.push(`${author.name}: not found on Open Library`);

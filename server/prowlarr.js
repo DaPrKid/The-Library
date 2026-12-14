@@ -164,7 +164,12 @@ export async function syncProwlarr() {
     const remoteId = Number(indexer.id);
     seen.add(remoteId);
     const local = get("SELECT * FROM indexers WHERE type = 'prowlarr' AND prowlarr_id = ?", remoteId);
-    const enabled = indexer.enable === false ? 0 : 1;
+    const remoteOn = indexer.enable !== false;
+    // A sync turns an indexer off when Prowlarr does, but it must not turn one
+    // back on that was switched off here or quarantined after failures.
+    const offHere = !!local && !local.enabled && local.last_error !== 'Disabled in Prowlarr';
+    const enabled = remoteOn && !offHere ? 1 : 0;
+    const lastError = remoteOn ? (offHere ? local.last_error : '') : 'Disabled in Prowlarr';
     const categories = bookCategories(indexer);
 
     if (!local) {
@@ -178,8 +183,7 @@ export async function syncProwlarr() {
     }
 
     run('UPDATE indexers SET name = ?, enabled = ?, categories = ?, last_error = ? WHERE id = ?',
-      indexer.name || local.name, enabled, categories || local.categories,
-      enabled ? '' : 'Disabled in Prowlarr', local.id);
+      indexer.name || local.name, enabled, categories || local.categories, lastError, local.id);
     updated += 1;
   }
 

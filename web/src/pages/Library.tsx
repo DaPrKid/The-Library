@@ -8,11 +8,52 @@ import { ReleaseSearch } from '../components/AddAuthor';
 import { Cover, Empty, Loading, Modal, StatusBadge, toast, useAutoRefresh } from '../components/ui';
 import { useApi } from '../components/ui';
 
+type BookSort = 'title-asc' | 'title-desc' | 'added' | 'author' | 'series';
+type AuthorSort = 'name-asc' | 'name-desc';
+
+// Library order: blind to case and accents, and "Book 2" comes before "Book 10".
+const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+
+const seriesOf = (book: Book) => (book.series || '').trim();
+
+/** A sorted copy of the shelf, so the filtered list is never changed in place. */
+function sortBooks(list: Book[], sort: BookSort): Book[] {
+  const copy = [...list];
+  if (sort === 'title-desc') return copy.sort((a, b) => byName.compare(b.title, a.title));
+  if (sort === 'added') {
+    // Newest first; the second test keeps the same-day order steady.
+    return copy.sort((a, b) => String(b.added_at || '').localeCompare(String(a.added_at || ''))
+      || byName.compare(a.title, b.title));
+  }
+  if (sort === 'author') {
+    return copy.sort((a, b) => byName.compare(a.author_name, b.author_name) || byName.compare(a.title, b.title));
+  }
+  if (sort === 'series') {
+    // Books in a collection sit together in reading order; loose books come after.
+    return copy.sort((a, b) => {
+      const aSeries = seriesOf(a);
+      const bSeries = seriesOf(b);
+      if (!aSeries !== !bSeries) return aSeries ? -1 : 1;
+      const byCollection = byName.compare(aSeries, bSeries);
+      if (byCollection) return byCollection;
+      const aIndex = Number.parseFloat(a.series_index || '');
+      const bIndex = Number.parseFloat(b.series_index || '');
+      const aPos = Number.isFinite(aIndex) ? aIndex : Number.MAX_SAFE_INTEGER;
+      const bPos = Number.isFinite(bIndex) ? bIndex : Number.MAX_SAFE_INTEGER;
+      if (aPos !== bPos) return aPos - bPos;
+      return byName.compare(a.title, b.title);
+    });
+  }
+  return copy.sort((a, b) => byName.compare(a.title, b.title));
+}
+
 export default function Library() {
   const authors = useApi(() => api.authors(), []);
   const books = useApi(() => api.books(), []);
   const [tab, setTab] = useState<'authors' | 'books'>('authors');
   const [filter, setFilter] = useState('');
+  const [bookSort, setBookSort] = useState<BookSort>('title-asc');
+  const [authorSort, setAuthorSort] = useState<AuthorSort>('name-asc');
   const [adding, setAdding] = useState(false);
   const [addingBook, setAddingBook] = useState(false);
   const [searching, setSearching] = useState<Book | null>(null);
@@ -31,6 +72,12 @@ export default function Library() {
     return list.filter((a) => a.name.toLowerCase().includes(q));
   }, [authors.data, filter]);
 
+  const visibleAuthors = useMemo(() => {
+    const list = [...filteredAuthors];
+    list.sort((a, b) => byName.compare(a.name, b.name));
+    return authorSort === 'name-desc' ? list.reverse() : list;
+  }, [filteredAuthors, authorSort]);
+
   // The Library is the shelf, not the bibliography: only books on disk, or ones
   // you chose to monitor, belong here. The rest of an author's bibliography
   // stays on their page until you ask for it.
@@ -45,6 +92,8 @@ export default function Library() {
     // the word is only in the series field.
     return q ? shelf.filter((b) => `${b.title} ${b.author_name} ${b.series || ''}`.toLowerCase().includes(q)) : shelf;
   }, [shelf, filter]);
+
+  const visibleBooks = useMemo(() => sortBooks(filteredBooks, bookSort), [filteredBooks, bookSort]);
 
   const refresh = () => { authors.reload(); books.reload(); };
   // Authors and books grow while this screen is open (a refresh, an import, a
@@ -108,6 +157,22 @@ export default function Library() {
         </div>
         <div className="page-actions">
           <input className="input input-search" placeholder="Filter library" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          {tab === 'authors' ? (
+            <select className="input input-sort" aria-label="Sort authors" value={authorSort}
+              onChange={(e) => setAuthorSort(e.target.value as AuthorSort)}>
+              <option value="name-asc">Name A–Z</option>
+              <option value="name-desc">Name Z–A</option>
+            </select>
+          ) : (
+            <select className="input input-sort" aria-label="Sort books" value={bookSort}
+              onChange={(e) => setBookSort(e.target.value as BookSort)}>
+              <option value="title-asc">Title A–Z</option>
+              <option value="title-desc">Title Z–A</option>
+              <option value="added">Recently added</option>
+              <option value="author">Author A–Z</option>
+              <option value="series">Series</option>
+            </select>
+          )}
           {tab === 'books' && (
             <button className={selecting ? 'btn btn-primary' : 'btn'} onClick={startSelecting}
               title="Pick several books to change or remove them at once">
@@ -139,8 +204,8 @@ export default function Library() {
       {tab === 'books' && selecting && (
         <div className="bulk-bar">
           <strong>{selected.length} selected</strong>
-          <button className="btn btn-xs" disabled={selected.length === filteredBooks.length}
-            onClick={() => setSelected(filteredBooks.map((book) => book.id))}>Select all</button>
+          <button className="btn btn-xs" disabled={selected.length === visibleBooks.length}
+            onClick={() => setSelected(visibleBooks.map((book) => book.id))}>Select all</button>
           <button className="btn btn-xs" disabled={!selected.length} onClick={() => setSelected([])}>Clear</button>
           <div className="bulk-actions">
             <button className="btn btn-sm" disabled={!selected.length || bulkBusy}
@@ -163,7 +228,7 @@ export default function Library() {
             action={!filter ? <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add your first author</button> : undefined} />
         ) : (
           <div className="author-grid">
-            {filteredAuthors.map((author) => <AuthorCard key={author.id} author={author} />)}
+            {visibleAuthors.map((author) => <AuthorCard key={author.id} author={author} />)}
           </div>
         )
       )}
@@ -174,7 +239,7 @@ export default function Library() {
             action={<button className="btn btn-primary" onClick={() => setAddingBook(true)}>+ Add a book</button>} />
         ) : (
           <div className="book-grid">
-            {filteredBooks.map((book) => (
+            {visibleBooks.map((book) => (
               <div key={book.id}
                 className={`book-card${selecting ? ' is-selecting' : ''}${marked.has(book.id) ? ' is-selected' : ''}`}
                 onClick={selecting ? () => toggleSelected(book.id) : undefined}>

@@ -4,7 +4,7 @@ import type {
   DownloadClient, ImportListPreview, ImportListPreviewItem, ImportListResult, Indexer, NotificationTarget, NotificationType,
   PathMapping, QualityProfile, RootFolder, Settings,
 } from '../lib/api';
-import { Loading, Modal, toast, useApi } from '../components/ui';
+import { Loading, Modal, Toggle, toast, useApi } from '../components/ui';
 import { MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
 
 export default function SettingsPage() {
@@ -276,7 +276,7 @@ the other sources cannot describe.
               <option value="72">Every 3 days</option>
               <option value="168">Every week</option>
             </select>
-            <small className="muted">Checks monitored authors for newly published books, so Wanted and the calendar stay current.</small>
+            <small className="muted">Checks every author in your library for newly published books, so Wanted and the calendar stay current.</small>
           </label>
         </div>
         <div className="automation-run">
@@ -350,6 +350,21 @@ const emptyIndexer: Indexer = { name: '', type: 'newznab', url: '', api_key: '',
 function IndexerSettings() {
   const { data, error, loading, reload } = useApi(() => api.indexers(), []);
   const [editing, setEditing] = useState<Indexer | null>(null);
+  const [switching, setSwitching] = useState(0);
+
+  /** Turn one indexer off, so searches skip it, or back on. */
+  const toggle = async (indexer: Indexer) => {
+    if (!indexer.id) return;
+    setSwitching(indexer.id);
+    try {
+      await api.updateIndexer(indexer.id, { enabled: !indexer.enabled });
+      toast(indexer.enabled
+        ? `${indexer.name} is off — searches skip it now`
+        : `${indexer.name} is on — searches use it again`, 'success');
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setSwitching(0); }
+  };
 
   const remove = async (indexer: Indexer) => {
     if (!confirm(`Delete indexer "${indexer.name}"?`)) return;
@@ -373,7 +388,10 @@ function IndexerSettings() {
         <div className="panel-head">
           <div>
             <h2>Indexers</h2>
-            <p className="muted small">Where Shelfarr looks for releases. Project Gutenberg is built in and needs no API key.</p>
+            <p className="muted small">
+              Where Shelfarr looks for releases. Project Gutenberg is built in and needs no API key.
+              Turn one off to keep it out of every search; it stays saved.
+            </p>
           </div>
           <button className="btn btn-primary" onClick={() => setEditing({ ...emptyIndexer })}>+ Add indexer</button>
         </div>
@@ -390,7 +408,13 @@ function IndexerSettings() {
                 <td><span className="chip">{indexer.type}</span></td>
                 <td className="muted cell-title">{indexer.url || '—'}</td>
                 <td className="muted">{indexer.priority}</td>
-                <td><span className={indexer.enabled ? 'dot dot-on' : 'dot'} /></td>
+                <td>
+                  <span className="switchline" title={indexer.enabled ? 'On — searches use it' : 'Off — searches skip it'}>
+                    <Toggle checked={indexer.enabled} onChange={() => toggle(indexer)}
+                      label={`${indexer.name} enabled`} />
+                    {switching === indexer.id && <span className="muted small">Saving…</span>}
+                  </span>
+                </td>
                 <td className="cell-actions">
                   <button className="btn btn-sm btn-ghost" onClick={() => test(indexer)}>Test</button>
                   <button className="btn btn-sm" onClick={() => setEditing(indexer)}>Edit</button>
