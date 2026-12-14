@@ -67,14 +67,20 @@ export async function autoImportDownloads({
   const batch = await apply(items);
   for (const result of batch.results) {
     if (!result.ok) {
-      // A refused file stays on the review list, so the log is the only clue.
+      // The file stays on the review list with the reason, so the cause can be
+      // fixed without reading the container log.
       console.error('[autoimport]', result.path, result.error);
+      const stat = await fsp.stat(result.path).catch(() => null);
+      run(`INSERT INTO review_queue(path, size, format, discovered_at, auto_error) VALUES(?,?,?,?,?)
+        ON CONFLICT(path) DO UPDATE SET auto_error = excluded.auto_error`,
+        path.resolve(result.path), stat?.size || 0, path.extname(result.path).slice(1).toLowerCase(), now(),
+        String(result.error || 'Automatic import failed'));
       continue;
     }
     // Mark the download handled, so a kept copy (hardlink or copy mode) and a
     // file that was already waiting are not offered again.
-    run(`INSERT INTO review_queue(path, size, format, discovered_at, dismissed_at) VALUES(?,?,?,?,?)
-      ON CONFLICT(path) DO UPDATE SET dismissed_at = excluded.dismissed_at`,
+    run(`INSERT INTO review_queue(path, size, format, discovered_at, dismissed_at, auto_error) VALUES(?,?,?,?,?,NULL)
+      ON CONFLICT(path) DO UPDATE SET dismissed_at = excluded.dismissed_at, auto_error = NULL`,
       path.resolve(result.path), 0, path.extname(result.path).slice(1).toLowerCase(), now(), now());
   }
   if (batch.imported) {

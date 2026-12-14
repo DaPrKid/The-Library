@@ -549,9 +549,24 @@ curl -H "Authorization: Bearer shr_…" http://localhost:8787/api/system/status
 buttons. It is stored in the database so it can be shown again — unlike the per-app tokens below,
 which are hashed and can be revoked one at a time. Rotating it stops the old key immediately.
 
-A read-only token may only `GET`; a read/write token acts as an administrator, so treat it like
-the admin password. Only a hash is stored — the secret is shown once and cannot be recovered,
-only revoked. Revoking invalidates it immediately.
+A token has one of five scopes:
+
+| Scope | What it may do |
+| --- | --- |
+| `read` | `GET` only. |
+| `search:read` | The same reads, for an app that only looks. |
+| `requests:write` | `GET`, plus `POST /api/books` and `POST /api/books/monitor`. |
+| `search:read,requests:write` | Search, ask for a book, and monitor one. Nothing else. |
+| `full` | Read and write as an administrator, so treat it like the admin password. |
+
+`requests:write` is the scope for another app that automates download requests. It may add a
+book — which the automation then searches for and grabs — or monitor an existing one, and it
+cannot remove a book, change a setting, or touch tokens. Change a token's scope in place with
+`PUT /api/system/tokens/:id` and `{"scope": "search:read,requests:write"}`, so a script keeps
+the token it already has.
+
+Only a hash is stored — the secret is shown once and cannot be recovered, only revoked.
+Revoking invalidates it immediately.
 
 For integrations that should not depend on someone clicking through Settings first, set
 `API_KEY` in the container environment. It is accepted as a bearer token, as `X-Api-Key` or as

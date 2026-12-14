@@ -126,6 +126,26 @@ export function isSameOrigin(req) {
 
 const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 
+/** Splits a stored scope such as `search:read,requests:write` into permissions. */
+export function tokenPermissions(scope) {
+  return String(scope || '').split(',').map((part) => part.trim()).filter(Boolean);
+}
+
+/**
+ * The only writes `requests:write` may make: ask for a book, and monitor one so
+ * the automation searches for it. Removing, editing, settings and tokens stay
+ * administrator work.
+ */
+const REQUEST_WRITES = [
+  { method: 'POST', path: /^\/books\/?$/ },
+  { method: 'POST', path: /^\/books\/monitor\/?$/ },
+];
+
+export function isRequestWrite(req) {
+  const path = String(req.path || '');
+  return REQUEST_WRITES.some((route) => route.method === req.method && route.path.test(path));
+}
+
 /**
  * The key a caller presents. *arr clients send X-Api-Key, scripts often send a
  * bearer token, and pasted links use ?apikey=; all three carry the same secret.
@@ -195,8 +215,16 @@ export function apiGuard(req, res, next) {
 
     const row = findApiToken(token);
     if (!row) return res.status(401).json({ error: 'That API token is not valid' });
-    if (row.scope !== 'full' && !SAFE_METHODS.includes(req.method)) {
-      return res.status(403).json({ error: 'This API token is read-only' });
+    const permissions = tokenPermissions(row.scope);
+    const full = permissions.includes('full');
+    if (!full && !SAFE_METHODS.includes(req.method)) {
+      const allowed = permissions.includes('requests:write') && isRequestWrite(req);
+      if (!allowed) {
+        const error = permissions.includes('requests:write')
+          ? `This API token may only search and request books, so ${req.method} ${req.baseUrl}${req.path} is not allowed.`
+          : 'This API token is read-only';
+        return res.status(403).json({ error });
+      }
     }
     const seen = row.last_used_at ? new Date(row.last_used_at).getTime() : 0;
     if (Date.now() - seen > 60_000) touchApiToken(row.id);
@@ -204,9 +232,9 @@ export function apiGuard(req, res, next) {
       id: row.created_by || null,
       email: '',
       username: `token:${row.name}`,
-      role: row.scope === 'full' ? 'admin' : 'user',
+      role: full ? 'admin' : 'user',
     };
-    req.apiToken = { id: row.id, name: row.name, scope: row.scope };
+    req.apiToken = { id: row.id, name: row.name, scope: row.scope, permissions };
     return next();
   }
 

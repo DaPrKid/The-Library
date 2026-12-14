@@ -188,6 +188,23 @@ test('a file already on the review list is imported unless dismissed', async () 
   assert.ok(pendingReview().some((row) => row.id === refusedRow.id) === false, 'and is not offered again');
 });
 
+test('a refused file keeps the reason on the review list', async () => {
+  // A path that is not in downloads any more makes the import refuse the file.
+  const gone = path.join(downloads, 'Gone Author - Gone Book.epub');
+  const result = await autoImportDownloads({
+    minAgeMs: 0,
+    list: async () => ({
+      files: [{ path: gone, paths: [gone], confident: true, target: { bookId: 1 }, mtimeMs: 1 }],
+    }),
+  });
+
+  assert.equal(result.imported, 0);
+  assert.equal(result.failed, 1);
+  const row = pendingReview().find((entry) => entry.path === path.resolve(gone));
+  assert.ok(row, 'the file is on the review list');
+  assert.match(row.auto_error, /no longer in downloads/i);
+});
+
 test('a doubt, or a file still being written, still waits for a person', async () => {
   const unsure = path.join(downloads, 'Maybe - Nobody Knows.epub');
   const fresh = path.join(downloads, 'Fresh - Clear Author.epub');

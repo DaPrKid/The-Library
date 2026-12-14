@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import {
   all, get, run, now, bool, db, getSettings, setSettings, logEvent, paths, createUser, findUserById,
   updateUserPassword, updateUserRole, deleteOtherSessions, createApiToken, listApiTokens, deleteApiToken,
-  appApiKey, rotateAppApiKey,
+  updateApiTokenScope, TOKEN_SCOPES, scopeLabel, appApiKey, rotateAppApiKey,
 } from './db.js';
 import { sessionToken } from './auth.js';
 import { searchAuthors, getAuthorWorks, getAuthorInfo, getWorkDetails, getWorkEdition, searchBooks, sortName, findAuthorKey, normalizeDate } from './metadata.js';
@@ -74,6 +74,18 @@ const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((err) => 
 
 const adminOnly = (req, res, next) => {
   if (req.user?.role !== 'admin') return res.status(403).json({ error: 'Only an administrator can do that' });
+  next();
+};
+
+/**
+ * An administrator, or an API token that was given `requests:write`. Such a
+ * token may ask for a book and monitor one; every other write stays admin-only.
+ */
+const requesterOrAdmin = (req, res, next) => {
+  const permits = req.apiToken?.permissions?.includes('requests:write');
+  if (req.user?.role !== 'admin' && !permits) {
+    return res.status(403).json({ error: 'Only an administrator can do that' });
+  }
   next();
 };
 
@@ -387,7 +399,7 @@ api.get('/books/lookup', wrap(async (req, res) => {
 }));
 
 /** Add a single book; its author is created on the way if needed. */
-api.post('/books', adminOnly, wrap(async (req, res) => {
+api.post('/books', requesterOrAdmin, wrap(async (req, res) => {
   const {
     foreignId, title, authorKey, authorName, releaseDate = null,
     coverUrl = '', overview = '', monitored = true, searchNow = false,
@@ -580,7 +592,7 @@ api.put('/books/:id', adminOnly, wrap(async (req, res) => {
 }));
 
 /** Monitor or unmonitor a whole series without one request per book. */
-api.post('/books/monitor', adminOnly, (req, res) => {
+api.post('/books/monitor', requesterOrAdmin, (req, res) => {
   const ids = Array.isArray(req.body.ids)
     ? req.body.ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)
     : [];
@@ -1480,11 +1492,27 @@ api.get('/system/tokens', adminOnly, (_req, res) => {
 api.post('/system/tokens', adminOnly, (req, res) => {
   const name = String(req.body?.name || '').trim();
   if (name.length < 2) return res.status(400).json({ error: 'Give the token a name so you can recognise it later' });
-  const scope = req.body?.scope === 'full' ? 'full' : 'read';
-  const token = createApiToken({ name, scope, createdBy: req.user?.id || null });
-  logEvent('apiToken', name, `Created a ${scope === 'full' ? 'read/write' : 'read-only'} API token`);
+  const requested = req.body?.scope === undefined ? 'read' : String(req.body.scope);
+  if (!TOKEN_SCOPES.includes(requested)) {
+    return res.status(400).json({ error: `Scope must be one of ${TOKEN_SCOPES.join(', ')}` });
+  }
+  const token = createApiToken({ name, scope: requested, createdBy: req.user?.id || null });
+  logEvent('apiToken', name, `Created a ${scopeLabel(requested)} API token`);
   // The secret is returned once and never stored in recoverable form.
-  res.status(201).json({ token, name, scope });
+  res.status(201).json({ token, name, scope: requested, label: scopeLabel(requested) });
+});
+
+/** Changes a token's scope in place, so a script keeps the token it already has. */
+api.put('/system/tokens/:id', adminOnly, (req, res) => {
+  const requested = req.body?.scope === undefined ? '' : String(req.body.scope);
+  if (!TOKEN_SCOPES.includes(requested)) {
+    return res.status(400).json({ error: `Scope must be one of ${TOKEN_SCOPES.join(', ')}` });
+  }
+  const token = listApiTokens().find((row) => row.id === Number(req.params.id));
+  if (!token) return res.status(404).json({ error: 'That token no longer exists' });
+  updateApiTokenScope(token.id, requested);
+  logEvent('apiToken', token.name, `Changed the token scope to ${scopeLabel(requested)}`);
+  res.json({ ok: true, id: token.id, scope: requested, label: scopeLabel(requested) });
 });
 
 api.delete('/system/tokens/:id', adminOnly, (req, res) => {

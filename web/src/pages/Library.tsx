@@ -250,8 +250,8 @@ function ReviewQueue({ files, onClose, onReview, onChanged }: {
         <button className="btn btn-primary" type="button" onClick={onReview}>Open manual import</button>
       </>}>
       <p className="muted small">
-        Files that arrived without Shelfarr grabbing them. They are never filed automatically — pick the book
-        on the manual import screen, or ignore the ones you do not want.
+        Files that arrived without Shelfarr grabbing them. A clear match is filed automatically; these need a
+        person. Pick the book on the manual import screen, or ignore the ones you do not want.
       </p>
       {files.length === 0 && <p className="muted small">Nothing waiting. The watcher checks the downloads folder on a timer.</p>}
       <div className="import-list">
@@ -264,6 +264,9 @@ function ReviewQueue({ files, onClose, onReview, onChanged }: {
                 {(file.format || '').toUpperCase()} · {formatBytes(file.size)}
                                   {file.guess.title ? ` · looks like “${file.guess.title}”${file.guess.author ? ` by ${file.guess.author}` : ''}` : ''}
               </div>
+              {file.auto_error && (
+                <div className="alert alert-warn small">Automatic import refused it: {file.auto_error}</div>
+              )}
             </div>
             <button className="btn btn-sm btn-ghost" disabled={busy === file.id} onClick={() => dismiss(file)}>
               {busy === file.id ? 'Ignoring…' : 'Ignore'}

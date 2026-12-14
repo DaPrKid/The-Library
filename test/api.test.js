@@ -284,6 +284,59 @@ test('API tokens are scoped, revocable and work without a session', async () => 
   assert.equal((await call('/api/system/tokens')).body.length, 1);
 });
 
+test('a search-and-request token may look and ask, and nothing more', async () => {
+  const created = await call('/api/system/tokens', {
+    method: 'POST', body: JSON.stringify({ name: 'Discovarr', scope: 'search:read,requests:write' }),
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.scope, 'search:read,requests:write');
+
+  // A scope this build does not know is refused instead of silently widened.
+  const badScope = await call('/api/system/tokens', {
+    method: 'POST', body: JSON.stringify({ name: 'Bad', scope: 'everything' }),
+  });
+  assert.equal(badScope.status, 400);
+
+  const guarded = express();
+  guarded.use('/api', apiGuard, api);
+  const srv = guarded.listen(0, '127.0.0.1');
+  await new Promise((resolve) => srv.once('listening', resolve));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const auth = { authorization: `Bearer ${created.body.token}` };
+  const posting = (p, body) => fetch(`${url}${p}`, {
+    method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+
+  try {
+    assert.equal((await fetch(`${url}/api/books`, { headers: auth })).status, 200, 'search reads the catalogue');
+
+    const monitor = await posting('/api/books/monitor', { ids: [bookId], monitored: true });
+    assert.equal(monitor.status, 200, 'a request may monitor a book');
+
+    const prune = await fetch(`${url}/api/system/prune`, { method: 'POST', headers: auth });
+    assert.equal(prune.status, 403);
+    assert.match((await prune.json()).error, /search and request/i);
+
+    assert.equal((await posting('/api/books/remove', { ids: [bookId] })).status, 403, 'removing is not a request');
+    assert.equal((await fetch(`${url}/api/books`)).status, 401, 'a token is still required');
+
+    // The scope changes in place, so an app keeps the secret it already has.
+    const listed = (await call('/api/system/tokens')).body.find((row) => row.name === 'Discovarr');
+    const narrowed = await call(`/api/system/tokens/${listed.id}`, {
+      method: 'PUT', body: JSON.stringify({ scope: 'read' }),
+    });
+    assert.equal(narrowed.status, 200);
+    assert.equal(narrowed.body.scope, 'read');
+    assert.equal((await posting('/api/books/monitor', { ids: [bookId] })).status, 403,
+      'the same token is read-only now');
+
+    assert.equal((await call(`/api/system/tokens/${listed.id}`, { method: 'DELETE' })).status, 200);
+  } finally {
+    srv.closeAllConnections?.();
+    srv.close();
+  }
+});
+
 test('users can be listed, added and removed, with the last admin protected', async () => {
   const created = await call('/api/users', {
     method: 'POST',

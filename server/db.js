@@ -363,6 +363,9 @@ CREATE TABLE IF NOT EXISTS review_queue (
   dismissed_at TEXT
 );
 `);
+// Why automatic import refused a file. The review screen shows it, so a person
+// can fix the cause without reading the container log.
+ensureColumn('review_queue', 'auto_error', 'auto_error TEXT');
 
 // `grabDelay` was stored and editable but read by nothing; it is gone for good.
 db.exec("DELETE FROM settings WHERE key = 'grabDelay'");
@@ -712,12 +715,48 @@ export function reopenDatabase() {
 // ---------- API tokens ----------
 const hashToken = (token) => createHash('sha256').update(String(token)).digest('hex');
 
+/**
+ * Every scope a token may hold. `read` and `full` are the original pair. The two
+ * named permissions let another app search and ask for books without becoming
+ * an administrator: `search:read` reads the catalogue, `requests:write` adds a
+ * book to the library or monitors one.
+ */
+export const TOKEN_SCOPES = ['read', 'full', 'search:read', 'requests:write', 'search:read,requests:write'];
+
+/** Clamps any stored or posted scope to one this build understands. */
+export function normalizeTokenScope(scope) {
+  const value = String(scope ?? '').trim().toLowerCase();
+  if (TOKEN_SCOPES.includes(value)) return value;
+  const parts = value.split(',').map((part) => part.trim()).filter(Boolean);
+  if (parts.includes('full')) return 'full';
+  const named = ['search:read', 'requests:write'].filter((perm) => parts.includes(perm));
+  if (named.length && !parts.includes('read')) return named.join(',');
+  return 'read';
+}
+
+/** The words the UI and the log use for a scope. */
+export function scopeLabel(scope) {
+  switch (normalizeTokenScope(scope)) {
+    case 'full': return 'read/write';
+    case 'search:read': return 'search only';
+    case 'requests:write': return 'request only';
+    case 'search:read,requests:write': return 'search and request';
+    default: return 'read only';
+  }
+}
+
 /** Creates a token and returns the secret once; only its hash is stored. */
 export function createApiToken({ name, scope = 'read', createdBy = null }) {
   const token = `shr_${randomBytes(24).toString('base64url')}`;
   run('INSERT INTO api_tokens(name, token_hash, scope, created_at, created_by) VALUES(?,?,?,?,?)',
-    String(name), hashToken(token), scope === 'full' ? 'full' : 'read', now(), createdBy);
+    String(name), hashToken(token), normalizeTokenScope(scope), now(), createdBy);
   return token;
+}
+
+/** Changes what an existing token may do. The secret itself never changes. */
+export function updateApiTokenScope(id, scope) {
+  const value = normalizeTokenScope(scope);
+  return Number(run('UPDATE api_tokens SET scope = ? WHERE id = ?', value, Number(id)).changes);
 }
 
 export function listApiTokens() {

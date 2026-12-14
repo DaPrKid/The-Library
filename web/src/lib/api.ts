@@ -323,6 +323,8 @@ export interface ReviewFile {
   size: number;
   format: string;
   discovered_at: string;
+  // Why automatic import refused this file, when it tried and failed.
+  auto_error?: string | null;
   guess: { title: string; author: string };
 }
 
@@ -501,10 +503,12 @@ export interface RestoreResult {
   size: number;
 }
 
+export type TokenScope = 'read' | 'full' | 'search:read' | 'requests:write' | 'search:read,requests:write';
+
 export interface ApiToken {
   id: number;
   name: string;
-  scope: 'read' | 'full';
+  scope: TokenScope;
   created_at: string;
   last_used_at: string | null;
 }
@@ -714,6 +718,10 @@ export const api = {
   createToken: (name: string, scope: string) =>
     request<{ token: string; name: string; scope: string }>('/system/tokens', {
       method: 'POST', body: JSON.stringify({ name, scope }),
+    }),
+  updateToken: (id: number, scope: string) =>
+    request<{ ok: boolean; id: number; scope: string }>(`/system/tokens/${id}`, {
+      method: 'PUT', body: JSON.stringify({ scope }),
     }),
   deleteToken: (id: number) => request<{ ok: boolean }>(`/system/tokens/${id}`, { method: 'DELETE' }),
   testNotification: () =>

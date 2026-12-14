@@ -6,6 +6,18 @@ import type {
 } from '../lib/api';
 import { Loading, toast, useApi } from '../components/ui';
 
+/** The scopes a token may hold, in the order the picker offers them. */
+const TOKEN_SCOPE_OPTIONS = [
+  { value: 'read', label: 'Read only' },
+  { value: 'search:read,requests:write', label: 'Search and request' },
+  { value: 'search:read', label: 'Search only' },
+  { value: 'requests:write', label: 'Request only' },
+  { value: 'full', label: 'Read and write (admin)' },
+];
+
+const tokenScopeLabel = (scope: string) =>
+  TOKEN_SCOPE_OPTIONS.find((option) => option.value === scope)?.label || scope;
+
 export function MaintenanceSettings() {
   const settings = useApi(() => api.settings(), []);
   const status = useApi(() => api.systemStatus(), []);
@@ -214,6 +226,14 @@ export function MaintenanceSettings() {
       setTokenForm({ ...tokenForm, name: '' });
       tokens.reload();
       toast('Token created — copy it now, it is not shown again', 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const changeTokenScope = async (token: ApiToken, scope: string) => {
+    try {
+      await api.updateToken(token.id, scope);
+      toast('Token scope updated', 'success');
+      tokens.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
   };
 
@@ -489,8 +509,10 @@ export function MaintenanceSettings() {
         <h2>API tokens</h2>
         <p className="muted small">
           For scripts that talk to the API without a browser session. Send the token as
-          {' '}<code>Authorization: Bearer …</code>. A read-only token may only GET; a read/write token
-          acts as an administrator, so treat it like the admin password.
+          {' '}<code>Authorization: Bearer …</code>. A read-only token may only GET. A search-and-request
+          token may read and may add a book or monitor one, so another app can search and ask for
+          books without acting as an administrator. A read/write token acts as an administrator, so
+          treat it like the admin password.
         </p>
         {newToken && (
           <p className="small"><code>{newToken}</code><br />
@@ -504,8 +526,9 @@ export function MaintenanceSettings() {
           <label className="field"><span>Scope</span>
             <select className="input" value={tokenForm.scope}
               onChange={(e) => setTokenForm({ ...tokenForm, scope: e.target.value })}>
-              <option value="read">Read only</option>
-              <option value="full">Read and write (admin)</option>
+              {TOKEN_SCOPE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
             </select>
           </label>
         </div>
@@ -521,7 +544,18 @@ export function MaintenanceSettings() {
               {tokens.data.map((token) => (
                 <tr key={token.id}>
                   <td className="cell-strong">{token.name}</td>
-                  <td><span className="chip">{token.scope === 'full' ? 'read/write' : 'read only'}</span></td>
+                  <td>
+                    <select className="input" value={token.scope}
+                      aria-label={`Scope for ${token.name}`}
+                      onChange={(e) => changeTokenScope(token, e.target.value)}>
+                      {TOKEN_SCOPE_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>{option.label}</option>
+                      ))}
+                      {!TOKEN_SCOPE_OPTIONS.some((option) => option.value === token.scope) && (
+                        <option value={token.scope}>{tokenScopeLabel(token.scope)}</option>
+                      )}
+                    </select>
+                  </td>
                   <td className="muted small">{token.last_used_at ? relativeTime(token.last_used_at) : 'never'}</td>
                   <td className="cell-actions">
                     <button className="btn btn-sm btn-danger-ghost" onClick={() => revokeToken(token)}>Revoke</button>
