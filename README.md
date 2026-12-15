@@ -115,9 +115,10 @@ The same library on a phone: ![The library on a phone](docs/library-mobile.png)
   EPUB already on disk. **Refresh all metadata** re-runs the book refresh for the whole shelf as
   a resumable job with progress and a cancel button, so a metadata rule that improves can be
   re-applied without touching books one at a time.
-- **New downloads are noticed, never filed** — a watcher puts files that appear in downloads
-  untouched into a review queue and the Library says how many are waiting. Nothing is imported
-  automatically: each file opens the manual import screen, or is ignored for good.
+- **Finished downloads move at once** — a watcher looks in downloads every few seconds. A file
+  whose name clearly names one book is filed on its own, following the import mode, as soon as it
+  stops growing. Anything less certain stays untouched in the review queue and the Library says
+  how many are waiting: each file opens the manual import screen, or is ignored for good.
 - **Blocklist** — block a bad release from the queue and it is filtered out of every future
   search, not just logged.
 - **E-readers** — a token-protected OPDS catalogue for Kobo, Kindle, BOOX and KOReader, plus
@@ -407,6 +408,8 @@ npm run web            # UI on :5173, proxies /api to :8787
 | `TRUST_PROXY`       | `false`        | Set to `1` behind a reverse proxy, so the sign-in limit counts the real client from `X-Forwarded-For` |
 | `INDEXER_FAIL_THRESHOLD` | `5`        | Failed searches in a row before an indexer is switched off |
 | `QUEUE_RETRY_MS`    | `60000`        | Base delay for retries; doubles each attempt up to 30 minutes |
+| `REVIEW_CHECK_MS`   | `5000`         | How often the downloads watcher looks for finished files |
+| `REVIEW_MIN_AGE_MS` | `5000`         | How long a file must be left alone before it counts as finished |
 | `RESUME_JOB_DELAY_MS` | `10000`      | Wait before resuming an interrupted library job at boot |
 | `BACKUP_CHECK_MS`   | `900000`       | How often the backup worker checks whether one is due |
 | `BACKUP_START_DELAY_MS` | `120000`   | Wait before the first automatic backup at boot |

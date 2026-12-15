@@ -205,6 +205,33 @@ test('a refused file keeps the reason on the review list', async () => {
   assert.match(row.auto_error, /no longer in downloads/i);
 });
 
+test('a file still growing stays in downloads until two looks agree', async () => {
+  const bookId = autoBook('Growing Author', 'Growing Book', 'OL-GROW');
+  const file = path.join(downloads, 'growing', 'Growing Author - Growing Book.epub');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'part one');
+
+  const list = async () => ({
+    files: [{ path: file, paths: [file], confident: true, target: { bookId }, mtimeMs: fs.statSync(file).mtimeMs }],
+  });
+
+  // Fresh from the client: not quiet long enough to be finished.
+  assert.equal((await autoImportDownloads({ minAgeMs: 5_000, list })).imported, 0);
+  assert.equal(fs.existsSync(file), true);
+
+  // More bytes arrive and the file then goes quiet.
+  fs.appendFileSync(file, ' and the rest');
+  settled(file);
+  assert.equal((await autoImportDownloads({ minAgeMs: 5_000, list })).imported, 0,
+    'a file that changed since the last look is still arriving');
+
+  // The next look sees the same file and files it.
+  const result = await autoImportDownloads({ minAgeMs: 5_000, list });
+  assert.equal(result.imported, 1);
+  assert.ok(fs.existsSync(get('SELECT path FROM book_files WHERE book_id = ?', bookId).path), 'the book is on the shelf');
+  assert.equal(fs.existsSync(file), false, 'and has left downloads');
+});
+
 test('a doubt, or a file still being written, still waits for a person', async () => {
   const unsure = path.join(downloads, 'Maybe - Nobody Knows.epub');
   const fresh = path.join(downloads, 'Fresh - Clear Author.epub');

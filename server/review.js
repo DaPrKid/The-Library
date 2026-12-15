@@ -10,10 +10,11 @@ import { hasBookExtension } from './paths.js';
 import { guessFromPath, listCandidates, applyManualImportBatch } from './manual.js';
 
 const SKIP = new Set(['_unmatched', '.shelfarr-extract']);
-// A file is settled once its name and size have stopped changing. Two minutes
-// of quiet is enough for a client to finish writing an EPUB or one track.
-const MIN_AGE_MS = Math.max(0, Number(process.env.REVIEW_MIN_AGE_MS || 120_000));
-const CHECK_MS = Math.max(30_000, Number(process.env.REVIEW_CHECK_MS || 120_000));
+// A file is settled once its name and size have stopped changing. The watcher
+// looks every few seconds, so a finished download moves to the library right
+// away instead of waiting minutes.
+const MIN_AGE_MS = Math.max(0, Number(process.env.REVIEW_MIN_AGE_MS || 5_000));
+const CHECK_MS = Math.max(2_000, Number(process.env.REVIEW_CHECK_MS || 5_000));
 const LIMIT = Math.max(1, Number(process.env.REVIEW_LIMIT || 500));
 const AUTO_IMPORT_LIMIT = Math.max(1, Number(process.env.AUTO_IMPORT_LIMIT || 25));
 
@@ -38,6 +39,31 @@ async function walk(root, limit = LIMIT) {
   return files;
 }
 
+// The signature (total size and newest write time) of every candidate at the
+// last look. A file that changed since then is still arriving and stays put.
+const lastSignature = new Map();
+
+/**
+ * The size and newest write time of a candidate. An audiobook folder is one
+ * candidate, so every track counts: a track still being written changes the
+ * total and keeps the book in downloads for one more look.
+ */
+async function inspectCandidate(file) {
+  let size = 0;
+  let mtimeMs = 0;
+  let seen = false;
+  for (const entry of file.paths?.length ? file.paths : [file.path]) {
+    const stat = await fsp.stat(entry).catch(() => null);
+    if (!stat) continue;
+    size += stat.size;
+    mtimeMs = Math.max(mtimeMs, stat.mtimeMs);
+    seen = true;
+  }
+  // A path that is gone is still handed to the importer, which reports why.
+  if (!seen) return { size: Number(file.size || 0), mtimeMs: Number(file.mtimeMs || 0) };
+  return { size, mtimeMs };
+}
+
 /**
  * Files a person would file without thinking: the name points at exactly one
  * book the library holds, or at one work the metadata sources know. Those are
@@ -51,17 +77,28 @@ export async function autoImportDownloads({
   if (!settings.downloadsFolder) return { imported: 0, failed: 0, results: [] };
 
   const listed = await list();
+  const present = new Set((listed.files || []).map((file) => path.resolve(file.path)));
   const items = [];
   for (const file of listed.files || []) {
     // Only a file the candidate scan was sure about; a doubt means review.
     if (!file.confident || !file.target) continue;
-    if (Date.now() - Number(file.mtimeMs || 0) < minAgeMs) continue;
+    const key = path.resolve(file.path);
+    const { size, mtimeMs } = await inspectCandidate(file);
+    const signature = `${size}:${Math.round(mtimeMs)}`;
+    const before = lastSignature.get(key);
+    lastSignature.set(key, signature);
+    // A file that grew or was written since the last look is still arriving.
+    // Two looks must see the same file before it moves.
+    if (before !== undefined && before !== signature) continue;
+    if (Date.now() - mtimeMs < minAgeMs) continue;
     // A file already on the review list is still imported. Only a dismissal is
     // a person's answer, and that one is kept.
-    if (get('SELECT dismissed_at FROM review_queue WHERE path = ?', path.resolve(file.path))?.dismissed_at) continue;
+    if (get('SELECT dismissed_at FROM review_queue WHERE path = ?', key)?.dismissed_at) continue;
     items.push({ path: file.path, paths: file.paths, bookId: file.target.bookId, work: file.target.work });
     if (items.length >= AUTO_IMPORT_LIMIT) break;
   }
+  // Files that have left downloads do not need a remembered size.
+  for (const key of [...lastSignature.keys()]) if (!present.has(key)) lastSignature.delete(key);
   if (!items.length) return { imported: 0, failed: 0, results: [] };
 
   const batch = await apply(items);
@@ -163,7 +200,7 @@ export function startReviewWorker() {
   };
   const timer = setInterval(tick, CHECK_MS);
   timer.unref?.();
-  const kickoff = setTimeout(tick, Number(process.env.REVIEW_START_DELAY_MS || 45_000));
+  const kickoff = setTimeout(tick, Number(process.env.REVIEW_START_DELAY_MS || 10_000));
   kickoff.unref?.();
   return timer;
 }
