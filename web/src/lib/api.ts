@@ -511,6 +511,8 @@ export interface ApiToken {
   id: number;
   name: string;
   scope: TokenScope;
+  /** The secret itself, so Settings can show it again. Null only for keys made before it was saved. */
+  token?: string | null;
   created_at: string;
   last_used_at: string | null;
 }
@@ -718,7 +720,7 @@ export const api = {
     request<RestoreResult>('/system/backups/restore', { method: 'POST', body: JSON.stringify({ file }) }),
   tokens: () => request<ApiToken[]>('/system/tokens'),
   createToken: (name: string, scope: string) =>
-    request<{ token: string; name: string; scope: string }>('/system/tokens', {
+    request<{ token: string; name: string; scope: string; label: string }>('/system/tokens', {
       method: 'POST', body: JSON.stringify({ name, scope }),
     }),
   updateToken: (id: number, scope: string) =>

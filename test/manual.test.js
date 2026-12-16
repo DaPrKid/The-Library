@@ -11,7 +11,7 @@ process.env.DOWNLOADS_PATH = path.join(dir, 'downloads');
 process.env.EMBED_METADATA = '0';
 
 const {
-  guessFromPath, isbnFromPath, bookFromWork, applyManualImport, matchesSeriesVolume,
+  guessFromPath, isbnFromPath, bookFromWork, applyManualImport, matchesSeriesVolume, lookupWork,
 } = await import('../server/manual.js');
 const { all, get, run, now } = await import('../server/db.js');
 
@@ -45,6 +45,22 @@ test('reads a dotted, all-lowercase scene name', () => {
     { title: 'a kingdom of flesh and fire', author: 'jennifer l armentrout' });
   assert.deepEqual(guess('brandon.sanderson.-.mistborn.epub'),
     { title: 'mistborn', author: 'brandon sanderson' });
+});
+
+test('a title cut short in the filename is found again with the last word as a prefix', async () => {
+  const asked = [];
+  const search = async (query) => {
+    asked.push(query);
+    if (!query.includes('Rept*')) return [];
+    return [{
+      foreignId: 'OL2729507W', title: 'The rooster trapped in the reptile room',
+      authorName: 'Barry Gifford', authorKey: 'OL1A', releaseDate: '2003-01-01', coverUrl: '',
+    }];
+  };
+  const result = await lookupWork({ title: 'The Rooster Trapped in the Rept', author: 'Barry Gifford' }, { search });
+  assert.deepEqual(asked, ['The Rooster Trapped in the Rept Barry Gifford', 'The Rooster Trapped in the Rept* Barry Gifford']);
+  assert.equal(result.matches[0]?.foreignId, 'OL2729507W');
+  assert.ok(result.matches[0].score >= 8, 'the partial title scores as a confident match');
 });
 
 test('names a cut-short series download by its volume', () => {

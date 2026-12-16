@@ -109,6 +109,43 @@ test('a multi-track audiobook becomes one folder of tracks under the audio root'
   assert.ok(files.every((file) => fs.existsSync(file.path)));
 });
 
+test('a filename is read the way the library knows it, and a cut-short title still fits', async () => {
+  const annId = Number(run(
+    'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
+    'author-ann', 'Ann Example', 'Example, Ann', '', '', 0, '', now()
+  ).lastInsertRowid);
+  const grandison = Number(run(
+    'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    annId, 'work-grandison', 'Sir Charles Grandison', 'sir charles grandison', '1753-01-01', '', '', 0, 'wanted', now()
+  ).lastInsertRowid);
+  const barryId = Number(run(
+    'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
+    'author-barry', 'Barry Gifford', 'Gifford, Barry', '', '', 0, '', now()
+  ).lastInsertRowid);
+  const rooster = Number(run(
+    'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    barryId, 'work-rooster', 'The Rooster Trapped in the Reptile Room', 'rooster trapped in the reptile room', '2003-01-01', '', '', 0, 'wanted', now()
+  ).lastInsertRowid);
+
+  // The title looks like a person's name, so the grammar guess reads the name
+  // backwards. The library holds the book, so the right reading wins.
+  const grandisonFile = writeFile('Ann Example - Sir Charles Grandison.epub');
+  // The release name cut the last word short; it still names the book.
+  const roosterFile = writeFile('The Rooster Trapped in the Rept - Barry Gifford.epub');
+
+  const listing = await listCandidates();
+  const first = listing.files.find((row) => row.path === grandisonFile);
+  assert.ok(first, 'the first file is listed');
+  assert.deepEqual(first.guess, { title: 'Sir Charles Grandison', author: 'Ann Example', isbn: '' });
+  assert.equal(first.confident, true);
+  assert.equal(first.target.bookId, grandison);
+
+  const second = listing.files.find((row) => row.path === roosterFile);
+  assert.ok(second, 'the second file is listed');
+  assert.equal(second.confident, true);
+  assert.equal(second.target.bookId, rooster);
+});
+
 test('manual import lists an unknown file with suggestions and imports it', async () => {
   const bookId = addBook('Small Gods', 'ebook', '1992-05-01');
   const file = writeFile('Terry Pratchett - Small Gods (1992).epub');

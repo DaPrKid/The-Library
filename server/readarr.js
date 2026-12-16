@@ -315,7 +315,7 @@ readarr.use((req, res, next) => {
   const row = token ? findApiToken(token) : null;
   if (!row) {
     const message = 'A valid API key is required. Send it as X-Api-Key: either the container\'s '
-      + 'API_KEY or one created under Settings → Maintenance → API tokens.';
+      + 'API_KEY or one created under Settings → General → API keys.';
     return res.status(401).json({ message, description: message, error: message });
   }
 

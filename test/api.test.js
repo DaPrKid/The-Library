@@ -278,6 +278,8 @@ test('API tokens are scoped, revocable and work without a session', async () => 
   const listed = await call('/api/system/tokens');
   assert.equal(listed.body.length, 2);
   assert.equal(Object.hasOwn(listed.body[0], 'token_hash'), false, 'hashes must never leave the server');
+  assert.equal(listed.body.find((token) => token.name === 'Reader').token, read.body.token,
+    'the key can be shown again later');
 
   const reader = listed.body.find((token) => token.name === 'Reader');
   assert.equal((await call(`/api/system/tokens/${reader.id}`, { method: 'DELETE' })).status, 200);

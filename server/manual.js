@@ -206,20 +206,31 @@ export async function lookupWork(guess, { search = searchBooks } = {}) {
       + bonus,
   });
 
-  let found = [];
-  let error = null;
-  try {
-    if (isbn) found = await search(`isbn:${isbn}`);
-    if (!found.length) found = await search([title, guess.author].filter(Boolean).join(' '));
-  } catch (err) {
-    error = err.message;
-  }
-
-  const matches = found
+  const rank = (entries) => entries
     .map((entry) => decorate(entry, isbn ? 10 : 0))
     .filter((match) => match.score >= 6)
     .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
     .slice(0, 4);
+
+  let matches = [];
+  let error = null;
+  try {
+    let found = [];
+    if (isbn) found = await search(`isbn:${isbn}`);
+    if (!found.length) found = await search([title, guess.author].filter(Boolean).join(' '));
+    matches = rank(found);
+    // A release name cuts a title short ("The Rooster Trapped in the Rept").
+    // Open Library treats the fragment as a misspelt word, so ask again with
+    // the last word as a prefix: "Rept*".
+    const wordsOfTitle = title.split(/\s+/).filter(Boolean);
+    if (!matches.length && wordsOfTitle.length > 1) {
+      const partial = [...wordsOfTitle.slice(0, -1), `${wordsOfTitle[wordsOfTitle.length - 1]}*`, guess.author]
+        .filter(Boolean).join(' ');
+      matches = rank(await search(partial));
+    }
+  } catch (err) {
+    error = err.message;
+  }
 
   const result = { matches, error };
   // A failure is not an answer: leaving it uncached lets a retry succeed.
@@ -244,8 +255,49 @@ export function matchesSeriesVolume(text, book = {}) {
   return authorWords.length > 0 && authorWords.every((word) => hay.includes(word));
 }
 
+/** True when a guessed author names the same person as a book's author. */
+const authorFits = (bookAuthor, guessAuthor) => {
+  const wanted = normaliseName(guessAuthor);
+  const have = normaliseName(bookAuthor);
+  if (!wanted || !have) return false;
+  if (have.includes(wanted) || wanted.includes(have)) return true;
+  const wordsOfAuthor = wanted.split(' ').filter(Boolean);
+  return wordsOfAuthor.length > 0 && wordsOfAuthor.every((word) => have.split(' ').includes(word));
+};
+
+/**
+ * True when a guessed title fits a book title, even when the release name cut
+ * it short: "The Rooster Trapped in the Rept" fits "The Rooster Trapped in the
+ * Reptile Room" because "rept" is the start of "reptile".
+ */
+const titleFitsBook = (bookTitle, guessTitle) => {
+  const have = normaliseName(bookTitle).split(' ').filter(Boolean);
+  const all = normaliseName(guessTitle).split(' ').filter(Boolean);
+  if (!have.length || !all.length) return false;
+  const long = all.filter((word) => word.length >= 3);
+  const wanted = long.length ? long : all;
+  return wanted.every((word) => have.some((other) => other.startsWith(word) || word.startsWith(other)));
+};
+
+/** True when a book in the library is named by both the author and the title. */
+const libraryFit = (book, guess) => authorFits(book.author_name, guess.author)
+  && titleFitsBook(book.title, guess.title);
+
+/** The same filename read the other way round: `Author - Title` as `Title - Author`. */
+function swappedGuess(guess) {
+  if (!guess.author || !guess.title) return null;
+  if (normaliseName(guess.author) === normaliseName(guess.title)) return null;
+  return { title: guess.author, author: guess.title, isbn: guess.isbn || '' };
+}
+
 /** A target only when the evidence is strong enough to file without a look. */
 function confidentTarget(file) {
+  // Two readings of the filename each fit a different book: ask a person.
+  if (file.ambiguous) return null;
+  // The library comes first: a filename that clearly names one book it holds
+  // needs no guesswork and no upstream lookup.
+  const inLibrary = file.suggestions.filter((row) => row.libraryFit);
+  if (inLibrary.length === 1) return { bookId: inLibrary[0].id };
   // One volume of a series is named by its number, not by the cut-off title.
   const volumes = file.suggestions.filter((row) => row.seriesMatch);
   if (volumes.length === 1) return { bookId: volumes[0].id };
@@ -301,17 +353,33 @@ export async function listCandidates() {
     const stat = await fsp.stat(candidate.paths[0]).catch(() => null);
     if (!stat) continue;
 
-    const guess = guessFromPath(candidate.path, root);
-    guess.isbn = isbnFromPath(candidate.path);
+    const parsed = guessFromPath(candidate.path, root);
+    parsed.isbn = isbnFromPath(candidate.path);
+    // Check the library first: a name like `Author - Title` can be read
+    // backwards when the title looks like a person's name, so try both
+    // readings and keep the one that clearly names a single book.
+    const other = swappedGuess(parsed);
+    let guess = parsed;
+    let ambiguous = false;
+    if (other) {
+      const parsedFits = books.filter((book) => libraryFit(book, parsed));
+      const otherFits = books.filter((book) => libraryFit(book, other));
+      if (otherFits.length === 1 && parsedFits.length !== 1) {
+        guess = other;
+      } else if (parsedFits.length === 1 && otherFits.length === 1 && parsedFits[0].id !== otherFits[0].id) {
+        ambiguous = true;
+      }
+    }
     const suggestions = books
       .map((book) => {
         const seriesMatch = matchesSeriesVolume(`${candidate.path} ${guess.title} ${guess.author}`, book);
+        const fit = libraryFit(book, guess);
         const score = titleScore(candidate.path, book.title) + (guess.title ? titleScore(guess.title, book.title) : 0)
           + (guess.author && normaliseName(book.author_name).includes(normaliseName(guess.author)) ? 1 : 0)
-          + (seriesMatch ? 20 : 0);
+          + (seriesMatch ? 20 : 0) + (fit ? 5 : 0);
         return {
           id: book.id, title: book.title, author: book.author_name, mediaType: book.media_type,
-          hasFile: !!book.file_format, seriesMatch, score,
+          hasFile: !!book.file_format, seriesMatch, libraryFit: fit, score,
         };
       })
       .filter((row) => row.score > 0)
@@ -329,6 +397,7 @@ export async function listCandidates() {
       // The watcher checks this to leave a file that is still being written.
       mtimeMs: stat.mtimeMs,
       guess,
+      ambiguous,
       suggestions,
       matches: [],
       lookupError: null,

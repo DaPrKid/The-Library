@@ -149,12 +149,13 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT NOT NULL
 );
 
--- Bearer credentials for scripts. Only the hash is stored, so a token is shown
--- once when it is created and can never be recovered afterwards.
+-- Keys for scripts and other apps. The secret is kept in token so it can be
+-- shown again in Settings; token_hash is what a request is checked against.
 CREATE TABLE IF NOT EXISTS api_tokens (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
+  token TEXT,
   scope TEXT NOT NULL DEFAULT 'read',
   created_at TEXT NOT NULL,
   created_by INTEGER,
@@ -183,6 +184,10 @@ function ensureColumn(table, column, definition) {
 
 // Migrations are re-applied after a restore, so they must stay idempotent.
 function migrate() {
+// Keys made before the secret was stored cannot be shown again — only the
+// hash was kept. A new key replaces one of those.
+ensureColumn('api_tokens', 'token', 'token TEXT');
+
 // Tracks the last automatic search attempt per book so misses cool down, and
 // why the last attempt grabbed nothing so Wanted can explain itself.
 ensureColumn('books', 'last_search_at', 'last_search_at TEXT');
@@ -745,11 +750,11 @@ export function scopeLabel(scope) {
   }
 }
 
-/** Creates a token and returns the secret once; only its hash is stored. */
+/** Creates a token and stores it, so Settings can show it again later. */
 export function createApiToken({ name, scope = 'read', createdBy = null }) {
   const token = `shr_${randomBytes(24).toString('base64url')}`;
-  run('INSERT INTO api_tokens(name, token_hash, scope, created_at, created_by) VALUES(?,?,?,?,?)',
-    String(name), hashToken(token), normalizeTokenScope(scope), now(), createdBy);
+  run('INSERT INTO api_tokens(name, token_hash, token, scope, created_at, created_by) VALUES(?,?,?,?,?,?)',
+    String(name), hashToken(token), token, normalizeTokenScope(scope), now(), createdBy);
   return token;
 }
 
@@ -760,7 +765,7 @@ export function updateApiTokenScope(id, scope) {
 }
 
 export function listApiTokens() {
-  return all('SELECT id, name, scope, created_at, last_used_at FROM api_tokens ORDER BY id');
+  return all('SELECT id, name, token, scope, created_at, last_used_at FROM api_tokens ORDER BY id');
 }
 
 export function findApiToken(token) {

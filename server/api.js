@@ -1497,8 +1497,7 @@ api.post('/system/tokens', adminOnly, (req, res) => {
     return res.status(400).json({ error: `Scope must be one of ${TOKEN_SCOPES.join(', ')}` });
   }
   const token = createApiToken({ name, scope: requested, createdBy: req.user?.id || null });
-  logEvent('apiToken', name, `Created a ${scopeLabel(requested)} API token`);
-  // The secret is returned once and never stored in recoverable form.
+  logEvent('apiToken', name, `Created a ${scopeLabel(requested)} API key`);
   res.status(201).json({ token, name, scope: requested, label: scopeLabel(requested) });
 });
 

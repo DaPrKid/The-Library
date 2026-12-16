@@ -544,17 +544,21 @@ GET      /books/:id/editions    POST /books/:id/edition
 The OPDS catalogue is not under `/api`: it lives at `/opds` and accepts either a browser
 session or the token generated in **Settings → Maintenance**.
 
-### API tokens
+### API keys
 
-Create one under **Settings → Maintenance → API tokens** and send it as a bearer credential:
+Every API key lives in one place: **Settings → General → API keys**. Send a key as a bearer
+credential:
 
 ```bash
 curl -H "Authorization: Bearer shr_…" http://localhost:8787/api/system/status
 ```
 
-**General settings** shows one key for the whole app, with **Copy key** and **Request a new key**
-buttons. It is stored in the database so it can be shown again — unlike the per-app tokens below,
-which are hashed and can be revoked one at a time. Rotating it stops the old key immediately.
+There is one **main key** for the whole app, with **Copy key** and **Make a new key** buttons. It
+can read and write everything, so use it for Prowlarr and the Readarr-compatible API. Making a new
+main key stops the old one immediately and leaves the named keys working.
+
+Below it are **named keys**, one per app, each with its own scope. Every key is stored in the
+database, so **Show** and **Copy** work at any time; **Revoke** stops a key at once.
 
 A token has one of five scopes:
 
@@ -572,8 +576,7 @@ cannot remove a book, change a setting, or touch tokens. Change a token's scope 
 `PUT /api/system/tokens/:id` and `{"scope": "search:read,requests:write"}`, so a script keeps
 the token it already has.
 
-Only a hash is stored — the secret is shown once and cannot be recovered, only revoked.
-Revoking invalidates it immediately.
+Revoking a key invalidates it immediately.
 
 For integrations that should not depend on someone clicking through Settings first, set
 `API_KEY` in the container environment. It is accepted as a bearer token, as `X-Api-Key` or as

@@ -18,6 +18,191 @@ const TOKEN_SCOPE_OPTIONS = [
 const tokenScopeLabel = (scope: string) =>
   TOKEN_SCOPE_OPTIONS.find((option) => option.value === scope)?.label || scope;
 
+/** Copies text, with a fallback for plain-HTTP LAN installs where the clipboard API is missing. */
+async function copyText(text: string, label: string) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const field = document.createElement('textarea');
+      field.value = text;
+      document.body.appendChild(field);
+      field.select();
+      document.execCommand('copy');
+      field.remove();
+    }
+    toast(`${label} copied`, 'success');
+  } catch {
+    toast('Could not copy — select the key and copy it by hand', 'error');
+  }
+}
+
+/**
+ * One place for every API key: the main read/write key and the named keys with
+ * narrower scopes. Each key is saved so it can be shown again at any time.
+ */
+export function ApiKeysSettings() {
+  const apiKey = useApi(() => api.apiKey(), []);
+  const tokens = useApi(() => api.tokens(), []);
+  const [tokenForm, setTokenForm] = useState({ name: '', scope: 'read' });
+  const [shown, setShown] = useState<Record<number, boolean>>({});
+  const [rotating, setRotating] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const addToken = async () => {
+    if (tokenForm.name.trim().length < 2) return;
+    setBusy(true);
+    try {
+      await api.createToken(tokenForm.name.trim(), tokenForm.scope);
+      setTokenForm({ ...tokenForm, name: '' });
+      tokens.reload();
+      toast('Key created — press Show to read it', 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(false); }
+  };
+
+  const changeTokenScope = async (token: ApiToken, scope: string) => {
+    try {
+      await api.updateToken(token.id, scope);
+      toast('Key scope updated', 'success');
+      tokens.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const revokeToken = async (token: ApiToken) => {
+    if (!confirm(`Revoke “${token.name}”? Scripts using it stop working immediately.`)) return;
+    try { await api.deleteToken(token.id); toast('Key revoked', 'success'); tokens.reload(); }
+    catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const requestNewApiKey = async () => {
+    if (!confirm('Make a new main key? The current main key stops working immediately, so every app using it must be updated. Named keys keep working.')) return;
+    setRotating(true);
+    try {
+      await api.rotateApiKey();
+      apiKey.reload();
+      toast('New main key made', 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setRotating(false); }
+  };
+
+  return (
+    <section className="panel">
+      <div className="panel-title">
+        <h2>API keys</h2>
+        <p className="muted small">
+          Other apps — Prowlarr, dashboards, scripts — can use a key instead of a login. Send it as
+          {' '}<code>X-Api-Key: …</code> or <code>Authorization: Bearer …</code>, to <code>/api</code>
+          {' '}or the Readarr-compatible <code>/api/v1</code>. Treat every key like a password.
+        </p>
+      </div>
+
+      <h3 className="small">Main key</h3>
+      <p className="muted small">
+        Can read and write everything, as an administrator. Use it for Prowlarr and the
+        Readarr-compatible API.
+      </p>
+      {apiKey.loading && !apiKey.data && <Loading label="Reading API key…" />}
+      {apiKey.error && <div className="alert alert-error">{apiKey.error}</div>}
+      {apiKey.data && (
+        <>
+          <label className="field">
+            <span>Key</span>
+            <input className="input" readOnly value={apiKey.data.key} onFocus={(e) => e.target.select()} />
+          </label>
+          <div className="form-actions">
+            <button className="btn" type="button" onClick={() => copyText(apiKey.data!.key, 'Main key')}>
+              Copy key
+            </button>
+            <button className="btn btn-danger-ghost" type="button" onClick={requestNewApiKey} disabled={rotating}>
+              {rotating ? 'Making…' : 'Make a new key'}
+            </button>
+            {apiKey.data.envKey && <span className="muted small">The container&apos;s API_KEY is also accepted.</span>}
+          </div>
+          <p className="muted small">
+            A new key stops the old main key at once. Sign-ins are not affected, and named keys below
+            keep working.
+          </p>
+        </>
+      )}
+
+      <h3 className="small">Named keys</h3>
+      <p className="muted small">
+        Give each app its own key with only the power it needs. A read-only key may only look. A
+        search-and-request key may read and may add a book or monitor one, so another app can search
+        and ask for books without acting as an administrator. A read/write key acts as an
+        administrator.
+      </p>
+      <div className="field-row">
+        <label className="field"><span>Name</span>
+          <input className="input" value={tokenForm.name} placeholder="Discovery"
+            onChange={(e) => setTokenForm({ ...tokenForm, name: e.target.value })}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addToken(); } }} />
+        </label>
+        <label className="field"><span>Scope</span>
+          <select className="input" value={tokenForm.scope}
+            onChange={(e) => setTokenForm({ ...tokenForm, scope: e.target.value })}>
+            {TOKEN_SCOPE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="form-actions">
+        <button className="btn" type="button" onClick={addToken} disabled={busy || tokenForm.name.trim().length < 2}>
+          Create key
+        </button>
+      </div>
+      {tokens.error && <div className="alert alert-error">{tokens.error}</div>}
+      {tokens.data && tokens.data.length > 0 && (
+        <table className="table">
+          <thead><tr><th>Name</th><th>Scope</th><th>Key</th><th>Last used</th><th /></tr></thead>
+          <tbody>
+            {tokens.data.map((token) => (
+              <tr key={token.id}>
+                <td className="cell-strong">{token.name}</td>
+                <td>
+                  <select className="input" value={token.scope}
+                    aria-label={`Scope for ${token.name}`}
+                    onChange={(e) => changeTokenScope(token, e.target.value)}>
+                    {TOKEN_SCOPE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                    {!TOKEN_SCOPE_OPTIONS.some((option) => option.value === token.scope) && (
+                      <option value={token.scope}>{tokenScopeLabel(token.scope)}</option>
+                    )}
+                  </select>
+                </td>
+                <td>
+                  {token.token ? (
+                    <div className="form-actions">
+                      <code>{shown[token.id] ? token.token : `${token.token.slice(0, 8)}…`}</code>
+                      <button className="btn btn-sm" type="button"
+                        onClick={() => setShown({ ...shown, [token.id]: !shown[token.id] })}>
+                        {shown[token.id] ? 'Hide' : 'Show'}
+                      </button>
+                      <button className="btn btn-sm" type="button" onClick={() => copyText(token.token!, 'Key')}>
+                        Copy
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="muted small">Made before keys were saved — make a new one</span>
+                  )}
+                </td>
+                <td className="muted small">{token.last_used_at ? relativeTime(token.last_used_at) : 'never'}</td>
+                <td className="cell-actions">
+                  <button className="btn btn-sm btn-danger-ghost" type="button" onClick={() => revokeToken(token)}>Revoke</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {tokens.data && tokens.data.length === 0 && <p className="muted small">No named keys yet.</p>}
+    </section>
+  );
+}
+
 export function MaintenanceSettings() {
   const settings = useApi(() => api.settings(), []);
   const status = useApi(() => api.systemStatus(), []);
@@ -25,12 +210,9 @@ export function MaintenanceSettings() {
   const duplicates = useApi(() => api.duplicates(), []);
   const series = useApi(() => api.seriesGaps(), []);
   const indexers = useApi(() => api.indexers(), []);
-  const tokens = useApi(() => api.tokens(), []);
   const [checks, setChecks] = useState<Record<string, { exists: boolean; writable: boolean }>>({});
   const [backupChecks, setBackupChecks] = useState<Record<string, BackupCheck>>({});
   const [restoring, setRestoring] = useState('');
-  const [tokenForm, setTokenForm] = useState({ name: '', scope: 'read' });
-  const [newToken, setNewToken] = useState('');
   const [busy, setBusy] = useState('');
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [createMissing, setCreateMissing] = useState(true);
@@ -217,30 +399,6 @@ export function MaintenanceSettings() {
       toast((err as Error).message, 'error');
       setRestoring('');
     }
-  };
-
-  const addToken = async () => {
-    try {
-      const result = await api.createToken(tokenForm.name, tokenForm.scope);
-      setNewToken(result.token);
-      setTokenForm({ ...tokenForm, name: '' });
-      tokens.reload();
-      toast('Token created — copy it now, it is not shown again', 'success');
-    } catch (err) { toast((err as Error).message, 'error'); }
-  };
-
-  const changeTokenScope = async (token: ApiToken, scope: string) => {
-    try {
-      await api.updateToken(token.id, scope);
-      toast('Token scope updated', 'success');
-      tokens.reload();
-    } catch (err) { toast((err as Error).message, 'error'); }
-  };
-
-  const revokeToken = async (token: ApiToken) => {
-    if (!confirm(`Revoke “${token.name}”? Scripts using it stop working immediately.`)) return;
-    try { await api.deleteToken(token.id); toast('Token revoked', 'success'); tokens.reload(); }
-    catch (err) { toast((err as Error).message, 'error'); }
   };
 
   const reenableIndexer = async (id: number) => {
@@ -503,69 +661,6 @@ export function MaintenanceSettings() {
             </tbody>
           </table>
         )}
-      </section>
-
-      <section className="panel">
-        <h2>API tokens</h2>
-        <p className="muted small">
-          For scripts that talk to the API without a browser session. Send the token as
-          {' '}<code>Authorization: Bearer …</code>. A read-only token may only GET. A search-and-request
-          token may read and may add a book or monitor one, so another app can search and ask for
-          books without acting as an administrator. A read/write token acts as an administrator, so
-          treat it like the admin password.
-        </p>
-        {newToken && (
-          <p className="small"><code>{newToken}</code><br />
-            <span className="muted">Copy it now — only its hash is stored.</span></p>
-        )}
-        <div className="field-row">
-          <label className="field"><span>Name</span>
-            <input className="input" value={tokenForm.name} placeholder="Home Assistant"
-              onChange={(e) => setTokenForm({ ...tokenForm, name: e.target.value })} />
-          </label>
-          <label className="field"><span>Scope</span>
-            <select className="input" value={tokenForm.scope}
-              onChange={(e) => setTokenForm({ ...tokenForm, scope: e.target.value })}>
-              {TOKEN_SCOPE_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <div className="form-actions">
-          <button className="btn" type="button" onClick={addToken} disabled={tokenForm.name.trim().length < 2}>
-            Create token
-          </button>
-        </div>
-        {tokens.data && tokens.data.length > 0 && (
-          <table className="table">
-            <thead><tr><th>Name</th><th>Scope</th><th>Last used</th><th /></tr></thead>
-            <tbody>
-              {tokens.data.map((token) => (
-                <tr key={token.id}>
-                  <td className="cell-strong">{token.name}</td>
-                  <td>
-                    <select className="input" value={token.scope}
-                      aria-label={`Scope for ${token.name}`}
-                      onChange={(e) => changeTokenScope(token, e.target.value)}>
-                      {TOKEN_SCOPE_OPTIONS.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                      ))}
-                      {!TOKEN_SCOPE_OPTIONS.some((option) => option.value === token.scope) && (
-                        <option value={token.scope}>{tokenScopeLabel(token.scope)}</option>
-                      )}
-                    </select>
-                  </td>
-                  <td className="muted small">{token.last_used_at ? relativeTime(token.last_used_at) : 'never'}</td>
-                  <td className="cell-actions">
-                    <button className="btn btn-sm btn-danger-ghost" onClick={() => revokeToken(token)}>Revoke</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        {tokens.data && tokens.data.length === 0 && <p className="muted small">No tokens yet.</p>}
       </section>
 
       <section className="panel">
