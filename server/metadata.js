@@ -40,7 +40,40 @@ export async function searchAuthors(query) {
   }).filter((a) => a.foreignId && a.name);
 }
 
-export async function searchBooks(query) {
+// Shop and edition notes that do not tell one book from another. Open Library
+// treats them as words to match, so a title that carries one finds nothing.
+const SEARCH_NOISE = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'not', 'but', 'all', 'one',
+  'revised', 'updated', 'edition', 'expanded', 'anniversary', 'book', 'books', 'novel',
+]);
+
+/**
+ * The same query without the notes a shop puts around a title: a bracketed note
+ * such as "(Revised and Updated)", and the subtitle after a colon. Open Library
+ * drops both the book and its author as soon as the note is in the query, so a
+ * search that finds nothing useful is asked again with the shorter title.
+ */
+export function simplerSearchTerms(query) {
+  const raw = clean(query);
+  if (!raw) return [];
+  const noNotes = clean(raw.replace(/[([][^)\]]*[)\]]/g, ' ')).replace(/\s*:\s*/g, ': ').trim();
+  const main = clean(noNotes.split(':')[0]);
+  return [...new Set([noNotes.replace(/:\s*$/, ''), main])].filter((term) => term && term !== raw);
+}
+
+/** True when at least one result shares a meaningful word with the query. */
+function findsQuery(query, results) {
+  if (!results.length) return false;
+  const wanted = [...new Set(clean(query).toLowerCase().split(/[^a-z0-9]+/)
+    .filter((word) => word.length >= 4 && !SEARCH_NOISE.has(word)))];
+  if (!wanted.length) return true;
+  return results.some((row) => {
+    const text = `${row.title} ${row.authorName}`.toLowerCase();
+    return wanted.some((word) => text.includes(word));
+  });
+}
+
+async function searchOpenLibrary(query) {
   const url = `${OPEN_LIBRARY}/search.json?q=${encodeURIComponent(query)}&limit=15&fields=key,title,author_name,author_key,first_publish_year,cover_i,subject,edition_count`;
   const data = await fetchJson(url);
   return (data.docs || []).map((d) => ({
@@ -51,6 +84,23 @@ export async function searchBooks(query) {
     coverUrl: d.cover_i ? `${COVERS}/b/id/${d.cover_i}-L.jpg` : '',
     overview: '',
   })).filter((b) => b.foreignId && b.title);
+}
+
+export async function searchBooks(query) {
+  const first = await searchOpenLibrary(query);
+  if (findsQuery(query, first)) return first;
+  // The full query found nothing that looks like the book: ask again without
+  // the shop notes, then with the main title only.
+  for (const term of simplerSearchTerms(query)) {
+    let results;
+    try {
+      results = await searchOpenLibrary(term);
+    } catch {
+      continue;
+    }
+    if (findsQuery(term, results)) return results;
+  }
+  return first;
 }
 
 const WORKS_PAGE = 100;

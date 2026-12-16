@@ -8,7 +8,7 @@
 // on someone's shelf.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bestCoveredEdition, pickEditionCover } from '../server/metadata.js';
+import { bestCoveredEdition, pickEditionCover, searchBooks, simplerSearchTerms } from '../server/metadata.js';
 
 const cover = (id) => `https://covers.openlibrary.org/b/id/${id}-L.jpg`;
 
@@ -93,4 +93,65 @@ test('an unknown language printing is preferred over a known foreign one', () =>
 test('a book with no editions at all is handled', () => {
   assert.equal(pickEditionCover([], 'en'), '');
   assert.equal(pickEditionCover(undefined, 'en'), '');
+});
+
+const reply = (docs) => new Response(JSON.stringify({ docs }), {
+  status: 200, headers: { 'content-type': 'application/json' },
+});
+
+const fierce = {
+  key: '/works/OL25119741W', title: 'Fierce Conversations', author_name: ['Scott, Susan'], first_publish_year: 2011,
+};
+
+/** Runs `body` with fetch replaced, so no test touches the network. */
+async function withFetch(fake, body) {
+  const real = globalThis.fetch;
+  globalThis.fetch = fake;
+  try {
+    return await body();
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+test('a search with a shop note in the title is asked again without the note', async () => {
+  const asked = [];
+  await withFetch(async (url) => {
+    const q = new URL(url).searchParams.get('q');
+    asked.push(q);
+    // Open Library answers a query with "(Revised and Updated)" with an unrelated book.
+    if (q.includes('revised') || q.includes('Revised')) {
+      return reply([{ key: '/works/OL42823332W', title: 'A TOUR OF THE WORLD', author_name: ['Malik Mansab Khan'] }]);
+    }
+    return reply([fierce]);
+  }, async () => {
+    const results = await searchBooks('Fierce Conversations (Revised and Updated): Achieving Success at Work and in Life One Conversation at a Time');
+    assert.equal(results[0]?.foreignId, 'OL25119741W');
+    assert.equal(results[0]?.title, 'Fierce Conversations');
+    assert.equal(results[0]?.authorName, 'Scott, Susan');
+    assert.deepEqual(asked, [
+      'Fierce Conversations (Revised and Updated): Achieving Success at Work and in Life One Conversation at a Time',
+      'Fierce Conversations: Achieving Success at Work and in Life One Conversation at a Time',
+    ]);
+  });
+});
+
+test('a search whose first results fit the query is asked only once', async () => {
+  let calls = 0;
+  await withFetch(async () => {
+    calls += 1;
+    return reply([{ key: '/works/OL1W', title: 'Sapiens', author_name: ['Yuval Noah Harari'] }]);
+  }, async () => {
+    const results = await searchBooks('Sapiens: A Brief History of Humankind');
+    assert.equal(results[0]?.title, 'Sapiens');
+    assert.equal(calls, 1);
+  });
+});
+
+test('simpler search terms drop only the notes around a title', () => {
+  assert.deepEqual(simplerSearchTerms('Fierce Conversations (Revised and Updated): Achieving Success at Work and in Life One Conversation at a Time'),
+    ['Fierce Conversations: Achieving Success at Work and in Life One Conversation at a Time', 'Fierce Conversations']);
+  assert.deepEqual(simplerSearchTerms('The Name of the Wind (The Kingkiller Chronicle, Book 1)'), ['The Name of the Wind']);
+  assert.deepEqual(simplerSearchTerms('Dune'), []);
+  assert.deepEqual(simplerSearchTerms(''), []);
 });
