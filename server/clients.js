@@ -194,9 +194,25 @@ const qbittorrent = {
     });
     if (!res.ok) throw new Error(`qBittorrent poll failed: HTTP ${res.status}`);
     const torrents = await res.json();
-    const match = item.download_id && item.download_id !== 'pending'
-      ? torrents.find((t) => t.hash === item.download_id)
-      : torrents.find((t) => (t.name || '').includes(item.guid || item.title)) || torrents[0];
+    let match;
+    if (item.download_id && item.download_id !== 'pending') {
+      match = torrents.find((t) => t.hash === item.download_id);
+    } else {
+      // A fresh torrent takes a moment to appear. Never fall back to an older
+      // torrent in the same category: it is already complete, so its old path
+      // would be imported (and fail) instead of waiting for the new download.
+      const addedAt = Math.floor(Date.parse(item.added_at || '') / 1000) || 0;
+      const names = [item.guid, item.title].filter(Boolean).map(String);
+      const byName = (list) => list.find((t) => names.some((text) => (t.name || '').includes(text)));
+      if (addedAt) {
+        const fresh = (Array.isArray(torrents) ? torrents : [])
+          .filter((t) => Number(t.added_on || 0) >= addedAt - 5)
+          .sort((a, b) => Number(b.added_on || 0) - Number(a.added_on || 0));
+        match = byName(fresh) || fresh[0] || null;
+      } else {
+        match = byName(torrents) || torrents[0];
+      }
+    }
 
     if (!match) return { progress: 0, message: 'Not visible in qBittorrent yet' };
     if (['error', 'missingFiles'].includes(match.state)) {

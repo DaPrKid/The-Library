@@ -63,6 +63,22 @@ test('a title cut short in the filename is found again with the last word as a p
   assert.ok(result.matches[0].score >= 8, 'the partial title scores as a confident match');
 });
 
+test('a summary of the book is not taken for the book itself', async () => {
+  const search = async () => [
+    {
+      foreignId: 'OL-SUMMARY', title: "Summary of Susan Scott's Fierce Conversations by Swift Reads",
+      authorName: 'Swift Reads', authorKey: 'OL-SUM-A', releaseDate: '2018-01-01', coverUrl: '',
+    },
+    {
+      foreignId: 'OL-FIERCE-W', title: 'Fierce Conversations',
+      authorName: 'Susan Scott', authorKey: 'OL-SUSAN-A', releaseDate: '2002-01-01', coverUrl: '',
+    },
+  ];
+  const result = await lookupWork({ title: 'Fierce Conversations', author: 'Susan Scott' }, { search });
+  assert.equal(result.matches[0]?.foreignId, 'OL-FIERCE-W');
+  assert.equal(result.matches.some((match) => /summary/i.test(match.title)), false);
+});
+
 test('names a cut-short series download by its volume', () => {
   const book = { series: 'Series of Unfortunate Events', series_index: '4', author_name: 'Lemony Snicket' };
   assert.equal(matchesSeriesVolume(

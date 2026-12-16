@@ -160,6 +160,37 @@ test('Deluge logs in, adds a magnet and reports a finished download', async () =
   assert.equal(tested.ok, true);
 });
 
+// ---------------- qBittorrent ----------------
+let qbtTorrents = [{ hash: 'oldhash', name: 'Old Book', progress: 1, state: 'uploading', content_path: '/downloads/old/Old Book.epub', save_path: '/downloads/old', added_on: 1000 }];
+const qbtServer = await listen(async (req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  if (url.pathname === '/api/v2/auth/login') {
+    res.setHeader('set-cookie', 'SID=abc; Path=/');
+    return res.end('Ok.');
+  }
+  if (url.pathname === '/api/v2/torrents/info') {
+    res.setHeader('content-type', 'application/json');
+    return res.end(JSON.stringify(qbtTorrents));
+  }
+  res.statusCode = 404;
+  return res.end('{}');
+});
+
+test('a pending qBittorrent download waits for its own torrent instead of an old one', async () => {
+  const client = { id: 4, type: 'qbittorrent', host: '127.0.0.1', port: qbtServer.port, username: 'admin', password: 'secret', category: 'shelfarr' };
+  const item = { download_id: 'pending', added_at: new Date().toISOString(), guid: 'https://example.test/t/1', title: 'Fierce Conversations' };
+
+  const waiting = await clientTypes.qbittorrent.impl.poll(item, client);
+  assert.equal(waiting.complete, undefined, 'the old complete torrent is not taken');
+  assert.match(waiting.message, /Not visible/);
+
+  qbtTorrents.push({ hash: 'newhash', name: 'Susan Scott - Fierce Conversations', progress: 1, state: 'uploading', content_path: '/downloads/Fierce', save_path: '/downloads', added_on: Math.floor(Date.now() / 1000) });
+  const done = await clientTypes.qbittorrent.impl.poll(item, client);
+  assert.equal(done.complete, true);
+  assert.equal(done.downloadId, 'newhash');
+  assert.equal(done.sourcePath, '/downloads/Fierce');
+});
+
 test('a release only goes to a client that speaks its protocol', () => {
   assert.deepEqual(clientProtocols.usenet, ['nzbget', 'sabnzbd']);
   assert.ok(clientProtocols.torrent.includes('transmission'));
@@ -175,4 +206,5 @@ test.after(async () => {
   await nzbServer.close();
   await transmissionServer.close();
   await delugeServer.close();
+  await qbtServer.close();
 });

@@ -146,6 +146,29 @@ test('a filename is read the way the library knows it, and a cut-short title sti
   assert.equal(second.target.bookId, rooster);
 });
 
+test('two matching editions in the library still pick the exact title, and a summary is not taken for the book', async () => {
+  const susanId = Number(run(
+    'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
+    'author-susan', 'Susan Scott', 'Scott, Susan', '', '', 0, '', now()
+  ).lastInsertRowid);
+  const fierce = Number(run(
+    'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    susanId, 'OL-FIERCE', 'Fierce Conversations', 'fierce conversations', '2002-01-01', '', '', 1, 'wanted', now()
+  ).lastInsertRowid);
+  run(
+    'INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    susanId, 'OL-FIERCE-REV', 'Fierce Conversations (Revised and Updated)', 'fierce conversations (revised and updated)', '2004-01-01', '', '', 0, 'wanted', now()
+  );
+  const file = writeFile('Susan Scott - Fierce Conversations.epub');
+
+  const listing = await listCandidates();
+  const candidate = listing.files.find((row) => row.path === file);
+  assert.ok(candidate, 'the file is listed');
+  assert.deepEqual(candidate.guess, { title: 'Fierce Conversations', author: 'Susan Scott', isbn: '' });
+  assert.equal(candidate.confident, true);
+  assert.equal(candidate.target.bookId, fierce, 'the exact title wins over the revised edition');
+});
+
 test('manual import lists an unknown file with suggestions and imports it', async () => {
   const bookId = addBook('Small Gods', 'ebook', '1992-05-01');
   const file = writeFile('Terry Pratchett - Small Gods (1992).epub');

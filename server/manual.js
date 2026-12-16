@@ -180,6 +180,10 @@ async function mapLimit(items, limit, worker) {
  */
 const cacheKeyOf = (guess) => `${normaliseName(guess?.title || '')}|${normaliseName(guess?.author || '')}|${String(guess?.isbn || '').replace(/[^0-9Xx]/g, '').toUpperCase()}`;
 
+// Study aids carry the real title and author in their own title, so they score
+// like the book itself. They are only a match when the query asks for one.
+const STUDY_AID = /\b(summary|study guide|companion|analysis|workbook|sparknotes|cliffsnotes|quicklet|book review|key takeaways)\b/i;
+
 /** What is already known about a guess, without asking Open Library again. */
 export function cachedLookup(guess) {
   const cached = metadataCache.get(cacheKeyOf(guess));
@@ -206,9 +210,11 @@ export async function lookupWork(guess, { search = searchBooks } = {}) {
       + bonus,
   });
 
+  const wantsStudyAid = STUDY_AID.test(title);
   const rank = (entries) => entries
     .map((entry) => decorate(entry, isbn ? 10 : 0))
     .filter((match) => match.score >= 6)
+    .filter((match) => wantsStudyAid || !STUDY_AID.test(match.title))
     .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
     .slice(0, 4);
 
@@ -298,6 +304,12 @@ function confidentTarget(file) {
   // needs no guesswork and no upstream lookup.
   const inLibrary = file.suggestions.filter((row) => row.libraryFit);
   if (inLibrary.length === 1) return { bookId: inLibrary[0].id };
+  // The library can hold two editions, such as "Title" and "Title (Revised…)".
+  // Only the one whose title the filename names exactly is safe to pick.
+  if (inLibrary.length > 1) {
+    const exact = inLibrary.filter((row) => normTitle(row.title) === normTitle(file.guess.title));
+    return exact.length === 1 ? { bookId: exact[0].id } : null;
+  }
   // One volume of a series is named by its number, not by the cut-off title.
   const volumes = file.suggestions.filter((row) => row.seriesMatch);
   if (volumes.length === 1) return { bookId: volumes[0].id };
@@ -364,10 +376,20 @@ export async function listCandidates() {
     if (other) {
       const parsedFits = books.filter((book) => libraryFit(book, parsed));
       const otherFits = books.filter((book) => libraryFit(book, other));
-      if (otherFits.length === 1 && parsedFits.length !== 1) {
+      if (otherFits.length && !parsedFits.length) {
+        // The swapped reading names books the library holds, even when more
+        // than one edition fits ("Title" and "Title (Revised…)").
         guess = other;
+      } else if (parsedFits.length && !otherFits.length) {
+        guess = parsed;
       } else if (parsedFits.length === 1 && otherFits.length === 1 && parsedFits[0].id !== otherFits[0].id) {
         ambiguous = true;
+      } else if (!parsedFits.length && !otherFits.length) {
+        // Neither reading names a book in the library: the side that is a known
+        // author is the author.
+        const parsedAuthorKnown = books.some((book) => authorFits(book.author_name, parsed.author));
+        const otherAuthorKnown = books.some((book) => authorFits(book.author_name, other.author));
+        if (otherAuthorKnown && !parsedAuthorKnown) guess = other;
       }
     }
     const suggestions = books
