@@ -12,6 +12,7 @@ process.env.EMBED_METADATA = '0';
 
 const { importRelease } = await import('../server/queue.js');
 const { placeFile } = await import('../server/paths.js');
+const { embedBookMetadata } = await import('../server/embed.js');
 const { setSettings, getSettings, run, get, now } = await import('../server/db.js');
 
 const downloads = process.env.DOWNLOADS_PATH;
@@ -101,4 +102,47 @@ test('hardlink mode shares one file between the shelf and the download', async (
   assert.equal(fs.readFileSync(file.path, 'utf8'), 'h'.repeat(70));
 
   setSettings({ importMode: 'move' });
+});
+
+test('a refused hardlink copies and keeps the download, never moves it', async (t) => {
+  const otherFs = '/dev/shm';
+  try {
+    fs.accessSync(otherFs, fs.constants.W_OK);
+  } catch {
+    t.skip('no second filesystem to cross');
+    return;
+  }
+  setSettings({ importMode: 'hardlink' });
+  const source = download('cross-device/Cross Device (1995).epub', 'x'.repeat(40));
+  const target = path.join(otherFs, `shelfarr-cross-${process.pid}-${Date.now()}`, 'Cross Device (1995).epub');
+  try {
+    const placed = await placeFile(source, target, 'hardlink');
+    assert.equal(placed.method, 'copy');
+    assert.equal(placed.source, 'kept');
+    assert.ok(fs.existsSync(source), 'the download is still there for seeding');
+    assert.ok(fs.existsSync(target), 'the book reached the library');
+    assert.equal(fs.readFileSync(target, 'utf8'), 'x'.repeat(40));
+    assert.notEqual(fs.statSync(source).ino, fs.statSync(target).ino);
+  } finally {
+    fs.rmSync(path.dirname(target), { recursive: true, force: true });
+    setSettings({ importMode: 'move' });
+  }
+});
+
+test('metadata is not written into a hard-linked file, so the seeding bytes stay as they are', async () => {
+  process.env.EMBED_METADATA = '1';
+  try {
+    const source = download('linked/Original.epub', 'seeding bytes');
+    const linked = path.join(downloads, 'linked', 'Library.epub');
+    fs.linkSync(source, linked);
+    assert.equal(fs.statSync(linked).nlink, 2);
+
+    const result = await embedBookMetadata({ title: 'Linked Book', author_name: 'Some Author' }, linked, { log: false });
+    assert.equal(result.embedded, false);
+    assert.match(result.reason, /hard-linked/i);
+    assert.equal(fs.statSync(linked).nlink, 2, 'still one file with two names');
+    assert.equal(fs.readFileSync(source, 'utf8'), 'seeding bytes');
+  } finally {
+    process.env.EMBED_METADATA = '0';
+  }
 });

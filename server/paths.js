@@ -137,9 +137,10 @@ export async function moveFile(from, to) {
  *
  * `move` is the old behaviour: the file leaves downloads. `hardlink` shares the
  * inode, so a torrent can keep seeding the very file the library now shows; it
- * needs the downloads folder and the library on one filesystem and falls back to
- * a move when the link is refused, which keeps the "no copy left behind"
- * promise. `copy` leaves the download untouched and costs the disk space twice.
+ * needs the downloads folder and the library on one filesystem. When a link is
+ * refused it copies instead, so the download is never deleted while it may
+ * still be seeding. `copy` leaves the download untouched and costs the disk
+ * space twice.
  *
  * Returns what happened so the caller can report a fallback instead of assuming.
  */
@@ -161,10 +162,11 @@ export async function placeFile(from, to, mode = 'move') {
       return { method: 'hardlink', source: 'kept' };
     } catch (err) {
       await fsp.rm(temp, { force: true }).catch(() => {});
-      // A link across mounts is impossible; fall through to a move so the import
-      // still succeeds and nothing is duplicated.
+      // A link across mounts or on a share is refused. Copying still files the
+      // book, and the download stays put so a torrent can keep seeding it.
       if (!['EXDEV', 'EPERM', 'EACCES', 'ENOSYS', 'EMLINK'].includes(err.code)) throw err;
-      return { method: await moveFile(from, to), source: 'moved' };
+      await copyInto(from, to);
+      return { method: 'copy', source: 'kept', fallback: err.code };
     }
   }
 

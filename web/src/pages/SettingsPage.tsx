@@ -150,8 +150,8 @@ function GeneralSettings() {
           </select>
           <small className="muted">
             A hardlink lets a torrent keep seeding what it already has; it needs the downloads
-            folder and the library on the same filesystem, and otherwise falls back to a move.
-            Copy leaves the download in place even across disks.
+            folder and the library on the same filesystem. When a link is refused it copies and
+            keeps the download in place. Copy leaves the download in place even across disks.
           </small>
         </label>
         <label className="field field-full checkline">

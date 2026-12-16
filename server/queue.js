@@ -171,6 +171,9 @@ export function titleScore(fileName, title) {
 async function keepUnmatched(files, queueRow) {
   const root = getSettings().downloadsFolder;
   if (!root) return [];
+  // In hardlink and copy modes the download stays where the client can seed it,
+  // so an unmatched file is left beside its release instead of being moved.
+  if ((getSettings().importMode || 'move') !== 'move') return files.map((file) => path.basename(file));
   const label = sanitize(queueRow.title || 'release').slice(0, 60) || 'release';
   const box = path.join(root, '_unmatched', `${Date.now()}-${label}`);
   const kept = [];
@@ -323,7 +326,10 @@ export async function importRelease(queueRow, sourcePath, formatHint) {
     for (const dir of cleanup) {
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
-    if (archive) await fsp.rm(archive, { force: true }).catch(() => {});
+    // Only a move removes the download. A kept archive lets a torrent seed it.
+    if (archive && (getSettings().importMode || 'move') === 'move') {
+      await fsp.rm(archive, { force: true }).catch(() => {});
+    }
   }
 
   const stamp = now();
@@ -334,8 +340,9 @@ export async function importRelease(queueRow, sourcePath, formatHint) {
     run("UPDATE queue SET status = 'imported', progress = 100, download_path = ?, attempts = 0, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
       imported[0].targetPath, stamp, queueRow.id);
   } else {
+    const keptIn = (getSettings().importMode || 'move') === 'move' ? 'downloads/_unmatched' : 'downloads';
     markFailed(queueRow, kept.length
-      ? `No book in this release matched “${primary.title}”. ${kept.length} file${kept.length === 1 ? '' : 's'} kept in downloads/_unmatched.`
+      ? `No book in this release matched “${primary.title}”. ${kept.length} file${kept.length === 1 ? '' : 's'} kept in ${keptIn}.`
       : `No book in this release matched “${primary.title}”.`);
   }
 

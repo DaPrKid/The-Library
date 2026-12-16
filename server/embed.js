@@ -37,6 +37,11 @@ export async function embedBookMetadata(book, filePath, { log = true } = {}) {
   if (!book || !filePath) return { embedded: false, reason: 'no file' };
   if (!/\.epub$/i.test(filePath)) return { embedded: false, reason: 'only EPUB files carry embedded metadata' };
   if (!fs.existsSync(filePath)) return { embedded: false, reason: 'file is missing on disk' };
+  // A hard-linked file is the download itself. Rewriting it would either change
+  // the bytes a torrent is seeding or replace the link with a second copy.
+  let links = 1;
+  try { links = fs.statSync(filePath).nlink; } catch { links = 1; }
+  if (links > 1) return { embedded: false, reason: 'file is hard-linked to a download; left unchanged' };
 
   const cover = await fetchCover(book.cover_url);
   try {

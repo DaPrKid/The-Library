@@ -14,7 +14,7 @@ process.env.EMBED_METADATA = '0';
 const db = await import('../server/db.js');
 const { importRelease, retryDelayMs } = await import('../server/queue.js');
 
-const { run, get, now, getSettings } = db;
+const { run, get, now, getSettings, setSettings } = db;
 
 function seedBook(title = 'The Long Earth') {
   const authorId = Number(run(
@@ -114,6 +114,27 @@ test('a multi-book archive fills every waiting book and keeps what it cannot mat
   const kept = fs.readdirSync(path.join(downloads(), '_unmatched'), { recursive: true })
     .map(String).filter((name) => name.endsWith('Nobody Knows This (1999).epub'));
   assert.equal(kept.length, 1);
+});
+
+test('hardlink mode keeps the zip archive for seeding and removes only the scratch folder', async () => {
+  setSettings({ importMode: 'hardlink' });
+  try {
+    const bookId = seedBook('Zipped Seed');
+    const folder = path.join(downloads(), 'zip-seed');
+    const archive = path.join(folder, 'bundle.zip');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(archive, Buffer.from(zipSync({ 'seeded.epub': strToU8('epub bytes') })));
+
+    await importRelease(queueRow(bookId), archive, 'epub');
+
+    assert.ok(fs.existsSync(archive), 'the archive stays in downloads for seeding');
+    const file = get('SELECT * FROM book_files WHERE book_id = ?', bookId);
+    assert.ok(fs.existsSync(file.path), 'the book is on the shelf');
+    assert.equal(fs.readdirSync(folder).some((name) => name.startsWith('.shelfarr-extract')), false,
+      'the scratch folder is still cleaned up');
+  } finally {
+    setSettings({ importMode: 'move' });
+  }
 });
 
 test('retry delays grow and are capped', () => {

@@ -132,8 +132,11 @@ The same library on a phone: ![The library on a phone](docs/library-mobile.png)
   a zip, and lands under the naming template. The default import mode **moves** it, so the
   downloads folder is left clean and is only tidied when a folder is empty, so a shared client
   category can never be wiped. Choose **hardlink** to give the library and a seeding torrent
-  one file (the same inode, no extra space; it falls back to a move across filesystems) or
-  **copy** to leave the download untouched and spend the space twice.
+  one file (the same inode, no extra space; when a link is refused it copies and keeps the
+  download in place) or **copy** to leave the download untouched and spend the space twice.
+  In hardlink and copy modes the downloader's file is never deleted, so a torrent can keep
+  seeding it. The metadata rewrite is skipped on a hard-linked file so the shared bytes stay
+  unchanged.
 - **Interruptible work** — the metadata rewrite records its progress in the database, can be
   cancelled between files, and resumes after a container restart instead of starting over.
 - **Scheduled backups** — a rolling set of database copies in a folder of your choice, pruned
