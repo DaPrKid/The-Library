@@ -256,3 +256,84 @@ test('duplicate rows and series gaps are reported', () => {
   assert.equal(group.books.length, 2);
   assert.equal(group.keepId, duplicate.bookId, 'the row holding the file should be kept');
 });
+
+test('a series list shows one main copy per volume and hides special editions', () => {
+  const author = 'Series Clean Author';
+  const add = (title, index = '', foreignId = `W-${Math.random()}`) => {
+    const { bookId } = seedBook({ title, author, year: '2011' });
+    run('UPDATE books SET series = ?, series_index = ?, foreign_id = ? WHERE id = ?',
+      'Lux Test', index, foreignId, bookId);
+    return bookId;
+  };
+
+  const obsidian = add('Obsidian 1: Obsidian. Schattendunkel', '1', 'hc-3005130');
+  add('Obsidian - Schattendunkel', '1');
+  add('Obsidian (Lux - Book One) Ebook', '1', 'hc-429391');
+  add('Obsidian (Special Edition)', '1');
+  add('Lux Novel Series Vol. 1-2, Obsidian & Onyx, 2 Books Set', '');
+  add('Onyx - Schattenschimmer', '2', 'hc-482491');
+  add('Onyx (Lux - Book Two) Ebook', '2');
+  const onyxWithFile = add('Onyx', '');
+  const file = path.join(getSettings().rootFolder, author, 'Onyx.epub');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  makeEpub(file);
+  run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
+    onyxWithFile, file, fs.statSync(file).size, 'epub', 'scanned', now());
+  const origin = add('Origin', '4');
+  add('Ancient hymns from the Roman breviary', '');
+
+  const group = seriesOverview().find((series) => series.name === 'Lux Test');
+  assert.ok(group, 'series was not reported');
+  assert.equal(group.total, 3);
+  assert.equal(group.owned, 1);
+  assert.deepEqual(group.missing, [3]);
+  assert.deepEqual(group.books.map((book) => book.id), [obsidian, onyxWithFile, origin]);
+  assert.deepEqual(group.books.map((book) => book.title), [
+    'Obsidian 1: Obsidian. Schattendunkel', 'Onyx', 'Origin',
+  ]);
+  assert.equal(group.books.find((book) => book.id === onyxWithFile).index, '2');
+});
+
+test('an unnumbered series hides special editions and apostrophe duplicates', () => {
+  const author = 'Blank Series Author';
+  const add = (title, foreignId = `W-${Math.random()}`) => {
+    const { bookId } = seedBook({ title, author, year: '2011' });
+    run('UPDATE books SET series = ?, series_index = ?, foreign_id = ? WHERE id = ?',
+      'Prequel Stories', '', foreignId, bookId);
+    return bookId;
+  };
+
+  const dontLook = add("Don't Look Back", 'hc-440524');
+  add('Dont Look Back');
+  add("Don't Look Back (Special Edition)");
+  const shadows = add('Shadows');
+  add('Shadows (Deluxe Edition)');
+  add('Prequel Stories Box Set');
+
+  const group = seriesOverview().find((series) => series.name === 'Prequel Stories');
+  assert.ok(group, 'series was not reported');
+  assert.equal(group.total, 2);
+  assert.deepEqual(group.books.map((book) => book.id), [dontLook, shadows]);
+  assert.deepEqual(group.books.map((book) => book.title), ["Don't Look Back", 'Shadows']);
+});
+
+test('numbered volumes with the same base title stay separate', () => {
+  const author = 'Dune Series Author';
+  const add = (title, index) => {
+    const { bookId } = seedBook({ title, author, year: '1969' });
+    run('UPDATE books SET series = ?, series_index = ? WHERE id = ?', 'Dune Test Series', index, bookId);
+    return bookId;
+  };
+
+  const messiah = add('Dune: Messiah', '1');
+  const children = add('Dune: Children of Dune', '2');
+
+  const group = seriesOverview().find((series) => series.name === 'Dune Test Series');
+  assert.ok(group, 'series was not reported');
+  assert.equal(group.total, 2);
+  assert.deepEqual(group.books.map((book) => book.id), [messiah, children]);
+  assert.deepEqual(group.books.map((book) => book.title), [
+    'Dune: Messiah', 'Dune: Children of Dune',
+  ]);
+  assert.deepEqual(group.missing, []);
+});

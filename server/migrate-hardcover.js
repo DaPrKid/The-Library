@@ -26,20 +26,34 @@ function looseTitle(value) {
     .replace(/\s+(?:book|vol\.?|volume)\s*\d+(?:\.\d+)?$/i, ' '));
 }
 
+// Colon or spaced dash can separate a subtitle. Keep it out of compound
+// words like "Middle-earth" or "Spider-Man".
+const SUBTITLE_SEPARATOR = /\s*:\s*|\s+[–—-]\s+/;
+
+const subtitleParts = (value) => String(value || '')
+  .split(SUBTITLE_SEPARATOR).map((part) => part.trim()).filter(Boolean);
+
+/** Full title with subtitle separators turned into spaces, e.g. "Title - Sub". */
+const spacedTitle = (value) => subtitleParts(value).join(' ');
+
 function titleKeys(value) {
   const raw = String(value || '');
-  const texts = new Set([raw]);
+  const keys = new Set();
+  const addText = (text) => {
+    // Try the full title first so "Obsidian - Schattendunkel" prefers
+    // "Obsidian 1: Obsidian. Schattendunkel" over a shorter "Obsidian" work.
+    for (const candidate of [spacedTitle(text), text]) {
+      const exact = normTitle(candidate);
+      if (exact) keys.add(exact);
+      const loose = looseTitle(candidate);
+      if (loose) keys.add(loose);
+    }
+  };
+  addText(raw);
   // "A Series of Unfortunate Events #7: The Vile Village" also asks for the
   // title after the colon, which is how Hardcover names the work.
-  const parts = raw.split(/\s*:\s*/).filter(Boolean);
-  for (let index = 1; index < parts.length; index += 1) texts.add(parts.slice(index).join(': '));
-  const keys = new Set();
-  for (const text of texts) {
-    const exact = normTitle(text);
-    if (exact) keys.add(exact);
-    const loose = looseTitle(text);
-    if (loose) keys.add(loose);
-  }
+  const parts = subtitleParts(raw);
+  for (let index = 1; index < parts.length; index += 1) addText(parts.slice(index).join(': '));
   return [...keys];
 }
 
@@ -50,6 +64,7 @@ const strictTitle = (value) => String(value || '')
   .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .toLowerCase()
   .replace(/^\s*(the|a|an)\s+/, '')
+  .replace(/['’]/g, '')
   .replace(/[^a-z0-9]+/g, ' ')
   .replace(/\s+/g, ' ')
   .trim();
@@ -65,10 +80,10 @@ function titleVariants(value) {
   };
   add(text);
   add(text.replace(/\([^)]*\)|\[[^\]]*\]/g, ' '));
-  const parts = text.split(/\s*:\s*/).filter(Boolean);
+  const parts = subtitleParts(text);
   if (parts.length > 1) {
-    add(parts.slice(1).join(': '));
-    const suffix = parts.slice(1).join(': ');
+    const suffix = parts.slice(1).join(' ');
+    add(suffix);
     if (/(?:series|trilogy|saga|novel|book\s*\d+|#\d+|vol(?:ume)?\.?\s*\d+|part\s*\d+)/i.test(suffix)) add(parts[0]);
   }
   return variants;

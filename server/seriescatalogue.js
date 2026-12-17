@@ -18,9 +18,15 @@ const GOOGLE_PAGES = 5;
 const clean = (s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// Companions, not volumes: box sets, calendars, journals and audiobook editions.
-const NOT_A_VOLUME = /\b(box(ed)? set|box set|set of|collection|omnibus|compendium|pack|calendar|journal|notebook|postcards?|posters?|puzzles?|behind the scenes|blank book|complete|tie-?in|audiobook|audio cd|cd|hardcover|paperback|library binding|shrink wrapped)\b/i;
-const BOOK_RANGE = /\bbooks?\s*\d+\s*[-–]\s*\d+\b/i;
+// Companions, not volumes: box sets, calendars, journals and special editions.
+const NOT_A_VOLUME = /\b((?:box(?:ed)?|books?) set|set of|collection|omnibus|compendium|pack|calendar|journal|notebook|postcards?|posters?|puzzles?|behind the scenes|blank book|complete|tie-?in|audiobook|audio (?:cd|edition)|cd|e-?book|kindle|hardcover|paperback|library binding|shrink wrapped|(?:special|deluxe|collector'?s|anniversary|illustrated|revised|expanded|definitive|ultimate|limited) edition)\b/i;
+const BOOK_RANGE = /\b(?:books?|vol(?:ume)?\.?)\s*\d+\s*[-–]\s*\d+\b/i;
+
+/** False for box sets, omnibuses, special editions and other non-volume rows. */
+export const isSeriesVolume = (title = '') => {
+  const name = clean(title);
+  return !!name && !NOT_A_VOLUME.test(name) && !BOOK_RANGE.test(name);
+};
 
 async function getJson(url) {
   const res = await fetch(url, {
@@ -130,7 +136,7 @@ export async function fetchSeriesWorks(seriesName, authorName = '') {
     googleBooksSeries(seriesName).catch(() => []),
   ]);
 
-  const usable = (work) => work.title && !NOT_A_VOLUME.test(work.title) && !BOOK_RANGE.test(work.title);
+  const usable = (work) => isSeriesVolume(work.title);
   const openByTitle = new Map();
   for (const work of openLibrary) {
     const key = normTitle(work.title);

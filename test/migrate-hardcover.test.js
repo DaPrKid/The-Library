@@ -400,3 +400,94 @@ test('file conflicts copy metadata but keep both files on their own rows', async
   assert.equal(files['/books/canonical-dune.epub'], canonical);
   assert.equal(files['/books/duplicate-dune.epub'], duplicate);
 });
+
+test('apostrophe differences do not stop a duplicate merge', async () => {
+  const authorId = addAuthor();
+  works = [{ id: 440524, title: "Don't Look Back", release_date: '2014-01-01' }];
+  const canonical = addBook(authorId, {
+    foreign_id: 'hc-440524',
+    title: "Don't Look Back",
+    language: 'en',
+  });
+  const duplicate = addBook(authorId, {
+    foreign_id: 'OL-1',
+    title: 'Dont Look Back',
+  });
+
+  const result = await migrateLibraryToHardcover({ duplicatesOnly: true });
+
+  assert.equal(result.duplicates.total, 1);
+  assert.equal(result.duplicates.merged, 1);
+  assert.equal(result.duplicates.skippedLoose, 0);
+  assert.equal(get('SELECT id FROM books WHERE id = ?', duplicate), undefined);
+  assert.equal(get('SELECT title FROM books WHERE id = ?', canonical).title, "Don't Look Back");
+});
+
+test('a hyphen subtitle duplicate merges with the colon subtitle Hardcover work', async () => {
+  const authorId = addAuthor();
+  works = [
+    { id: 3005130, title: 'Obsidian 1: Obsidian. Schattendunkel', release_date: '2011-11-29' },
+    { id: 2798898, title: 'Obsidian - Schattendunkel: Obsidian 1', release_date: '2011-11-29' },
+  ];
+  const canonical = addBook(authorId, {
+    foreign_id: 'hc-3005130',
+    title: 'Obsidian 1: Obsidian. Schattendunkel',
+    language: 'de',
+  });
+  const duplicate = addBook(authorId, {
+    foreign_id: 'OL-1',
+    title: 'Obsidian - Schattendunkel',
+    language: 'de',
+  });
+
+  const result = await migrateLibraryToHardcover({ duplicatesOnly: true });
+
+  assert.equal(result.duplicates.total, 1);
+  assert.equal(result.duplicates.merged, 1);
+  assert.equal(result.duplicates.skippedLoose, 0);
+  assert.equal(get('SELECT id FROM books WHERE id = ?', duplicate), undefined);
+  assert.equal(get('SELECT foreign_id FROM books WHERE id = ?', canonical).foreign_id, 'hc-3005130');
+});
+
+test('a colon subtitle duplicate merges with a hyphen subtitle Hardcover work', async () => {
+  const authorId = addAuthor();
+  works = [{ id: 3005130, title: 'Obsidian 1 - Obsidian. Schattendunkel', release_date: '2011-11-29' }];
+  const canonical = addBook(authorId, {
+    foreign_id: 'hc-3005130',
+    title: 'Obsidian 1 - Obsidian. Schattendunkel',
+    language: 'de',
+  });
+  const duplicate = addBook(authorId, {
+    foreign_id: 'OL-1',
+    title: 'Obsidian: Schattendunkel',
+    language: 'de',
+  });
+
+  const result = await migrateLibraryToHardcover({ duplicatesOnly: true });
+
+  assert.equal(result.duplicates.total, 1);
+  assert.equal(result.duplicates.merged, 1);
+  assert.equal(result.duplicates.skippedLoose, 0);
+  assert.equal(get('SELECT id FROM books WHERE id = ?', duplicate), undefined);
+  assert.equal(get('SELECT foreign_id FROM books WHERE id = ?', canonical).foreign_id, 'hc-3005130');
+});
+
+test('different titles with a colon or hyphen subtitle stay separate', async () => {
+  const authorId = addAuthor();
+  works = [{ id: 101, title: 'Dune: Messiah' }];
+  addBook(authorId, { foreign_id: 'hc-101', title: 'Dune: Messiah' });
+  const duplicate = addBook(authorId, {
+    foreign_id: 'OL-1',
+    title: 'Dune - Children of Dune',
+    overview: 'Different book',
+  });
+
+  const result = await migrateLibraryToHardcover({ duplicatesOnly: true });
+
+  assert.equal(result.duplicates.total, 1);
+  assert.equal(result.duplicates.merged, 0);
+  assert.equal(result.duplicates.updated, 0);
+  assert.equal(result.duplicates.skippedLoose, 1);
+  assert.ok(get('SELECT id FROM books WHERE id = ?', duplicate));
+  assert.equal(get('SELECT overview FROM books WHERE id = ?', duplicate).overview, 'Different book');
+});

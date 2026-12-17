@@ -14,6 +14,7 @@ import {
 } from './paths.js';
 import { listRootPaths } from './roots.js';
 import { normTitle } from './sources.js';
+import { isSeriesVolume } from './seriescatalogue.js';
 import { embedBookMetadata } from './embed.js';
 import { readEpubMetadata } from './epub.js';
 import { normalizeDate } from './metadata.js';
@@ -588,62 +589,128 @@ function seriesKey(name = '') {
 /** A title without case, punctuation or a leading article, to spot one novel twice. */
 function titleKeyOf(title = '') {
   return String(title)
-    // "Pure: The Second Covenant Novel" is the same novel as "Pure".
-    .split(':')[0]
     .replace(/\[.*?\]|\(.*?\)/g, ' ')
+    // "Pure: The Second Covenant Novel" and "Obsidian - Schattendunkel" are
+    // keyed by their main title, not their subtitle.
+    .split(/\s*:\s*|\s+[–—-]\s+/)[0]
+    .replace(/['’]/g, '')
     .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
     .replace(/^(a|an|the) /, '');
+}
+
+/** Prefer a copy with a file, then a Hardcover row, for one volume. */
+function betterSeriesCopy(candidate, current) {
+  if (candidate.hasFile !== current.hasFile) return candidate.hasFile;
+  return String(candidate.foreignId || '').startsWith('hc-')
+    && !String(current.foreignId || '').startsWith('hc-');
+}
+
+/**
+ * One copy per volume. Numbered copies merge by number, never by base title,
+ * so "Dune: Messiah" #1 and "Dune: Children of Dune" #2 stay separate.
+ */
+function uniqueSeriesBooks(books) {
+  const numbers = books.map((book) => indexNumber(book.index));
+  const clusters = new Map();
+
+  // Numbered rows make one cluster per volume number.
+  books.forEach((book, index) => {
+    const number = numbers[index];
+    if (number === null) return;
+    const key = `volume:${number}`;
+    if (!clusters.has(key)) clusters.set(key, { number, books: [] });
+    clusters.get(key).books.push(book);
+  });
+
+  // A title points at a numbered volume only when exactly one volume uses it.
+  const titleOwners = new Map();
+  for (const cluster of clusters.values()) {
+    for (const book of cluster.books) {
+      const key = titleKeyOf(book.title);
+      if (!key) continue;
+      const owners = titleOwners.get(key) || [];
+      if (!owners.includes(cluster)) owners.push(cluster);
+      titleOwners.set(key, owners);
+    }
+  }
+
+  // Unnumbered rows fill in their numbered volume when that match is clear.
+  // Other unnumbered rows group by title, or stand alone without a title.
+  books.forEach((book, index) => {
+    if (numbers[index] !== null) return;
+    const title = titleKeyOf(book.title);
+    const owners = title ? titleOwners.get(title) : null;
+    if (owners?.length > 1) return;
+    let cluster = owners?.[0];
+    if (!cluster) {
+      const key = title ? `title:${title}` : `book:${index}`;
+      if (!clusters.has(key)) clusters.set(key, { number: null, books: [] });
+      cluster = clusters.get(key);
+    }
+    cluster.books.push(book);
+  });
+
+  return [...clusters.values()].map(({ number, books: copies }) => {
+    let kept = copies[0];
+    for (const copy of copies.slice(1)) {
+      if (betterSeriesCopy(copy, kept)) kept = copy;
+    }
+    const index = number === null || indexNumber(kept.index) !== null
+      ? kept.index : String(number);
+    return { ...kept, index };
+  });
 }
 
 /** Series with the volume numbers that are on the shelf, and the ones that are not. */
 export function seriesOverview() {
   const rows = all(
-    `SELECT b.id, b.title, b.series, b.series_index, b.monitored, b.status,
+    `SELECT b.id, b.title, b.foreign_id, b.series, b.series_index, b.monitored, b.status,
             a.name AS author_name, f.id AS file_id
      FROM books b JOIN authors a ON a.id = b.author_id
      LEFT JOIN book_files f ON f.id = (SELECT id FROM book_files WHERE book_id = b.id ORDER BY id LIMIT 1)
-     WHERE b.series IS NOT NULL AND TRIM(b.series) <> ''`
+     WHERE b.series IS NOT NULL AND TRIM(b.series) <> ''
+     ORDER BY b.id ASC`
   );
 
   const groups = new Map();
   for (const row of rows) {
+    // Box sets, omnibuses and special editions are not series volumes.
+    if (!isSeriesVolume(row.title)) continue;
     const key = `${seriesKey(row.series)}|${normTitle(row.author_name)}`;
     if (!groups.has(key)) {
-      groups.set(key, { name: row.series, author: row.author_name, books: [], numbers: new Set() });
+      groups.set(key, { name: row.series, author: row.author_name, books: [] });
     }
-    const group = groups.get(key);
-    group.books.push({
+    groups.get(key).books.push({
       id: row.id, title: row.title, index: row.series_index || '',
+      foreignId: row.foreign_id || '',
       hasFile: !!row.file_id, monitored: !!row.monitored, status: row.status,
     });
-    const number = indexNumber(row.series_index);
-    if (number !== null) group.numbers.add(number);
   }
 
   return [...groups.values()].map((group) => {
-    // A series listed every copy of one novel once per row. Keep one row for a
-    // title, preferring the copy that has a file.
-    const seen = new Map();
-    for (const book of group.books) {
-      const key = titleKeyOf(book.title) || `id:${book.id}`;
-      const kept = seen.get(key);
-      if (!kept) seen.set(key, book);
-      else if (!kept.hasFile && book.hasFile) seen.set(key, book);
-    }
-    group.books = [...seen.values()];
-    const owned = [...group.numbers].sort((a, b) => a - b);
-    const highest = owned.length ? Math.max(...owned) : 0;
+    const copies = uniqueSeriesBooks(group.books);
+    // A numbered series shows its numbered volumes only. Unnumbered rows are
+    // usually imported noise, companions or boxed extras, not real volumes.
+    const numbered = copies.filter((book) => indexNumber(book.index) !== null);
+    const books = numbered.length ? numbered : copies;
+    const numbers = new Set(books.map((book) => indexNumber(book.index)).filter((n) => n !== null));
+    const highest = numbers.size ? Math.max(...numbers) : 0;
     const missing = [];
     for (let n = 1; n <= Math.min(highest, 200); n += 1) {
-      if (!group.numbers.has(n)) missing.push(n);
+      if (!numbers.has(n)) missing.push(n);
     }
     return {
       name: group.name,
       author: group.author,
-      total: group.books.length,
-      owned: group.books.filter((book) => book.hasFile).length,
+      total: books.length,
+      owned: books.filter((book) => book.hasFile).length,
       missing,
-      books: group.books.sort((a, b) => (indexNumber(a.index) ?? 999) - (indexNumber(b.index) ?? 999)),
+      books: books
+        .sort((a, b) => (indexNumber(a.index) ?? 999) - (indexNumber(b.index) ?? 999))
+        .map((book) => ({
+          id: book.id, title: book.title, index: book.index,
+          hasFile: book.hasFile, monitored: book.monitored, status: book.status,
+        })),
     };
   }).sort((a, b) => a.name.localeCompare(b.name) || a.author.localeCompare(b.author));
 }
