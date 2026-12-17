@@ -103,27 +103,97 @@ function pickSeries(row) {
   return null;
 }
 
+const MAX_RETRIES = Math.max(0, Number(process.env.HARDCOVER_MAX_RETRIES ?? 4));
+const MAX_RETRY_WAIT_MS = Math.max(0, Number(process.env.HARDCOVER_MAX_RETRY_WAIT_MS || 120_000));
+const RETRY_BASE_MS = Math.max(0, Number(process.env.HARDCOVER_RETRY_MS || 250));
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// All Hardcover calls share one queue. The API allows a short burst and then
+// 60 requests a minute, so pace from its RateLimit headers and retry a 429
+// after the Retry-After wait instead of treating it as a failed lookup.
+let requestChain = Promise.resolve();
+let lastRequestAt = 0;
+let minIntervalMs = 0;
+let nextSlotAt = 0;
+
+function enqueueRequest(task) {
+  const next = requestChain.then(async () => {
+    const wait = Math.max(0, lastRequestAt + minIntervalMs - Date.now(), nextSlotAt - Date.now());
+    if (wait > 0) await sleep(wait);
+    lastRequestAt = Date.now();
+    return task();
+  });
+  requestChain = next.catch(() => {});
+  return next;
+}
+
+function readRateLimit(res) {
+  const headers = res?.headers;
+  if (!headers || typeof headers.get !== 'function') return;
+  const raw = headers.get('ratelimit') || '';
+  const policy = headers.get('ratelimit-policy') || '';
+  if (!raw && !policy) return;
+  const minutePolicy = policy.split(',').map((part) => part.trim())
+    .find((part) => part && !/daily/i.test(part)) || policy;
+  const quota = /q=(\d+)/.exec(minutePolicy);
+  if (quota && Number(quota[1]) > 0) {
+    minIntervalMs = Math.max(minIntervalMs, Math.ceil((60_000 / Number(quota[1])) * 1.05));
+  } else if (!minIntervalMs) {
+    minIntervalMs = 1050;
+  }
+  const minute = raw.split(',').map((part) => part.trim())
+    .find((part) => part && !/daily/i.test(part)) || '';
+  const wait = /t=(\d+)/.exec(minute);
+  if (wait && Number(wait[1]) > 0) {
+    nextSlotAt = Math.max(nextSlotAt, Date.now() + Number(wait[1]) * 1000 + 25);
+  }
+}
+
+function retryDelayMs(res, attempt) {
+  const header = res?.headers?.get?.('retry-after');
+  if (header !== null && header !== undefined && String(header).trim() !== '') {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.max(100, seconds * 1000);
+    const date = Date.parse(header);
+    if (Number.isFinite(date)) return Math.max(100, date - Date.now());
+  }
+  if (!RETRY_BASE_MS) return 100;
+  return Math.min(RETRY_BASE_MS * (2 ** attempt), 30_000);
+}
+
 async function graphql(query, variables = {}) {
   const key = hardcoverApiKey();
   if (!key) throw new Error('Hardcover API token is not set');
-  const res = await fetch(ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Bearer ${key}`,
-      'User-Agent': 'Shelfarr/1.0 (book manager)',
-    },
-    body: JSON.stringify({ query, variables }),
-    signal: AbortSignal.timeout(TIMEOUT),
-  });
-  if (!res.ok) throw new Error(`Hardcover responded ${res.status}`);
-  const body = await res.json();
-  if (Array.isArray(body?.errors) && body.errors.length) {
-    throw new Error(`Hardcover error: ${clean(body.errors[0]?.message) || 'query failed'}`);
+  for (let attempt = 0; ; attempt += 1) {
+    const res = await enqueueRequest(() => fetch(ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${key}`,
+        'User-Agent': 'Shelfarr/1.0 (book manager)',
+      },
+      body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(TIMEOUT),
+    }));
+    readRateLimit(res);
+    if (res.status === 429) {
+      const waitMs = retryDelayMs(res, attempt);
+      if (attempt >= MAX_RETRIES || waitMs > MAX_RETRY_WAIT_MS) {
+        throw new Error('Hardcover responded 429');
+      }
+      nextSlotAt = Math.max(nextSlotAt, Date.now() + waitMs + 50);
+      continue;
+    }
+    if (!res.ok) throw new Error(`Hardcover responded ${res.status}`);
+    const body = await res.json();
+    if (Array.isArray(body?.errors) && body.errors.length) {
+      throw new Error(`Hardcover error: ${clean(body.errors[0]?.message) || 'query failed'}`);
+    }
+    if (!body?.data) throw new Error('Hardcover returned no data');
+    return body.data;
   }
-  if (!body?.data) throw new Error('Hardcover returned no data');
-  return body.data;
 }
 
 const SEARCH_QUERY = `
@@ -373,10 +443,7 @@ async function getHardcoverBookRow(workKey) {
   if (cached && cached.expires > Date.now()) return cached.row;
   const data = await graphql(BOOK_QUERY, { id });
   const row = data?.books?.[0] || null;
-  if (row) {
-    if (bookCache.size >= 200) bookCache.delete(bookCache.keys().next().value);
-    bookCache.set(id, { row, expires: Date.now() + CACHE_MS });
-  }
+  if (row) rememberBookRow(row);
   return row;
 }
 
@@ -409,14 +476,7 @@ function rankEditions(editions, language) {
   });
 }
 
-/** Work-level description, date, cover and series for an hc- book id. */
-export async function getHardcoverWorkDetails(workKey) {
-  let row;
-  try {
-    row = await getHardcoverBookRow(workKey);
-  } catch {
-    return null;
-  }
+function detailsFromRow(row) {
   if (!row) return null;
   const title = clean(row.title);
   if (!title) return null;
@@ -435,14 +495,7 @@ export async function getHardcoverWorkDetails(workKey) {
   };
 }
 
-/** Best printing for an hc- book: publisher, pages, ISBN, language and cover. */
-export async function getHardcoverWorkEdition(workKey, { language = '' } = {}) {
-  let row;
-  try {
-    row = await getHardcoverBookRow(workKey);
-  } catch {
-    return null;
-  }
+function editionFromRow(row, { language = '' } = {}) {
   if (!row) return null;
   const editions = (Array.isArray(row.editions) ? row.editions : [])
     .filter((edition) => edition && edition.id);
@@ -467,6 +520,95 @@ export async function getHardcoverWorkEdition(workKey, { language = '' } = {}) {
     publishDate: dateOf(best) || dateOf(row),
     coverUrl: editionImage(best) || editions.map(editionImage).find(Boolean) || bookCover,
   };
+}
+
+function rememberBookRow(row) {
+  const id = positiveId(row?.id);
+  if (!id) return;
+  if (bookCache.size >= 200 && !bookCache.has(id)) bookCache.delete(bookCache.keys().next().value);
+  bookCache.set(id, { row, expires: Date.now() + CACHE_MS });
+}
+
+/** Work-level description, date, cover and series for an hc- book id. */
+export async function getHardcoverWorkDetails(workKey) {
+  let row;
+  try {
+    row = await getHardcoverBookRow(workKey);
+  } catch {
+    return null;
+  }
+  return detailsFromRow(row);
+}
+
+/** Best printing for an hc- book: publisher, pages, ISBN, language and cover. */
+export async function getHardcoverWorkEdition(workKey, { language = '' } = {}) {
+  let row;
+  try {
+    row = await getHardcoverBookRow(workKey);
+  } catch {
+    return null;
+  }
+  return editionFromRow(row, { language });
+}
+
+const BOOKS_QUERY = `
+  query ShelfarrBooks($ids: [Int!]!) {
+    books(where: { id: { _in: $ids } }) {
+      id
+      title
+      slug
+      description
+      release_date
+      release_year
+      pages
+      image { url width height }
+      cached_image
+      featured_book_series { position series { id name } }
+      book_series(limit: 10) { position series { id name } }
+      editions(limit: 100) {
+        id
+        title
+        subtitle
+        pages
+        release_date
+        release_year
+        isbn_10
+        isbn_13
+        edition_format
+        reading_format_id
+        audio_seconds
+        publisher { name }
+        language { code2 language }
+        image { url width height }
+        cached_image
+      }
+    }
+  }
+`;
+
+/**
+ * Details and best edition for many hc- book ids. Each top-level GraphQL
+ * field costs one rate-limit token, so one books query returns a whole batch.
+ */
+export async function getHardcoverBooksData(workKeys, { languages = {}, batchSize = 25 } = {}) {
+  const ids = [...new Set((Array.isArray(workKeys) ? workKeys : []).map(positiveId).filter(Boolean))];
+  const result = new Map();
+  const size = Math.max(1, Number(batchSize) || 25);
+  for (let offset = 0; offset < ids.length; offset += size) {
+    const chunk = ids.slice(offset, offset + size);
+    const data = await graphql(BOOKS_QUERY, { ids: chunk });
+    for (const row of (Array.isArray(data?.books) ? data.books : [])) {
+      const id = positiveId(row?.id);
+      if (!id) continue;
+      rememberBookRow(row);
+      const key = `${HARDCOVER_ID_PREFIX}${id}`;
+      const details = detailsFromRow(row);
+      if (!details) continue;
+      const language = languages[key] || languages[id] || '';
+      result.set(key, { details, edition: editionFromRow(row, { language }) });
+    }
+  }
+  return result;
 }
 
 /** Series fallback, matching Open Library's printing-series answer. */
