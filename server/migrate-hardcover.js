@@ -54,6 +54,66 @@ const strictTitle = (value) => String(value || '')
   .replace(/\s+/g, ' ')
   .trim();
 
+const GUIDE_NOISE = /\b(sparknotes|study guide|literature guide|cliffsnotes|summary|analysis|quiz|companion|adaptation|dramatized|coloring|colouring|calendar|boxed set|box set|omnibus|encyclopedia)\b/i;
+
+function titleVariants(value) {
+  const text = String(value || '');
+  const variants = new Set();
+  const add = (part) => {
+    const key = strictTitle(part);
+    if (key) variants.add(key);
+  };
+  add(text);
+  add(text.replace(/\([^)]*\)|\[[^\]]*\]/g, ' '));
+  const parts = text.split(/\s*:\s*/).filter(Boolean);
+  if (parts.length > 1) {
+    add(parts.slice(1).join(': '));
+    const suffix = parts.slice(1).join(': ');
+    if (/(?:series|trilogy|saga|novel|book\s*\d+|#\d+|vol(?:ume)?\.?\s*\d+|part\s*\d+)/i.test(suffix)) add(parts[0]);
+  }
+  return variants;
+}
+
+function partSignature(value) {
+  const text = String(value || '');
+  const parts = [];
+  for (const match of text.matchAll(/\[\s*(\d+)\s*\/\s*(\d+)\s*\]/g)) parts.push(`set:${match[1]}/${match[2]}`);
+  for (const match of text.matchAll(/\bpart\s+(\d+)(?:\s+of\s+(\d+))?\b/ig)) {
+    parts.push(`part:${match[1]}${match[2] ? `/${match[2]}` : ''}`);
+  }
+  return parts.sort().join(',');
+}
+
+function volumeSignature(value) {
+  const text = String(value || '');
+  const parts = [];
+  for (const match of text.matchAll(/\b(?:vol(?:ume)?\.?|book)\s*(\d+)\b/ig)) parts.push(`vol:${match[1]}`);
+  for (const match of text.matchAll(/#\s*(\d+)\b/g)) parts.push(`vol:${match[1]}`);
+  return [...new Set(parts)].sort().join(',');
+}
+
+/** Decides whether a row is the same work as its Hardcover row, not just a loose match. */
+function duplicateEquivalent(duplicate, canonical, work) {
+  const dupTitle = clean(duplicate.title);
+  if (!dupTitle) return false;
+  const otherTitles = [clean(canonical.title), clean(work?.title || '')].filter(Boolean);
+  const dupStrict = strictTitle(dupTitle);
+  if (otherTitles.some((title) => strictTitle(title) === dupStrict)) return true;
+  if (GUIDE_NOISE.test([dupTitle, ...otherTitles].join(' '))) return false;
+  const dupPart = partSignature(dupTitle);
+  const canPart = partSignature(canonical.title);
+  const workPart = partSignature(work?.title);
+  if (dupPart !== canPart || (workPart && workPart !== dupPart)) return false;
+  const dupVol = volumeSignature(dupTitle);
+  const canVol = volumeSignature(canonical.title);
+  const workVol = volumeSignature(work?.title);
+  if ((dupVol && canVol && dupVol !== canVol)
+    || (dupVol && workVol && dupVol !== workVol)) return false;
+  const targetVariants = new Set();
+  for (const title of otherTitles) for (const variant of titleVariants(title)) targetVariants.add(variant);
+  return [...titleVariants(dupTitle)].some((variant) => targetVariants.has(variant));
+}
+
 function pickWork(book, candidates) {
   if (!candidates?.length) return null;
   if (candidates.length === 1) return candidates[0];
@@ -245,10 +305,7 @@ function processDuplicateRows(entries, { dryRun }) {
     const dupIsbn = cleanIsbn(duplicate.isbn);
     const canIsbn = cleanIsbn(canonical.isbn);
     const sameIsbn = !!dupIsbn && (dupIsbn === canIsbn || entry.isbnMatch === true);
-    const dupTitle = strictTitle(duplicate.title);
-    const canTitle = strictTitle(canonical.title);
-    const workTitle = strictTitle(entry.work?.title);
-    const sameTitle = !!dupTitle && (dupTitle === canTitle || dupTitle === workTitle);
+    const sameTitle = duplicateEquivalent(duplicate, canonical, entry.work);
     if (!sameIsbn && !sameTitle) {
       result.skippedLoose += 1;
       if (result.looseSamples.length < 12) {
