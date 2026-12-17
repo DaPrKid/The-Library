@@ -97,6 +97,16 @@ test('settings hide the SMTP password and no longer offer grabDelay', async () =
   assert.equal(db.getSettings().smtpPass, 'hunter2');
 });
 
+test('the Hardcover token is stored, masked, and a masked save keeps it', async () => {
+  const saved = await call('/api/settings', {
+    method: 'PUT', body: JSON.stringify({ hardcoverApiKey: 'test-hc-key' }),
+  });
+  assert.equal(saved.body.hardcoverApiKey, '********');
+  assert.equal(db.getSettings().hardcoverApiKey, 'test-hc-key');
+  await call('/api/settings', { method: 'PUT', body: JSON.stringify({ hardcoverApiKey: '********' }) });
+  assert.equal(db.getSettings().hardcoverApiKey, 'test-hc-key');
+});
+
 test('removing a queue item with blocklist=true really blocks the release', async () => {
   run(
     `INSERT INTO queue(book_id, book_title, author_name, title, indexer_id, client_id, size, download_url, guid, format, progress, status, added_at, updated_at)

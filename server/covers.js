@@ -12,7 +12,9 @@ const CHECK_MS = Number(process.env.COVER_CHECK_MS || 1_800_000);
 const START_DELAY_MS = Number(process.env.COVER_START_DELAY_MS || 60000);
 
 const workKeyOf = (foreignId = '') => {
-  const match = /(OL\d+W)/.exec(String(foreignId || ''));
+  const value = String(foreignId || '');
+  if (value.startsWith('hc-')) return value;
+  const match = /(OL\d+W)/.exec(value);
   return match ? `/works/${match[1]}` : '';
 };
 
@@ -30,8 +32,8 @@ export async function resolveCover(bookId, {
   if (book.metadata_locked) return { changed: false, reason: 'locked' };
   if (book.cover_checked === 2) return { changed: false, reason: 'by hand' };
 
-  // Books scanned from disk, or added without an Open Library id, have no work
-  // record to ask, and nothing changes that later.
+  // Books scanned from disk, or added without a metadata id, have no work record
+  // to ask, and nothing changes that later.
   if (!workKeyOf(book.foreign_id)) {
     run('UPDATE books SET cover_checked = 1 WHERE id = ?', book.id);
     return { changed: false, reason: 'no work' };

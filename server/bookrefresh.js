@@ -1,5 +1,6 @@
-// Refreshing one book from its Open Library work: the logic behind the book
-// page's Refresh button, and the unit the "Refresh all metadata" job repeats.
+// Refreshing one book from Hardcover (Open Library for old work ids): the logic
+// behind the book page's Refresh button, and the unit the "Refresh all
+// metadata" job repeats.
 import { get, run } from './db.js';
 import { getWorkDetails, getWorkEdition, findWorkKey, seriesFromEditions } from './metadata.js';
 import { wikidataCatalogue, normTitle } from './sources.js';
@@ -33,9 +34,9 @@ export function applyEditionFields(bookId, edition, locked) {
 }
 
 /**
- * Fills in a book's description, cover, series and edition from Open Library,
- * then rewrites the file so the reader shows what the library shows. A book
- * edited by hand only ever gains blanks. Returns the fresh row.
+ * Fills in a book's description, cover, series and edition from the metadata
+ * sources, then rewrites the file so the reader shows what the library shows.
+ * A book edited by hand only ever gains blanks. Returns the fresh row.
  */
 export async function refreshBook(bookId) {
   const book = get(`${bookWithFile} WHERE b.id = ?`, Number(bookId));
@@ -52,7 +53,7 @@ export async function refreshBook(bookId) {
       if (info && !clash) run('UPDATE books SET foreign_id = ? WHERE id = ?', key, book.id);
     }
   }
-  if (!info) throw Object.assign(new Error('Could not read this book from Open Library'), { status: 502 });
+  if (!info) throw Object.assign(new Error('Could not read this book from the metadata sources'), { status: 502 });
 
   // Open Library's work record carries a series only when someone filled it in;
   // Wikidata usually knows it, which is what makes the series row appear here.

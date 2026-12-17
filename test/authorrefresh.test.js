@@ -68,12 +68,12 @@ test('a zero interval switches the schedule off unless it is forced', async () =
   assert.equal(authorRefreshStatus().enabled, true);
 });
 
-test('an author Open Library cannot find is counted as failed, not as refreshed', async () => {
+test('an author the metadata sources cannot find is counted as failed, not as refreshed', async () => {
   addAuthor('Missing Author');
   const result = await refreshStaleAuthors({ limit: 1, force: true, refresh: async () => ({ key: null, added: 0 }) });
   assert.equal(result.failed, 1);
   assert.equal(result.refreshed, 0);
-  assert.match(result.errors[0], /not found on Open Library/i);
+  assert.match(result.errors[0], /not found in Hardcover or Open Library/i);
 });
 
 test('a failing refresh does not abort the rest of the batch', async () => {

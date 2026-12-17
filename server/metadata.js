@@ -1,4 +1,11 @@
-// Metadata lookups backed by the Open Library API (no key required).
+// Metadata lookups. Hardcover is the primary source when a token is set;
+// Open Library stays as the fallback for old ids and when Hardcover is off.
+import {
+  isHardcoverId, hardcoverEnabled, searchHardcoverBooks, searchHardcoverAuthors,
+  findHardcoverAuthorKey, getHardcoverAuthorWorks, getHardcoverAuthorInfo,
+  getHardcoverWorkDetails, getHardcoverWorkEdition, hardcoverSeriesFromEditions,
+} from './hardcover.js';
+
 const OPEN_LIBRARY = process.env.OPEN_LIBRARY_URL || 'https://openlibrary.org';
 const COVERS = 'https://covers.openlibrary.org';
 const TIMEOUT = Number(process.env.METADATA_TIMEOUT || 12000);
@@ -22,6 +29,12 @@ export function sortName(name = '') {
 const clean = (s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
 
 export async function searchAuthors(query) {
+  if (hardcoverEnabled()) {
+    try {
+      const results = await searchHardcoverAuthors(query);
+      if (results.length) return results;
+    } catch { /* fall back to Open Library */ }
+  }
   const url = `${OPEN_LIBRARY}/search/authors.json?q=${encodeURIComponent(query)}&limit=10`;
   const data = await fetchJson(url);
   return (data.docs || []).map((d) => {
@@ -87,6 +100,12 @@ async function searchOpenLibrary(query) {
 }
 
 export async function searchBooks(query) {
+  if (hardcoverEnabled()) {
+    try {
+      const results = await searchHardcoverBooks(query);
+      if (results.length) return results;
+    } catch { /* fall back to Open Library */ }
+  }
   const first = await searchOpenLibrary(query);
   if (findsQuery(query, first)) return first;
   // The full query found nothing that looks like the book: ask again without
@@ -113,7 +132,8 @@ const WORKS_MAX = 1000;
  */
 export async function getAuthorWorks(authorKey, { pageSize = WORKS_PAGE, max = WORKS_MAX } = {}) {
   const key = String(authorKey || '').replace(/^\/authors\//, '');
-  if (!key || /^local-/.test(key)) throw new Error('No Open Library author id');
+  if (isHardcoverId(key)) return getHardcoverAuthorWorks(key, { pageSize, max });
+  if (!key || /^local-/.test(key)) throw new Error('No author id');
   const works = [];
   for (let offset = 0; offset < max; offset += pageSize) {
     const limit = Math.min(pageSize, max - offset);
@@ -148,6 +168,12 @@ const normName = (s) => String(s || '').toLowerCase().replace(/[.,'’]/g, '').r
 export async function findAuthorKey(name) {
   const wanted = normName(name);
   if (!wanted) return '';
+  if (hardcoverEnabled()) {
+    try {
+      const key = await findHardcoverAuthorKey(name);
+      if (key) return key;
+    } catch { /* fall back to Open Library */ }
+  }
   const url = `${OPEN_LIBRARY}/search/authors.json?q=${encodeURIComponent(name)}&limit=10`;
   const data = await fetchJson(url);
   const docs = (data.docs || []).filter((d) => d.key && d.name);
@@ -160,6 +186,18 @@ export async function findAuthorKey(name) {
 export async function findWorkKey(title, authorName = '') {
   const q = authorName ? `${title} ${authorName}` : String(title || '');
   if (!q.trim()) return '';
+  if (hardcoverEnabled()) {
+    try {
+      const docs = await searchHardcoverBooks(q, { limit: 5 });
+      const wantedTitle = normName(title);
+      const wantedAuthor = normName(authorName);
+      const pick = docs.find((row) => normName(row.title) === wantedTitle
+        && (!wantedAuthor || normName(row.authorName) === wantedAuthor))
+        || docs.find((row) => normName(row.title) === wantedTitle)
+        || docs[0];
+      if (pick?.foreignId) return pick.foreignId;
+    } catch { /* fall back to Open Library */ }
+  }
   const url = `${OPEN_LIBRARY}/search.json?q=${encodeURIComponent(q)}&limit=5&fields=key,title,author_name`;
   const data = await fetchJson(url);
   const docs = (data.docs || []).filter((d) => d.key && d.title);
@@ -175,6 +213,7 @@ export async function findWorkKey(title, authorName = '') {
 /** Author record: biography and photo, for authors created by a single-book add. */
 export async function getAuthorInfo(authorKey) {
   const key = String(authorKey || '').replace(/^\/authors\//, '');
+  if (isHardcoverId(key)) return getHardcoverAuthorInfo(key);
   if (!key) return null;
   try {
     const data = await fetchJson(`${OPEN_LIBRARY}/authors/${key}.json`);
@@ -211,6 +250,7 @@ async function getSeriesName(seriesKey) {
  */
 export async function getWorkDetails(workKey) {
   const key = String(workKey || '').replace(/^\/works\//, '');
+  if (isHardcoverId(key)) return getHardcoverWorkDetails(key);
   if (!key || /^local-/.test(key)) return null;
   let data;
   try {
@@ -319,6 +359,7 @@ const editionSeriesCache = new Map();
 /** The series any printing of this work names, or null when none does. */
 export async function seriesFromEditions(workKey) {
   const key = String(workKey || '').replace(/^\/works\//, '');
+  if (isHardcoverId(key)) return hardcoverSeriesFromEditions(key);
   if (!key || /^local-/.test(key)) return null;
   if (editionSeriesCache.has(key)) return editionSeriesCache.get(key);
   let found = null;
@@ -402,6 +443,7 @@ export function pickEditionCover(editions = [], language = '') {
  */
 export async function getWorkEdition(workKey, { language = '' } = {}) {
   const key = String(workKey || '').replace(/^\/works\//, '');
+  if (isHardcoverId(key)) return getHardcoverWorkEdition(key, { language });
   if (!key || /^local-/.test(key)) return null;
   const data = await fetchJson(`${OPEN_LIBRARY}/works/${key}/editions.json?limit=100`).catch(() => null);
   const editions = data?.entries || [];

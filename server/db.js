@@ -496,6 +496,7 @@ const DEFAULTS = {
   prowlarrUrl: '',
   prowlarrApiKey: '',
   googleBooksKey: '',
+  hardcoverApiKey: '',
 };
 
 export function getSettings() {

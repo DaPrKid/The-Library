@@ -3,6 +3,7 @@
 // database, and one can be pinned so refreshes stop moving the book around.
 import { all, get, run, now, logEvent } from './db.js';
 import { embedBookMetadata } from './embed.js';
+import { isHardcoverId, hardcoverEditions } from './hardcover.js';
 
 const TIMEOUT = Number(process.env.EDITION_TIMEOUT || 20000);
 const LIMIT = 40;
@@ -63,7 +64,22 @@ function store(bookId, edition) {
   return get('SELECT * FROM book_editions WHERE book_id = ? AND source_key = ?', bookId, sourceKey);
 }
 
-/** Reads the work's editions from Open Library, caching whatever comes back. */
+function storeHardcover(bookId, edition) {
+  const sourceKey = `hc-${edition.id}`;
+  if (!edition.id) return null;
+  run(
+    `INSERT INTO book_editions(book_id, source_key, title, publisher, publish_date, page_count, isbn, language, cover_url, created_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(book_id, source_key) DO UPDATE SET title = excluded.title, publisher = excluded.publisher,
+       publish_date = excluded.publish_date, page_count = excluded.page_count, isbn = excluded.isbn,
+       language = excluded.language, cover_url = excluded.cover_url`,
+    bookId, sourceKey, edition.title || '', edition.publisher || '', edition.publishDate || '',
+    edition.pageCount || null, edition.isbn || '', edition.language || '', edition.coverUrl || '', now()
+  );
+  return get('SELECT * FROM book_editions WHERE book_id = ? AND source_key = ?', bookId, sourceKey);
+}
+
+/** Reads the work's editions from Hardcover or Open Library, caching whatever comes back. */
 export async function fetchEditions(bookId, { refresh = false } = {}) {
   const book = get('SELECT * FROM books WHERE id = ?', Number(bookId));
   if (!book) throw Object.assign(new Error('Book not found'), { status: 404 });
@@ -71,8 +87,20 @@ export async function fetchEditions(bookId, { refresh = false } = {}) {
   const cached = all('SELECT * FROM book_editions WHERE book_id = ? ORDER BY publish_date DESC, id DESC', book.id);
   if (cached.length && !refresh) return { book, editions: cached };
 
+  if (isHardcoverId(book.foreign_id)) {
+    let rows;
+    try {
+      rows = await hardcoverEditions(book.foreign_id);
+    } catch (err) {
+      return { book, editions: cached, warning: `Could not read editions: ${err.message}` };
+    }
+    for (const edition of rows) storeHardcover(book.id, edition);
+    const editions = all('SELECT * FROM book_editions WHERE book_id = ? ORDER BY publish_date DESC, id DESC', book.id);
+    return { book, editions, warning: editions.length ? null : 'Hardcover has no editions for this work' };
+  }
+
   const key = workKeyOf(book.foreign_id);
-  if (!key) return { book, editions: cached, warning: 'This book has no Open Library work to read editions from' };
+  if (!key) return { book, editions: cached, warning: 'This book has no metadata work to read editions from' };
 
   let data;
   try {

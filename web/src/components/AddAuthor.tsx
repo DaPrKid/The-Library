@@ -9,7 +9,7 @@ import type { AuthorSettingsValue } from './AuthorSettingsFields';
 // here keep working through this re-export.
 export { ReleaseSearch } from './ReleaseSearch';
 
-/** Add an author (with their bibliography) from Open Library. */
+/** Add an author (with their bibliography) from Hardcover or Open Library. */
 export function AddAuthor({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<AuthorLookup[]>([]);
@@ -83,7 +83,7 @@ export function AddAuthor({ onClose, onAdded }: { onClose: () => void; onAdded: 
         <button className="btn btn-primary" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Search'}</button>
       </form>
       <p className="muted small">
-        Metadata is provided by Open Library. Recommendations appear 5 seconds after you stop typing.
+        Metadata is provided by Hardcover when a token is set, with Open Library as the fallback. Recommendations appear 5 seconds after you stop typing.
       </p>
 
       <section className="settings-block">
@@ -114,7 +114,7 @@ export function AddAuthor({ onClose, onAdded }: { onClose: () => void; onAdded: 
             <div className="lookup-info">
               <div className="lookup-name">{author.name}</div>
               <div className="muted small">
-                {author.workCount ? `${author.workCount} works` : 'Open Library author'}
+                {author.workCount ? `${author.workCount} works` : 'Author'}
                 {author.topWork ? ` · ${author.topWork}` : ''}
               </div>
             </div>

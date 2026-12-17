@@ -5,7 +5,7 @@ import { Cover, Loading, Modal, toast } from './ui';
 import { AuthorSettingsFields, DEFAULT_AUTHOR_SETTINGS } from './AuthorSettingsFields';
 import type { AuthorSettingsValue } from './AuthorSettingsFields';
 
-/** Add one book from Open Library, creating its author if needed. */
+/** Add one book from Hardcover (Open Library fallback), creating its author if needed. */
 export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<BookLookup[]>([]);
@@ -90,7 +90,7 @@ export function AddBook({ onClose, onAdded }: { onClose: () => void; onAdded: ()
         <button className="btn btn-primary" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Search'}</button>
       </form>
       <p className="muted small">
-        Metadata comes from Open Library. Recommendations appear 5 seconds after you stop typing.
+        Metadata comes from Hardcover when a token is set, with Open Library as the fallback. Recommendations appear 5 seconds after you stop typing.
         If the author is not in your library yet they are added with this book only.
       </p>
 

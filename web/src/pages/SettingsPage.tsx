@@ -75,8 +75,9 @@ function GeneralSettings() {
   const automation = useApi(() => api.automation(), []);
   const [running, setRunning] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  // Typed in a separate field: the saved key is never sent back to the browser.
+  // Typed in separate fields: the saved keys are never sent back to the browser.
   const [googleKey, setGoogleKey] = useState('');
+  const [hardcoverKey, setHardcoverKey] = useState('');
 
   useEffect(() => { if (data) setForm(data); }, [data]);
 
@@ -116,8 +117,13 @@ function GeneralSettings() {
     event.preventDefault();
     setSaving(true);
     try {
-      await api.updateSettings({ ...form, ...(googleKey.trim() ? { googleBooksKey: googleKey.trim() } : {}) });
+      await api.updateSettings({
+        ...form,
+        ...(googleKey.trim() ? { googleBooksKey: googleKey.trim() } : {}),
+        ...(hardcoverKey.trim() ? { hardcoverApiKey: hardcoverKey.trim() } : {}),
+      });
       setGoogleKey('');
+      setHardcoverKey('');
       toast('Settings saved', 'success');
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setSaving(false); }
@@ -185,13 +191,24 @@ function GeneralSettings() {
       </section>
 
       <section className="panel">
-        <div className="panel-title">
+                <div className="panel-title">
           <h2>Metadata sources</h2>
           <p className="muted small">
-            Open Library and Wikidata need no key. Google Books adds descriptions and covers for books
-the other sources cannot describe.
+            Hardcover is the main source for books and author bibliographies when a token is saved.
+            Open Library is the fallback and Wikidata needs no key. Google Books adds descriptions and
+            covers for books the other sources cannot describe.
           </p>
         </div>
+        <label className="field field-full">
+          <span>Hardcover API token</span>
+          <input className="input" type="password" autoComplete="off" value={hardcoverKey}
+            onChange={(e) => setHardcoverKey(e.target.value)}
+            placeholder={form.hardcoverApiKey === '********' ? 'Saved — leave empty to keep it' : 'Paste a token' } />
+          <small className="muted">
+            Stored in the database, so it stays when the container is recreated. Create a token in
+            Hardcover under Settings → API. It can also be set with the HARDCOVER_API_TOKEN environment variable.
+          </small>
+        </label>
         <label className="field field-full">
           <span>Google Books API key</span>
           <input className="input" type="password" autoComplete="off" value={googleKey}

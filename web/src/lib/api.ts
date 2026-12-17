@@ -390,6 +390,7 @@ export interface Settings {
   prowlarrUrl: string;
   prowlarrApiKey: string;
   googleBooksKey: string;
+  hardcoverApiKey: string;
   dataFolder?: string;
 }
 

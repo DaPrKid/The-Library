@@ -21,15 +21,17 @@ const CHECK_MS = Number(process.env.SERIES_CHECK_MS || 1_800_000);
 const START_DELAY_MS = Number(process.env.SERIES_START_DELAY_MS || 90_000);
 
 const workKeyOf = (foreignId = '') => {
-  const match = /(OL\d+W)/.exec(String(foreignId || ''));
+  const value = String(foreignId || '');
+  if (value.startsWith('hc-')) return value;
+  const match = /(OL\d+W)/.exec(value);
   return match ? match[1] : '';
 };
 
 /**
- * Finds and stores the series this book belongs to. Open Library's work record is
- * asked first; Wikidata fills in the many commercial books where nobody filled
- * the series in upstream. `series_checked` records that the question was
- * answered, so a standalone novel is not asked about on every pass.
+ * Finds and stores the series this book belongs to. The work record (Hardcover
+ * or Open Library) is asked first; Wikidata fills in the many commercial books
+ * where nobody filled the series in upstream. `series_checked` records that the
+ * question was answered, so a standalone novel is not asked about on every pass.
  */
 export async function resolveSeries(bookId, {
   workDetails = getWorkDetails,

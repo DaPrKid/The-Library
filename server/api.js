@@ -238,10 +238,10 @@ api.post('/authors', adminOnly, wrap(async (req, res) => {
   );
   const authorId = Number(info.lastInsertRowid);
 
-  // A bibliography is a paged Open Library crawl — dozens of requests for a
-  // prolific author — plus a Wikipedia lookup. The author row is committed
-  // first and that work runs behind the response, bounded like adding a book,
-  // so the dialog never sits on "Adding…" waiting for upstream.
+  // A bibliography is a paged crawl through the metadata source — dozens of
+  // requests for a prolific author — plus a Wikipedia lookup. The author row is
+  // committed first and that work runs behind the response, bounded like adding
+  // a book, so the dialog never sits on "Adding…" waiting for upstream.
   const finish = (async () => {
     let works = [];
     let warning = null;
@@ -346,7 +346,7 @@ api.post('/authors/:id/refresh', adminOnly, wrap(async (req, res) => {
   const imported = await importAuthorWorks(author, !!author.monitored);
   queueMetadata(booksNeedingMetadata(author.id));
   if (!imported.key) {
-    return res.status(502).json({ error: `Could not find ${author.name} on Open Library — check the name` });
+    return res.status(502).json({ error: `Could not find ${author.name} in Hardcover or Open Library — check the name` });
   }
   const details = await getAuthorInfo(imported.key);
   if (details) {
@@ -407,16 +407,24 @@ api.post('/books', requesterOrAdmin, wrap(async (req, res) => {
   } = req.body || {};
   if (!foreignId || !title) return res.status(400).json({ error: 'foreignId and title are required' });
 
+  const name = String(authorName || '').trim();
   let author = authorKey ? get('SELECT * FROM authors WHERE foreign_id = ?', authorKey) : null;
+  if (!author && name) author = get('SELECT * FROM authors WHERE name = ? COLLATE NOCASE', name);
+  let resolvedAuthorKey = authorKey || author?.foreign_id || '';
+  if (!author && name && !resolvedAuthorKey) {
+    // Hardcover search hits carry no author id, so look the name up before
+    // creating a local author. The id is what links the bibliography later.
+    resolvedAuthorKey = await findAuthorKey(name).catch(() => '');
+    if (resolvedAuthorKey) author = get('SELECT * FROM authors WHERE foreign_id = ?', resolvedAuthorKey);
+  }
   let authorCreated = false;
   if (!author) {
-    const name = String(authorName || '').trim();
     if (!name) return res.status(400).json({ error: 'authorName is required when the author is new' });
     // A book add monitors that book only. The author starts unmonitored, so the
     // bibliography that comes with the add is not wanted too.
     const info = run(
       'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
-      authorKey || `local-${Date.now()}`, name, sortName(name), '', '',
+      resolvedAuthorKey || `local-${Date.now()}`, name, sortName(name), '', '',
       bool(false), path.join(getSettings().rootFolder, sanitizeFolder(name)), now()
     );
     author = get('SELECT * FROM authors WHERE id = ?', Number(info.lastInsertRowid));
@@ -517,7 +525,7 @@ api.get('/books/:id', (req, res) => {
   res.json(bookRow(book));
 });
 
-/** Fill in a book's description, cover, series and edition from Open Library. */
+/** Fill in a book's description, cover, series and edition from the metadata sources. */
 api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
   res.json(bookRow(await refreshBook(Number(req.params.id))));
 }));
@@ -1124,6 +1132,7 @@ function getSettingsView() {
     smtpPass: settings.smtpPass ? '********' : '',
     prowlarrApiKey: settings.prowlarrApiKey ? '********' : '',
     googleBooksKey: settings.googleBooksKey ? '********' : '',
+    hardcoverApiKey: settings.hardcoverApiKey ? '********' : '',
     dataFolder: paths.data,
   };
 }
@@ -1137,13 +1146,14 @@ api.put('/settings', adminOnly, (req, res) => {
     'autoSearchInterval', 'autoSearchRetryHours', 'refreshIntervalHours', 'cutoffFormat', 'notifyWebhook', 'notifyEmail',
     'smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'kindleEmail',
     'notifyOnGrab', 'notifyOnImport', 'notifyOnFailure', 'notifyOnUpgrade',
-    'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey', 'googleBooksKey'];
+    'backupFolder', 'backupKeep', 'backupIntervalHours', 'prowlarrUrl', 'prowlarrApiKey', 'googleBooksKey', 'hardcoverApiKey'];
   const patch = {};
   for (const key of allowed) if (req.body[key] !== undefined) patch[key] = req.body[key];
   // The masked values the UI sends back must not replace the stored secrets.
   if (patch.smtpPass === '********') delete patch.smtpPass;
   if (patch.prowlarrApiKey === '********') delete patch.prowlarrApiKey;
   if (patch.googleBooksKey === '********') delete patch.googleBooksKey;
+  if (patch.hardcoverApiKey === '********') delete patch.hardcoverApiKey;
   setSettings(patch);
   res.json(getSettingsView());
 });
@@ -1460,7 +1470,7 @@ api.post('/books/:id/match', adminOnly, wrap(async (req, res) => {
   }
 
   const info = await getWorkDetails(foreignId);
-  if (!info) return res.status(502).json({ error: 'Open Library did not return that work' });
+  if (!info) return res.status(502).json({ error: 'The metadata source did not return that work' });
   const edition = await getWorkEdition(foreignId, { language: book.language || '' }).catch(() => null);
 
   run(`UPDATE books SET foreign_id = ?, title = ?, sort_title = ?, overview = ?, cover_url = ?,
@@ -1469,7 +1479,7 @@ api.post('/books/:id/match', adminOnly, wrap(async (req, res) => {
     info.overview || book.overview || '', edition?.coverUrl || info.coverUrl || book.cover_url || '',
     info.releaseDate || book.release_date, info.series || '', info.seriesIndex || '', info.seriesRef || '', book.id);
   applyEditionFields(book.id, edition, false);
-  logEvent('bookMatched', info.title || book.title, `Matched to Open Library work ${foreignId}`, book.id);
+  logEvent('bookMatched', info.title || book.title, `Matched to metadata record ${foreignId}`, book.id);
 
   let fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
   if (fresh?.file_path) {

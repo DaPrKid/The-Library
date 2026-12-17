@@ -1,6 +1,7 @@
-// Author refresh: pull a bibliography from Open Library again, and do it on a
-// schedule so an author you monitor does not stay frozen at the day you added
-// them. New books arrive monitored, so Wanted and the calendar see them.
+// Author refresh: pull a bibliography from Hardcover again (Open Library for
+// old author ids), and do it on a schedule so an author you monitor does not
+// stay frozen at the day you added them. New books arrive monitored, so Wanted
+// and the calendar see them.
 import { all, get, run, now, bool, getSettings, logEvent } from './db.js';
 import {
   getAuthorWorks, getAuthorInfo, sortName, normalizeDate, getWorkDetails, seriesFromEditions,
@@ -18,7 +19,7 @@ const SCHEDULED_ENRICH_MS = Math.max(1000, Number(process.env.SCHEDULED_ENRICH_M
 const DEFAULT_INTERVAL_HOURS = 24;
 
 /**
- * Find the author's working Open Library key. Older single-book adds stored a
+ * Find the author's working metadata key. Older single-book adds stored a
  * `local-…` id that never resolves, so fall back to looking the name up.
  */
 export async function resolveAuthorKey(author) {
@@ -75,7 +76,7 @@ export async function mergeGoogleWorks(works, authorName) {
 export async function importAuthorWorks(author, monitored) {
   const { key, works } = await resolveAuthorKey(author);
   if (!key) return { added: 0, found: 0, key: null };
-  // Google Books fills in the volumes Open Library does not list at all.
+  // Google Books fills in the volumes the main source does not list at all.
   const complete = await mergeGoogleWorks(works, author.name);
   if (key !== author.foreign_id) run('UPDATE authors SET foreign_id = ? WHERE id = ?', key, author.id);
   const insert = 'INSERT OR IGNORE INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url, monitored, status, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)';
@@ -340,7 +341,7 @@ export async function refreshStaleAuthors({ limit = BATCH, force = false, refres
         const result = await refresh(author.id, { enrich: true, enrichBudgetMs: SCHEDULED_ENRICH_MS });
         if (!result?.key) {
           summary.failed += 1;
-          summary.errors.push(`${author.name}: not found on Open Library`);
+          summary.errors.push(`${author.name}: not found in Hardcover or Open Library`);
           continue;
         }
         summary.refreshed += 1;
@@ -349,7 +350,7 @@ export async function refreshStaleAuthors({ limit = BATCH, force = false, refres
           summary.authors.push(`${author.name} (+${result.added})`);
           notify('authorUpdated', {
             title: author.name,
-            message: `${result.added} new book${result.added === 1 ? '' : 's'} added from Open Library`,
+            message: `${result.added} new book${result.added === 1 ? '' : 's'} added from the metadata source`,
           }).catch(() => {});
         }
         // The whole series, not only the volumes that reached the library, so

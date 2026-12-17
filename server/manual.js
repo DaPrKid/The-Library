@@ -11,7 +11,7 @@ import {
 import { titleScore, normaliseName } from './queue.js';
 import { embedBookMetadata } from './embed.js';
 import { notify } from './notify.js';
-import { getWorkDetails, getWorkEdition, searchBooks, sortName } from './metadata.js';
+import { getWorkDetails, getWorkEdition, searchBooks, findAuthorKey, sortName } from './metadata.js';
 import { resolveCover } from './covers.js';
 import { normTitle, wikidataCatalogue } from './sources.js';
 
@@ -497,9 +497,14 @@ export async function bookFromWork(work, source, {
     if (byIsbn) return byIsbn;
   }
 
-  const authorKey = String(work.authorKey || '').trim();
+  let authorKey = String(work.authorKey || '').trim();
   let author = authorKey ? get('SELECT * FROM authors WHERE foreign_id = ?', authorKey) : null;
   if (!author) author = get('SELECT * FROM authors WHERE name = ? COLLATE NOCASE', authorName);
+  if (!author && !authorKey) {
+    // Hardcover search hits carry no author id, so resolve the name first.
+    authorKey = await findAuthorKey(authorName).catch(() => '');
+    if (authorKey) author = get('SELECT * FROM authors WHERE foreign_id = ?', authorKey);
+  }
   if (!author) {
     const created = run(
       'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
