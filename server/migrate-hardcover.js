@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { all, run, now, getSettings } from './db.js';
 import {
   hardcoverEnabled, isHardcoverId, searchHardcoverAuthors, getHardcoverAuthorInfo,
-  getHardcoverAuthorWorks, getHardcoverBooksData,
+  getHardcoverAuthorWorks, getHardcoverBooksData, hardcoverBookIdsByIsbn,
 } from './hardcover.js';
 import { normTitle } from './sources.js';
 import { runBackup } from './backup.js';
@@ -27,13 +27,23 @@ function looseTitle(value) {
 }
 
 function titleKeys(value) {
+  const raw = String(value || '');
+  const texts = new Set([raw]);
+  // "A Series of Unfortunate Events #7: The Vile Village" also asks for the
+  // title after the colon, which is how Hardcover names the work.
+  const parts = raw.split(/\s*:\s*/).filter(Boolean);
+  for (let index = 1; index < parts.length; index += 1) texts.add(parts.slice(index).join(': '));
   const keys = new Set();
-  const exact = normTitle(value);
-  if (exact) keys.add(exact);
-  const loose = looseTitle(value);
-  if (loose) keys.add(loose);
+  for (const text of texts) {
+    const exact = normTitle(text);
+    if (exact) keys.add(exact);
+    const loose = looseTitle(text);
+    if (loose) keys.add(loose);
+  }
   return [...keys];
 }
+
+const cleanIsbn = (value) => String(value || '').replace(/[^0-9Xx]/g, '').toUpperCase();
 
 function pickWork(book, candidates) {
   if (!candidates?.length) return null;
@@ -73,15 +83,18 @@ function authorWorksMap(works) {
   return map;
 }
 
-function matchBooks(books, works) {
+function matchBooks(books, works, isbnWorks = new Map()) {
   const map = authorWorksMap(works);
+  const byId = new Map(works.map((work) => [work.foreignId, work]));
   const claimed = new Map();
   for (const book of books) {
     if (isHardcoverId(book.foreign_id)) claimed.set(book.foreign_id, book.id);
   }
   const matches = [];
+  const unmatched = [];
   let already = 0;
   let duplicates = 0;
+  let byIsbn = 0;
   for (const book of books) {
     if (isHardcoverId(book.foreign_id)) {
       already += 1;
@@ -91,16 +104,25 @@ function matchBooks(books, works) {
     for (const key of titleKeys(book.title)) {
       if (map.has(key)) { candidates = map.get(key); break; }
     }
-    const work = pickWork(book, candidates);
-    if (!work) continue;
+    let work = pickWork(book, candidates);
+    let isbnMatch = false;
+    if (!work && book.isbn) {
+      const hcId = isbnWorks.get(cleanIsbn(book.isbn));
+      if (hcId) {
+        work = byId.get(hcId) || null;
+        isbnMatch = !!work;
+      }
+    }
+    if (!work) { unmatched.push(book); continue; }
     if (claimed.has(work.foreignId) && claimed.get(work.foreignId) !== book.id) {
       duplicates += 1;
       continue;
     }
     claimed.set(work.foreignId, book.id);
+    if (isbnMatch) byIsbn += 1;
     matches.push({ book, work });
   }
-  return { matches, already, duplicates };
+  return { matches, already, duplicates, unmatched, byIsbn };
 }
 
 function applyWork(book, work, extra, { dryRun }) {
@@ -222,9 +244,32 @@ export async function migrateLibraryToHardcover({ dryRun = false, log = () => {}
       }
     }
 
-    const { matches, already, duplicates } = hcKey
+    let { matches, already, duplicates, unmatched } = hcKey
       ? matchBooks(books, works)
-      : { matches: [], already: books.filter((b) => isHardcoverId(b.foreign_id)).length, duplicates: 0 };
+      : { matches: [], already: books.filter((b) => isHardcoverId(b.foreign_id)).length, duplicates: 0, unmatched: [], byIsbn: 0 };
+    if (hcKey && unmatched.length) {
+      const isbns = unmatched.map((book) => cleanIsbn(book.isbn))
+        .filter((isbn) => isbn.length === 10 || isbn.length === 13);
+      if (isbns.length) {
+        try {
+          const found = await hardcoverBookIdsByIsbn(isbns);
+          const workIds = new Set(works.map((work) => work.foreignId));
+          const isbnWorks = new Map();
+          for (const [isbn, hcId] of found) {
+            if (workIds.has(hcId)) isbnWorks.set(isbn, hcId);
+          }
+          if (isbnWorks.size) {
+            const next = matchBooks(books, works, isbnWorks);
+            matches = next.matches;
+            already = next.already;
+            duplicates = next.duplicates;
+            unmatched = next.unmatched;
+          }
+        } catch (err) {
+          summary.warnings.push(`${author.name}: Hardcover ISBN lookup failed: ${err.message}`);
+        }
+      }
+    }
 
     if (!hcKey) {
       summary.authors.unmatched += 1;

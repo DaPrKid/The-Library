@@ -551,6 +551,47 @@ export async function getHardcoverWorkEdition(workKey, { language = '' } = {}) {
   return editionFromRow(row, { language });
 }
 
+const EDITIONS_BY_ISBN_QUERY = `
+  query ShelfarrEditionsByIsbn($isbns: [String!]!) {
+    editions(
+      where: { _or: [
+        { isbn_10: { _in: $isbns } },
+        { isbn_13: { _in: $isbns } }
+      ] }
+      limit: 5000
+    ) {
+      book_id
+      isbn_10
+      isbn_13
+    }
+  }
+`;
+
+const cleanIsbn = (value) => String(value || '').replace(/[^0-9Xx]/g, '').toUpperCase();
+
+/** Map ISBN-10/ISBN-13 values to their Hardcover book (work) id. */
+export async function hardcoverBookIdsByIsbn(isbns, { batchSize = 100 } = {}) {
+  const cleaned = [...new Set((Array.isArray(isbns) ? isbns : []).map(cleanIsbn)
+    .filter((value) => value.length === 10 || value.length === 13))];
+  const result = new Map();
+  if (!cleaned.length || !hardcoverEnabled()) return result;
+  const size = Math.max(1, Number(batchSize) || 100);
+  for (let offset = 0; offset < cleaned.length; offset += size) {
+    const chunk = cleaned.slice(offset, offset + size);
+    const data = await graphql(EDITIONS_BY_ISBN_QUERY, { isbns: chunk });
+    for (const row of (Array.isArray(data?.editions) ? data.editions : [])) {
+      const bookId = positiveId(row?.book_id);
+      if (!bookId) continue;
+      const workId = `${HARDCOVER_ID_PREFIX}${bookId}`;
+      for (const isbn of [row.isbn_10, row.isbn_13]) {
+        const key = cleanIsbn(isbn);
+        if (key && !result.has(key)) result.set(key, workId);
+      }
+    }
+  }
+  return result;
+}
+
 const BOOKS_QUERY = `
   query ShelfarrBooks($ids: [Int!]!) {
     books(where: { id: { _in: $ids } }) {
