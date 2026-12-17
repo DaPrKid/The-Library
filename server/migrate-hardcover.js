@@ -1,12 +1,12 @@
 // Moves existing Open Library authors and books to Hardcover. Run it after the
 // Hardcover token is set:
-//   node server/migrate-hardcover.js [--dry-run]
+//   node server/migrate-hardcover.js [--dry-run] [--duplicates-only]
 // Each run is safe to repeat: authors already on hc- ids are used as they are,
 // and books already on hc- ids are left alone. Books Hardcover does not list
 // stay on their Open Library id so nothing disappears from the shelf.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { all, run, now, getSettings } from './db.js';
+import { all, get, run, now } from './db.js';
 import {
   hardcoverEnabled, isHardcoverId, searchHardcoverAuthors, getHardcoverAuthorInfo,
   getHardcoverAuthorWorks, getHardcoverBooksData, hardcoverBookIdsByIsbn,
@@ -44,6 +44,15 @@ function titleKeys(value) {
 }
 
 const cleanIsbn = (value) => String(value || '').replace(/[^0-9Xx]/g, '').toUpperCase();
+
+/** Exact title key for duplicate checks: keeps numbers, brackets and subtitles. */
+const strictTitle = (value) => String(value || '')
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase()
+  .replace(/^\s*(the|a|an)\s+/, '')
+  .replace(/[^a-z0-9]+/g, ' ')
+  .replace(/\s+/g, ' ')
+  .trim();
 
 function pickWork(book, candidates) {
   if (!candidates?.length) return null;
@@ -92,6 +101,7 @@ function matchBooks(books, works, isbnWorks = new Map()) {
   }
   const matches = [];
   const unmatched = [];
+  const duplicateMatches = [];
   let already = 0;
   let duplicates = 0;
   let byIsbn = 0;
@@ -116,13 +126,14 @@ function matchBooks(books, works, isbnWorks = new Map()) {
     if (!work) { unmatched.push(book); continue; }
     if (claimed.has(work.foreignId) && claimed.get(work.foreignId) !== book.id) {
       duplicates += 1;
+      duplicateMatches.push({ book, work, canonicalId: claimed.get(work.foreignId), isbnMatch });
       continue;
     }
     claimed.set(work.foreignId, book.id);
     if (isbnMatch) byIsbn += 1;
     matches.push({ book, work });
   }
-  return { matches, already, duplicates, unmatched, byIsbn };
+  return { matches, already, duplicates, duplicateMatches, unmatched, byIsbn };
 }
 
 function applyWork(book, work, extra, { dryRun }) {
@@ -182,12 +193,98 @@ function applyWork(book, work, extra, { dryRun }) {
     stamp, byHand ? 2 : 1, nextCover, nextPublisher, nextPageCount, nextIsbn, nextLanguage, book.id);
 }
 
+function filesOnBook(bookId) {
+  return Number(get('SELECT COUNT(*) AS n FROM book_files WHERE book_id = ?', bookId)?.n || 0);
+}
+
+/** Copy the already-Hardcover canonical row's metadata onto another duplicate row. */
+function copyMetadataFromCanonical(canonical, duplicate) {
+  const cover = clean(canonical.cover_url || '');
+  run(`UPDATE books SET overview = ?, cover_url = ?, release_date = ?,
+         series = ?, series_index = ?, series_ref = ?, series_checked = 1, series_checked_at = ?,
+         cover_checked = ?, cover_local = CASE WHEN cover_url = ? THEN cover_local ELSE NULL END,
+         publisher = ?, page_count = ?, isbn = ?, language = ?
+       WHERE id = ?`,
+    canonical.overview || '', cover, canonical.release_date || null,
+    canonical.series || '', canonical.series_index || '', canonical.series_ref || '', now(),
+    Number(canonical.cover_checked) === 2 ? 2 : 1, cover,
+    canonical.publisher || '', canonical.page_count ?? null, canonical.isbn || '',
+    canonical.language || duplicate.language || '', duplicate.id);
+}
+
+/** Fold a duplicate row into its canonical Hardcover row, keeping files and links. */
+function mergeDuplicateRow(canonical, duplicate, duplicateFiles) {
+  for (const table of ['book_files', 'queue', 'history', 'blocklist']) {
+    run(`UPDATE ${table} SET book_id = ? WHERE book_id = ?`, canonical.id, duplicate.id);
+  }
+  const monitored = (canonical.monitored || duplicate.monitored) ? 1 : 0;
+  const status = duplicateFiles > 0 ? duplicate.status : canonical.status;
+  const addedAt = [canonical.added_at, duplicate.added_at].filter(Boolean).sort()[0] || canonical.added_at;
+  run('UPDATE books SET monitored = ?, status = ?, added_at = ? WHERE id = ?',
+    monitored, status, addedAt, canonical.id);
+  run('DELETE FROM books WHERE id = ?', duplicate.id);
+}
+
+function processDuplicateRows(entries, { dryRun }) {
+  const result = {
+    total: 0, merged: 0, updated: 0, skippedLocked: 0, skippedLoose: 0,
+    failed: 0, looseSamples: [], warnings: [],
+  };
+  const handled = new Set();
+  for (const entry of entries) {
+    const duplicateId = Number(entry.book.id);
+    const canonicalId = Number(entry.canonicalId);
+    if (handled.has(duplicateId)) continue;
+    handled.add(duplicateId);
+    result.total += 1;
+    const duplicate = get('SELECT * FROM books WHERE id = ?', duplicateId);
+    const canonical = get('SELECT * FROM books WHERE id = ?', canonicalId);
+    if (!duplicate || !canonical || duplicate.id === canonical.id || isHardcoverId(duplicate.foreign_id)) continue;
+    if (duplicate.metadata_locked) { result.skippedLocked += 1; continue; }
+
+    const dupIsbn = cleanIsbn(duplicate.isbn);
+    const canIsbn = cleanIsbn(canonical.isbn);
+    const sameIsbn = !!dupIsbn && (dupIsbn === canIsbn || entry.isbnMatch === true);
+    const dupTitle = strictTitle(duplicate.title);
+    const canTitle = strictTitle(canonical.title);
+    const workTitle = strictTitle(entry.work?.title);
+    const sameTitle = !!dupTitle && (dupTitle === canTitle || dupTitle === workTitle);
+    if (!sameIsbn && !sameTitle) {
+      result.skippedLoose += 1;
+      if (result.looseSamples.length < 12) {
+        result.looseSamples.push({ duplicate: duplicate.title, canonical: canonical.title });
+      }
+      continue;
+    }
+
+    const dupLang = clean(duplicate.language).toLowerCase();
+    const canLang = clean(canonical.language).toLowerCase();
+    const sameLanguage = !dupLang || !canLang || dupLang === canLang;
+    const duplicateFiles = filesOnBook(duplicate.id);
+    const canonicalFiles = filesOnBook(canonical.id);
+    const canMerge = sameLanguage && (duplicateFiles === 0 || canonicalFiles === 0);
+    try {
+      if (canMerge) {
+        if (!dryRun) mergeDuplicateRow(canonical, duplicate, duplicateFiles);
+        result.merged += 1;
+      } else {
+        if (!dryRun) copyMetadataFromCanonical(canonical, duplicate);
+        result.updated += 1;
+      }
+    } catch (err) {
+      result.failed += 1;
+      result.warnings.push(`${duplicate.title}: ${err.message}`);
+    }
+  }
+  return result;
+}
+
 /**
  * Migrates all authors that Hardcover knows, and every matching book under
  * them. Returns a summary and logs one readable line per author when `log` is
  * given.
  */
-export async function migrateLibraryToHardcover({ dryRun = false, log = () => {} } = {}) {
+export async function migrateLibraryToHardcover({ dryRun = false, duplicatesOnly = false, log = () => {} } = {}) {
   if (!hardcoverEnabled()) throw new Error('Hardcover API token is not set');
   if (!dryRun) {
     const backup = await runBackup({ reason: 'hardcover-migration' });
@@ -197,12 +294,15 @@ export async function migrateLibraryToHardcover({ dryRun = false, log = () => {}
   const authors = all('SELECT * FROM authors ORDER BY id ASC');
   const summary = {
     dryRun,
+    duplicatesOnly,
     authors: { total: authors.length, migrated: 0, already: 0, unmatched: 0 },
     books: { total: 0, migrated: 0, already: 0, unmatched: 0, duplicates: 0 },
+    duplicates: { total: 0, merged: 0, updated: 0, skippedLocked: 0, skippedLoose: 0, failed: 0 },
+    looseSamples: [],
     warnings: [],
     details: [],
   };
-  log(`${dryRun ? 'DRY RUN — no changes will be written' : 'Migrating library to Hardcover'}`);
+  log(`${dryRun ? 'DRY RUN — no changes will be written' : duplicatesOnly ? 'Handling duplicate books' : 'Migrating library to Hardcover'}`);
 
   for (const author of authors) {
     const books = all('SELECT * FROM books WHERE author_id = ? ORDER BY id ASC', author.id);
@@ -244,9 +344,9 @@ export async function migrateLibraryToHardcover({ dryRun = false, log = () => {}
       }
     }
 
-    let { matches, already, duplicates, unmatched } = hcKey
+    let { matches, already, duplicates, duplicateMatches, unmatched } = hcKey
       ? matchBooks(books, works)
-      : { matches: [], already: books.filter((b) => isHardcoverId(b.foreign_id)).length, duplicates: 0, unmatched: [], byIsbn: 0 };
+      : { matches: [], already: books.filter((b) => isHardcoverId(b.foreign_id)).length, duplicates: 0, duplicateMatches: [], unmatched: [], byIsbn: 0 };
     if (hcKey && unmatched.length) {
       const isbns = unmatched.map((book) => cleanIsbn(book.isbn))
         .filter((isbn) => isbn.length === 10 || isbn.length === 13);
@@ -263,6 +363,7 @@ export async function migrateLibraryToHardcover({ dryRun = false, log = () => {}
             matches = next.matches;
             already = next.already;
             duplicates = next.duplicates;
+            duplicateMatches = next.duplicateMatches;
             unmatched = next.unmatched;
           }
         } catch (err) {
@@ -309,7 +410,7 @@ export async function migrateLibraryToHardcover({ dryRun = false, log = () => {}
     }
 
     let extras = new Map();
-    if (matches.length) {
+    if (matches.length && !duplicatesOnly) {
       const languages = {};
       for (const match of matches) languages[match.work.foreignId] = match.book.language || '';
       try {
@@ -319,13 +420,29 @@ export async function migrateLibraryToHardcover({ dryRun = false, log = () => {}
       }
     }
 
-    for (const match of matches) {
-      try {
-        applyWork(match.book, match.work, extras.get(match.work.foreignId), { dryRun });
-        summary.books.migrated += 1;
-      } catch (err) {
-        summary.warnings.push(`${author.name} / ${match.book.title}: write failed: ${err.message}`);
+    if (!duplicatesOnly) {
+      for (const match of matches) {
+        try {
+          applyWork(match.book, match.work, extras.get(match.work.foreignId), { dryRun });
+          summary.books.migrated += 1;
+        } catch (err) {
+          summary.warnings.push(`${author.name} / ${match.book.title}: write failed: ${err.message}`);
+        }
       }
+    }
+
+    if (duplicateMatches.length) {
+      const handled = processDuplicateRows(duplicateMatches, { dryRun });
+      summary.duplicates.total += handled.total;
+      summary.duplicates.merged += handled.merged;
+      summary.duplicates.updated += handled.updated;
+      summary.duplicates.skippedLocked += handled.skippedLocked;
+      summary.duplicates.skippedLoose += handled.skippedLoose;
+      summary.duplicates.failed += handled.failed;
+      if (summary.looseSamples.length < 20) {
+        summary.looseSamples.push(...handled.looseSamples.slice(0, 20 - summary.looseSamples.length));
+      }
+      if (handled.warnings.length) summary.warnings.push(...handled.warnings.map((w) => `${author.name}: ${w}`));
     }
     summary.books.already += already;
     summary.books.duplicates += duplicates;
@@ -338,11 +455,17 @@ export async function migrateLibraryToHardcover({ dryRun = false, log = () => {}
       already, duplicates,
     });
     log(`  ${author.name}: ${hcKey} — ${works.length} works, ${matches.length}/${books.length} books matched`
-      + `${already ? `, ${already} already on Hardcover` : ''}${duplicates ? `, ${duplicates} duplicate titles kept on Open Library` : ''}`);
+      + `${already ? `, ${already} already on Hardcover` : ''}${duplicates ? `, ${duplicates} duplicate rows` : ''}`);
   }
 
   log(`Authors: ${summary.authors.migrated} moved, ${summary.authors.already} already on Hardcover, ${summary.authors.unmatched} kept on Open Library`);
-  log(`Books: ${summary.books.migrated} moved, ${summary.books.already} already on Hardcover, ${summary.books.unmatched} kept on Open Library${summary.books.duplicates ? ` (${summary.books.duplicates} duplicate titles)` : ''}`);
+  log(`Books: ${summary.books.migrated} moved, ${summary.books.already} already on Hardcover, ${summary.books.unmatched} kept on Open Library${summary.books.duplicates ? ` (${summary.books.duplicates} duplicate rows)` : ''}`);
+  log(`Duplicates: ${summary.duplicates.total} checked, ${summary.duplicates.merged} merged, ${summary.duplicates.updated} metadata moved, ${summary.duplicates.skippedLocked} locked skipped, ${summary.duplicates.skippedLoose} not exact duplicates skipped${summary.duplicates.failed ? `, ${summary.duplicates.failed} failed` : ''}`);
+  if (summary.dryRun && summary.looseSamples.length) {
+    for (const sample of summary.looseSamples.slice(0, 8)) {
+      log(`  Not exact: "${sample.duplicate}" <> "${sample.canonical}"`);
+    }
+  }
   if (summary.warnings.length) log(`Warnings: ${summary.warnings.length} (${summary.warnings.slice(0, 3).join('; ')})`);
   return summary;
 }
@@ -350,10 +473,12 @@ export async function migrateLibraryToHardcover({ dryRun = false, log = () => {}
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const dryRun = process.argv.includes('--dry-run');
+  const duplicatesOnly = process.argv.includes('--duplicates-only');
   try {
-    const result = await migrateLibraryToHardcover({ dryRun, log: (line) => console.log(line) });
+    const result = await migrateLibraryToHardcover({ dryRun, duplicatesOnly, log: (line) => console.log(line) });
     console.log(`DONE ${JSON.stringify({
-      dryRun: result.dryRun, authors: result.authors, books: result.books,
+      dryRun: result.dryRun, duplicatesOnly: result.duplicatesOnly,
+      authors: result.authors, books: result.books, duplicates: result.duplicates,
       warnings: result.warnings,
     })}`);
   } catch (err) {
