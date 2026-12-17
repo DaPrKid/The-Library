@@ -212,7 +212,10 @@ api.get('/authors/:id', (req, res) => {
   const books = all(`${bookWithFile} WHERE b.author_id = ? ORDER BY COALESCE(b.release_date, '9999') ASC, b.sort_title`, req.params.id);
   const { total, page } = pageOf(req, books);
   res.set('X-Total-Count', String(total));
-  res.json({ ...author, monitored: !!author.monitored, books: booksWithFiles(page) });
+  res.json({
+    ...author, monitored: !!author.monitored, books: booksWithFiles(page),
+    series: seriesOverview(author.id),
+  });
 });
 
 api.post('/authors', adminOnly, wrap(async (req, res) => {

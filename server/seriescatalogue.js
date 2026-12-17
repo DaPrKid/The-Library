@@ -20,7 +20,7 @@ const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Companions, not volumes: box sets, calendars, journals and special editions.
 const NOT_A_VOLUME = /\b((?:box(?:ed)?|books?) set|set of|collection|omnibus|compendium|pack|calendar|journal|notebook|postcards?|posters?|puzzles?|behind the scenes|blank book|complete|tie-?in|audiobook|audio (?:cd|edition)|cd|e-?book|kindle|hardcover|paperback|library binding|shrink wrapped|(?:special|deluxe|collector'?s|anniversary|illustrated|revised|expanded|definitive|ultimate|limited) edition)\b/i;
-const BOOK_RANGE = /\b(?:books?|vol(?:ume)?\.?)\s*\d+\s*[-–]\s*\d+\b/i;
+const BOOK_RANGE = /\b(?:books?|vol(?:ume)?\.?)\s*#?\s*\d+\s*[-–]\s*\d+\b/i;
 
 /** False for box sets, omnibuses, special editions and other non-volume rows. */
 export const isSeriesVolume = (title = '') => {

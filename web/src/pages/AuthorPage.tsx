@@ -16,18 +16,6 @@ const titleKey = (title: string) => title
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
   .replace(/^(a|an|the) /, '');
 
-// Words that say nothing about which series it is, so "Earthsea", "Earthsea
-// cycle" and "The Earthsea series" are one collection.
-const SERIES_NOISE = new Set([
-  'the', 'a', 'an', 'series', 'cycle', 'saga', 'trilogy', 'quartet', 'novels', 'novel',
-  'book', 'books', 'chronicles', 'collection',
-]);
-const seriesKey = (name: string) => {
-  const flat = name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  const words = flat.split(' ').filter((word) => word && !SERIES_NOISE.has(word));
-  return words.join(' ') || flat;
-};
-
 /**
  * One row per book. A bibliography can hold the same novel twice (two Open
  * Library works), and the series list showed it once per copy. The copy with a
@@ -42,16 +30,6 @@ const oneCopyEach = (list: Book[]) => {
     else if (!seen.hasFile && book.hasFile) kept.set(key, book);
   }
   return [...kept.values()];
-};
-
-/** Reading order inside a series: by volume number, then by release date. */
-const bySeriesPosition = (a: Book, b: Book) => {
-  const aNumber = Number.parseFloat(a.series_index || '');
-  const bNumber = Number.parseFloat(b.series_index || '');
-  const aPos = Number.isFinite(aNumber) ? aNumber : Number.MAX_SAFE_INTEGER;
-  const bPos = Number.isFinite(bNumber) ? bNumber : Number.MAX_SAFE_INTEGER;
-  if (aPos !== bPos) return aPos - bPos;
-  return (a.release_date || '9999').localeCompare(b.release_date || '9999');
 };
 
 export default function AuthorPage() {
@@ -213,21 +191,20 @@ export default function AuthorPage() {
   const available = uniqueBooks.filter((b) => b.hasFile).length;
   const initials = data.name.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 
-  // Books that belong to a series are grouped, read in volume order; everything
-  // else stays in the plain list underneath.
-  const seriesMap = new Map<string, { name: string; books: Book[] }>();
-  const standalone: Book[] = [];
-  for (const book of books) {
-    const name = seriesNameOf(book);
-    if (!name) { standalone.push(book); continue; }
-    const key = seriesKey(name);
-    const group = seriesMap.get(key);
-    if (group) group.books.push(book);
-    else seriesMap.set(key, { name, books: [book] });
-  }
-  const seriesGroups = [...seriesMap.values()]
-    .map((group) => ({ name: group.name, books: oneCopyEach(group.books).sort(bySeriesPosition) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  // Series lists come from the server, so this page and the book page hide
+  // box sets and extra editions in the same way.
+  const booksById = new Map(data.books.map((book) => [book.id, book]));
+  const seriesGroups = (data.series || [])
+    .map((group) => {
+      const list: Book[] = [];
+      for (const volume of group.books) {
+        const book = booksById.get(volume.id);
+        if (book) list.push({ ...book, series_index: book.series_index || volume.index });
+      }
+      return { name: group.name, books: list };
+    })
+    .filter((group) => group.books.length > 0);
+  const standalone = books.filter((book) => !seriesNameOf(book));
 
   const row = (book: Book) => (
     <div key={book.id} className={book.hasFile ? 'book-row has-file' : 'book-row'}>

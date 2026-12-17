@@ -581,7 +581,9 @@ const SERIES_NOISE = new Set([
 
 /** A series name without the words that do not name it, so variants group together. */
 function seriesKey(name = '') {
-  const flat = String(name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const flat = String(name)
+    .replace(/(?:,\s*#\d+(?:\.\d+)?)+\s*$/, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const words = flat.split(' ').filter((word) => word && !SERIES_NOISE.has(word));
   return words.join(' ') || flat;
 }
@@ -662,14 +664,16 @@ function uniqueSeriesBooks(books) {
 }
 
 /** Series with the volume numbers that are on the shelf, and the ones that are not. */
-export function seriesOverview() {
+export function seriesOverview(authorId = null) {
   const rows = all(
     `SELECT b.id, b.title, b.foreign_id, b.series, b.series_index, b.monitored, b.status,
             a.name AS author_name, f.id AS file_id
      FROM books b JOIN authors a ON a.id = b.author_id
      LEFT JOIN book_files f ON f.id = (SELECT id FROM book_files WHERE book_id = b.id ORDER BY id LIMIT 1)
      WHERE b.series IS NOT NULL AND TRIM(b.series) <> ''
-     ORDER BY b.id ASC`
+       ${authorId === null ? '' : 'AND b.author_id = ?'}
+     ORDER BY b.id ASC`,
+    ...(authorId === null ? [] : [authorId])
   );
 
   const groups = new Map();

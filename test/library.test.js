@@ -317,6 +317,58 @@ test('an unnumbered series hides special editions and apostrophe duplicates', ()
   assert.deepEqual(group.books.map((book) => book.title), ["Don't Look Back", 'Shadows']);
 });
 
+test('a messy numbered series keeps one clean row per volume', () => {
+  const author = 'Unfortunate Test Author';
+  const authorId = Number(run(
+    'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
+    `A-${Math.random()}`, author, 'Author, Unfortunate Test', '', '', 1, '', now()
+  ).lastInsertRowid);
+  const add = (title, index = '', series = 'Series of Unfortunate Events', foreignId = `hc-${Math.random()}`) => Number(run(
+    `INSERT INTO books(author_id, foreign_id, title, sort_title, release_date, overview, cover_url,
+       monitored, status, added_at, series, series_index)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+    authorId, foreignId, title, title.toLowerCase(), '1999-01-01', '', '', 1, 'wanted', now(), series, index
+  ).lastInsertRowid);
+
+  const oldCopy = add('The Bad Beginning', '1', 'Series of Unfortunate Events', 'OL1W');
+  const bad = add('The Bad Beginning', '1', 'Series of Unfortunate Events', 'hc-429795');
+  add('The Reptile Room, The Bad Beginning', '1', 'Series of Unfortunate Events', 'hc-1674316');
+  add('A Series of Unfortunate Events', '1', 'A Series of Unfortunate Events', 'hc-1931309');
+  add('The Ominous Omnibus', '1', 'Series of Unfortunate Events', 'hc-287753');
+  add('Series of Unfortunate Events Pack - Books 1-5', '1', 'Series of Unfortunate Events', 'hc-1245329');
+  add('The Trouble Begins: A Box of Unfortunate Events, Books 1-3', '1', 'A Series of Unfortunate Events', 'hc-1417548');
+  add('Series of Unfortunate Events Set books #1-9', '1', 'Series of Unfortunate Events', 'hc-1305001');
+  const reptile = add('The Reptile Room', '2', 'A Series of Unfortunate Events', 'hc-33577');
+  const carnival = add('The Carnivorous Carnival', '9', 'Series of Unfortunate Events', 'hc-236929');
+  add('Veel ellendige avonturen', '9', 'A Series of Unfortunate Events, #7, #8', 'hc-2728432');
+  const end = add('The End', '13', 'Series of Unfortunate Events', 'hc-147055');
+  add('Lemony Snicket', '', 'Series of Unfortunate Events', 'hc-338870');
+  add('Behind the Scenes with Count Olaf', '', 'Series of Unfortunate Events', 'hc-1931731');
+
+  const file = path.join(getSettings().rootFolder, author, 'The Bad Beginning.epub');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  makeEpub(file);
+  run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
+    bad, file, fs.statSync(file).size, 'epub', 'scanned', now());
+
+  // Another author's books stay out of this author's series list.
+  const { bookId: otherBook } = seedBook({ title: 'Other Series Book', author: 'Other Series Author', year: '2000' });
+  run("UPDATE books SET series = 'Series of Unfortunate Events', series_index = '3' WHERE id = ?", otherBook);
+
+  const groups = seriesOverview(authorId);
+  assert.equal(groups.length, 1);
+  const group = groups[0];
+  assert.equal(group.name, 'Series of Unfortunate Events');
+  assert.equal(group.total, 4);
+  assert.equal(group.owned, 1);
+  assert.deepEqual(group.missing, [3, 4, 5, 6, 7, 8, 10, 11, 12]);
+  assert.deepEqual(group.books.map((book) => book.id), [bad, reptile, carnival, end]);
+  assert.deepEqual(group.books.map((book) => book.title), [
+    'The Bad Beginning', 'The Reptile Room', 'The Carnivorous Carnival', 'The End',
+  ]);
+  assert.ok(group.books.every((book) => book.id !== oldCopy));
+});
+
 test('numbered volumes with the same base title stay separate', () => {
   const author = 'Dune Series Author';
   const add = (title, index) => {

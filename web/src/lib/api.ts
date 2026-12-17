@@ -612,7 +612,8 @@ export const api = {
 
   authors: () => request<Author[]>('/authors'),
   lookupAuthors: (q: string) => request<AuthorLookup[]>(`/authors/lookup${qs({ q })}`),
-  author: (id: number | string) => request<Author & { books: Book[] }>(`/authors/${id}`),
+  author: (id: number | string) =>
+    request<Author & { books: Book[]; series: SeriesGap[] }>(`/authors/${id}`),
   addAuthor: (body: {
     foreignId: string; name: string; monitored: boolean; description?: string;
     monitorPolicy?: string; qualityProfileId?: number | null; rootFolderId?: number | null; releaseProfileId?: number | null;
