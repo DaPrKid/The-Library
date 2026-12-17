@@ -339,6 +339,8 @@ test('a messy numbered series keeps one clean row per volume', () => {
   add('The Trouble Begins: A Box of Unfortunate Events, Books 1-3', '1', 'A Series of Unfortunate Events', 'hc-1417548');
   add('Series of Unfortunate Events Set books #1-9', '1', 'Series of Unfortunate Events', 'hc-1305001');
   const reptile = add('The Reptile Room', '2', 'A Series of Unfortunate Events', 'hc-33577');
+  const vile = add('A Series of Unfortunate Events #7: the Vile Village [Netflix Tie-In Edition]', '7', 'Series of Unfortunate Events', 'hc-429124');
+  add('หมู่บ้านสามานย์', '7', 'A Series of Unfortunate Events', 'hc-2758938');
   const carnival = add('The Carnivorous Carnival', '9', 'Series of Unfortunate Events', 'hc-236929');
   add('Veel ellendige avonturen', '9', 'A Series of Unfortunate Events, #7, #8', 'hc-2728432');
   const end = add('The End', '13', 'Series of Unfortunate Events', 'hc-147055');
@@ -350,6 +352,10 @@ test('a messy numbered series keeps one clean row per volume', () => {
   makeEpub(file);
   run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
     bad, file, fs.statSync(file).size, 'epub', 'scanned', now());
+  const vileFile = path.join(getSettings().rootFolder, author, 'Vile Village.epub');
+  fs.copyFileSync(file, vileFile);
+  run('INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
+    vile, vileFile, fs.statSync(vileFile).size, 'epub', 'scanned', now());
 
   // Another author's books stay out of this author's series list.
   const { bookId: otherBook } = seedBook({ title: 'Other Series Book', author: 'Other Series Author', year: '2000' });
@@ -359,12 +365,14 @@ test('a messy numbered series keeps one clean row per volume', () => {
   assert.equal(groups.length, 1);
   const group = groups[0];
   assert.equal(group.name, 'Series of Unfortunate Events');
-  assert.equal(group.total, 4);
-  assert.equal(group.owned, 1);
-  assert.deepEqual(group.missing, [3, 4, 5, 6, 7, 8, 10, 11, 12]);
-  assert.deepEqual(group.books.map((book) => book.id), [bad, reptile, carnival, end]);
+  assert.equal(group.total, 5);
+  assert.equal(group.owned, 2);
+  assert.deepEqual(group.missing, [3, 4, 5, 6, 8, 10, 11, 12]);
+  assert.deepEqual(group.books.map((book) => book.id), [bad, reptile, vile, carnival, end]);
   assert.deepEqual(group.books.map((book) => book.title), [
-    'The Bad Beginning', 'The Reptile Room', 'The Carnivorous Carnival', 'The End',
+    'The Bad Beginning', 'The Reptile Room',
+    'A Series of Unfortunate Events #7: the Vile Village [Netflix Tie-In Edition]',
+    'The Carnivorous Carnival', 'The End',
   ]);
   assert.ok(group.books.every((book) => book.id !== oldCopy));
 });

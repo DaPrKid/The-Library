@@ -170,6 +170,14 @@ test('the series pass covers every author that has a gap', async () => {
   assert.equal(new Set(asked).size, asked.length, 'an author is asked once per pass');
 });
 
+test('edition and format notes do not hide a real series volume', async () => {
+  const { isSeriesVolume } = await import('../server/seriescatalogue.js');
+  assert.equal(isSeriesVolume('A Series of Unfortunate Events #7: the Vile Village [Netflix Tie-In Edition]'), true);
+  assert.equal(isSeriesVolume('The Austere Academy CD'), true);
+  assert.equal(isSeriesVolume('Obsidian (Special Edition)'), false);
+  assert.equal(isSeriesVolume('The Ominous Omnibus'), false);
+});
+
 test('one series keeps one name, whatever the printing wrote', async () => {
   const { cleanSeriesName } = await import('../server/metadata.js');
   assert.equal(cleanSeriesName('Covenant'), 'Covenant');
