@@ -5,6 +5,7 @@ import type { Author, Book, ManualCandidate, ManualImportTarget, ManualMatch, Re
 import { AddAuthor } from '../components/AddAuthor';
 import { AddBook } from '../components/AddBook';
 import { ReleaseSearch } from '../components/AddAuthor';
+import { BookMenu } from '../components/BookMenu';
 import { Cover, Empty, Loading, Modal, StatusBadge, toast, useAutoRefresh } from '../components/ui';
 import { useApi } from '../components/ui';
 
@@ -261,11 +262,16 @@ export default function Library() {
                   <div className="muted small">{book.author_name}{book.release_date ? ` · ${yearOf(book.release_date)}` : ''}</div>
                   <div className="book-footer">
                     <StatusBadge status={book.status} />
-                    {!selecting && (book.hasFile ? (
-                      <a className="btn btn-xs" href={`/api/books/${book.id}/file`}>Download</a>
-                    ) : (
-                      <button className="btn btn-xs" onClick={() => setSearching(book)}>Search</button>
-                    ))}
+                    {!selecting && (
+                      <div className="book-footer-actions">
+                        {book.hasFile ? (
+                          <a className="btn btn-xs" href={`/api/books/${book.id}/file`}>Download</a>
+                        ) : (
+                          <button className="btn btn-xs" onClick={() => setSearching(book)}>Search</button>
+                        )}
+                        <BookMenu book={book} onChanged={refresh} />
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

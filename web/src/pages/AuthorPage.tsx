@@ -5,6 +5,7 @@ import type { Book } from '../lib/api';
 import { Cover, Empty, Loading, Modal, StatusBadge, Toggle, toast, useApi, useAutoRefresh } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { AuthorSettingsFields } from '../components/AuthorSettingsFields';
+import { BookMenu } from '../components/BookMenu';
 
 const seriesNameOf = (book: Book) => (book.series || '').trim();
 
@@ -235,6 +236,7 @@ export default function AuthorPage() {
           <input type="checkbox" checked={book.monitored} onChange={() => toggleBook(book)} />
           <span className="small muted">Monitor</span>
         </label>
+        <BookMenu book={book} onChanged={reload} />
       </div>
     </div>
   );

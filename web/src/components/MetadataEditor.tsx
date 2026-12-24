@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, yearOf } from '../lib/api';
 import type { Book, MetadataCandidate, MetadataSearchResponse, MetadataSourceInfo } from '../lib/api';
-import { Cover, Loading, Modal, toast } from './ui';
+import { Cover, Loading, Markdown, Modal, toast } from './ui';
 
 type FieldKey =
   | 'title' | 'sort_title' | 'author_name' | 'series' | 'series_index' | 'publisher'
@@ -59,7 +59,7 @@ function normValue(key: FieldKey, value: string): string {
   return text;
 }
 
-function shortValue(value: string, max = 190): string {
+function shortValue(value: string, max = 150): string {
   const text = String(value ?? '').trim();
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
@@ -81,9 +81,9 @@ function candidateValue(candidate: MetadataCandidate, key: FieldKey): string {
 }
 
 /**
- * Calibre-style metadata editor. The left side holds every current field and
- * the list of unsaved changes; the right side searches metadata sources and
- * compares a chosen result field by field before anything is copied or saved.
+ * Calibre-style metadata editor. The main view shows the cover and pending
+ * changes on the left, metadata fields in the middle, and comments on the
+ * right. Download metadata opens the source search and comparison workspace.
  */
 export function MetadataEditor({ book, onClose, onSaved }: {
   book: Book;
@@ -96,6 +96,8 @@ export function MetadataEditor({ book, onClose, onSaved }: {
   const [form, setForm] = useState<FormState>(initial);
   const [lockEdits, setLockEdits] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [commentTab, setCommentTab] = useState<'edit' | 'preview'>('edit');
+  const commentRef = useRef<HTMLTextAreaElement>(null);
 
   const [sources, setSources] = useState<MetadataSourceInfo[]>([]);
   const [checkedSources, setCheckedSources] = useState<Record<string, boolean>>({});
@@ -106,6 +108,7 @@ export function MetadataEditor({ book, onClose, onSaved }: {
   const [searching, setSearching] = useState(false);
   const [search, setSearch] = useState<MetadataSearchResponse | null>(null);
   const [searchError, setSearchError] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [resultSource, setResultSource] = useState('all');
   const [selected, setSelected] = useState<MetadataCandidate | null>(null);
   const [picked, setPicked] = useState<Record<string, boolean>>({});
@@ -151,6 +154,11 @@ export function MetadataEditor({ book, onClose, onSaved }: {
     setSearchTitle(book.title || '');
     setSearchAuthor(book.author_name || '');
     setSearchIdentifier(book.isbn || '');
+  };
+
+  const openSearch = () => {
+    setSearchError('');
+    setSearchOpen(true);
   };
 
   const runSearch = async (event: React.FormEvent) => {
@@ -220,7 +228,45 @@ export function MetadataEditor({ book, onClose, onSaved }: {
     }
     setForm(next);
     setSelected(null);
+    setSearchOpen(false);
     toast(`Copied ${count} field${count === 1 ? '' : 's'} into the form — check the changes, then save`, 'success');
+  };
+
+  /** Wraps the selected comment text with Markdown, or inserts a placeholder. */
+  const formatComment = (kind: 'bold' | 'italic' | 'quote' | 'link') => {
+    const value = form.overview;
+    const field = commentRef.current;
+    const start = field?.selectionStart ?? value.length;
+    const end = field?.selectionEnd ?? start;
+    const selectedText = value.slice(start, end);
+    let next = value;
+    let nextStart = start;
+    let nextEnd = end;
+    if (kind === 'bold' || kind === 'italic') {
+      const mark = kind === 'bold' ? '**' : '*';
+      const text = selectedText || (kind === 'bold' ? 'bold text' : 'italic text');
+      next = `${value.slice(0, start)}${mark}${text}${mark}${value.slice(end)}`;
+      nextStart = start + mark.length;
+      nextEnd = nextStart + text.length;
+    } else if (kind === 'quote') {
+      const quoted = (selectedText || 'Quote').split('\n').map((line) => `> ${line}`).join('\n');
+      next = `${value.slice(0, start)}${quoted}${value.slice(end)}`;
+      nextStart = start;
+      nextEnd = start + quoted.length;
+    } else {
+      const text = selectedText || 'link text';
+      const link = `[${text}](https://)`;
+      next = `${value.slice(0, start)}${link}${value.slice(end)}`;
+      nextStart = start + text.length + 3;
+      nextEnd = nextStart + 8;
+    }
+    setField('overview', next);
+    requestAnimationFrame(() => {
+      const node = commentRef.current;
+      if (!node) return;
+      node.focus();
+      node.setSelectionRange(nextStart, nextEnd);
+    });
   };
 
   const save = async () => {
@@ -272,348 +318,435 @@ export function MetadataEditor({ book, onClose, onSaved }: {
           {saving ? 'Saving…' : 'Save changes'}
         </button>
       </>}>
-      <div className="meta-editor">
-        <div className="meta-col">
-          <section className="meta-panel">
-            <div className="meta-panel-head">
-              <h3>Book metadata</h3>
+      {searchOpen ? (
+        <div className="meta-search-view">
+          <div className="meta-search-head">
+            <button className="btn btn-sm btn-ghost meta-back-btn" type="button" onClick={() => setSearchOpen(false)}>
+              ← Back to metadata
+            </button>
+            <div className="meta-search-title">
+              <h3>Download metadata</h3>
               <p className="muted small">
-                Every field Calibre keeps, in one place. Edit by hand here, or copy values from a source on the right.
+                Search by title, author, ISBN-10/13, ASIN or Goodreads ID across every source you turn on.
+                Nothing changes until you copy fields into the form and save.
               </p>
             </div>
+            {changed.length > 0 && (
+              <span className="chip chip-accent">{changed.length} change{changed.length === 1 ? '' : 's'} ready</span>
+            )}
+          </div>
 
-            <div className="meta-cover-row">
-              <Cover url={form.cover_url} title={form.title || book.title} size="lg" />
-              <div className="meta-cover-fields">
+          <div className="meta-search-grid">
+            <section className="meta-panel meta-search-panel">
+              <div className="meta-panel-head">
+                <h3>Search sources</h3>
+              </div>
+
+              {sourcesLoading ? (
+                <Loading label="Reading metadata sources…" />
+              ) : (
+                <div className="meta-sources">
+                  {sources.map((source) => (
+                    <label key={source.id} className={`meta-source${source.enabled ? '' : ' is-disabled'}`}
+                      title={source.enabled ? '' : source.hint}>
+                      <input type="checkbox" checked={!!checkedSources[source.id]} disabled={!source.enabled}
+                        onChange={(e) => setCheckedSources({ ...checkedSources, [source.id]: e.target.checked })} />
+                      <span>{source.label}</span>
+                      {!source.enabled && <span className="chip chip-muted">Needs key</span>}
+                    </label>
+                  ))}
+                </div>
+              )}
+              {sources.some((source) => !source.enabled) && (
+                <p className="muted small meta-source-hint">
+                  {sources.filter((source) => !source.enabled)
+                    .map((source) => `${source.label}: ${source.hint}`).join(' ')}
+                </p>
+              )}
+
+              <form className="meta-search-form" onSubmit={runSearch}>
                 <label className="field">
-                  <span>Cover URL</span>
-                  <input className={inputClass('cover_url')} value={form.cover_url}
-                    onChange={(e) => setField('cover_url', e.target.value)}
-                    placeholder="https://…" />
-                  <small className="muted">Paste a cover link, or pick one from a search result.</small>
+                  <span>Title</span>
+                  <input className="input" value={searchTitle} onChange={(e) => setSearchTitle(e.target.value)}
+                    placeholder="Book title" />
                 </label>
+                <label className="field">
+                  <span>Author</span>
+                  <input className="input" value={searchAuthor} onChange={(e) => setSearchAuthor(e.target.value)}
+                    placeholder="Author name" />
+                </label>
+                <label className="field">
+                  <span>ISBN / ASIN / Goodreads ID</span>
+                  <input className="input" value={searchIdentifier} onChange={(e) => setSearchIdentifier(e.target.value)}
+                    placeholder="978…, 0441…, B0… or 12345" />
+                  <small className="muted">ISBN-10 or ISBN-13, ASIN, Goodreads ID or a link.</small>
+                </label>
+                <div className="meta-search-actions">
+                  <button className="btn btn-primary" type="submit" disabled={searching || sourcesLoading}>
+                    {searching ? 'Searching…' : 'Search sources'}
+                  </button>
+                  <button className="btn btn-ghost" type="button" onClick={resetSearchTerms} disabled={searching}>
+                    Use current book
+                  </button>
+                </div>
+              </form>
+
+              {searchError && <div className="alert alert-error small">{searchError}</div>}
+              {searching && <Loading label="Looking in the selected sources…" />}
+
+              {search && !searching && (
+                <>
+                  {search.errors?.length > 0 && (
+                    <div className="alert alert-warn small">
+                      {search.errors.map((error) => `${error.label}: ${error.error}`).join(' · ')}
+                    </div>
+                  )}
+                  {search.skipped && search.skipped.length > 0 && (
+                    <p className="muted small meta-source-hint">
+                      {search.skipped.map((entry) => `${entry.label} was not searched: ${entry.reason}`).join(' ')}
+                    </p>
+                  )}
+                  {results.length === 0 ? (
+                    <p className="muted small">
+                      No results for “{search.query}”. Try fewer words, or check the ISBN, ASIN or Goodreads ID.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="meta-source-tabs">
+                        <button type="button" className={`meta-source-tab${resultSource === 'all' ? ' active' : ''}`}
+                          onClick={() => setResultSource('all')}>
+                          All <span>{results.length}</span>
+                        </button>
+                        {sourceCounts.map(([id, count]) => {
+                          const label = search.sources?.find((source) => source.id === id)?.label
+                            || results.find((row) => row.source === id)?.sourceLabel || id;
+                          return (
+                            <button key={id} type="button"
+                              className={`meta-source-tab${resultSource === id ? ' active' : ''}`}
+                              onClick={() => setResultSource(id)}>
+                              {label} <span>{count}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="meta-results">
+                        {shown.map((candidate) => {
+                          const active = selected?.source === candidate.source
+                            && selected?.foreignId === candidate.foreignId;
+                          return (
+                            <button key={`${candidate.source}-${candidate.foreignId}`} type="button"
+                              className={`meta-result${active ? ' is-active' : ''}`}
+                              onClick={() => selectCandidate(candidate)}>
+                              <Cover url={candidate.coverUrl} title={candidate.title} size="sm" />
+                              <span className="meta-result-main">
+                                <span className="meta-result-title">{candidate.title}</span>
+                                <span className="muted small">
+                                  {candidate.authorName || 'Unknown author'}
+                                  {candidate.releaseDate ? ` · ${yearOf(candidate.releaseDate)}` : ''}
+                                  {candidate.publisher ? ` · ${candidate.publisher}` : ''}
+                                  {candidate.series
+                                    ? ` · ${candidate.series}${candidate.seriesIndex ? ` #${candidate.seriesIndex}` : ''}`
+                                    : ''}
+                                </span>
+                                <span className="meta-result-tags">
+                                  <span className="chip">{candidate.sourceLabel}</span>
+                                  {candidate.current && <span className="chip chip-accent">current record</span>}
+                                  {candidate.tags?.length > 0 && (
+                                    <span className="muted small">{candidate.tags.slice(0, 3).join(', ')}</span>
+                                  )}
+                                </span>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+            </section>
+
+            {selected ? (
+              <section className="meta-panel meta-compare-panel">
+                <div className="meta-panel-head meta-panel-head-row">
+                  <div>
+                    <h3>Review “{selected.title}”</h3>
+                    <p className="muted small">
+                      {selected.sourceLabel} · tick the fields to copy into the form, then press Update form.
+                    </p>
+                  </div>
+                  <button className="icon-btn" type="button" onClick={() => setSelected(null)} aria-label="Close preview">
+                    ×
+                  </button>
+                </div>
+                <div className="meta-compare-wrap">
+                  <table className="meta-compare">
+                    <thead>
+                      <tr><th>Use</th><th>Field</th><th>Current</th><th>New</th></tr>
+                    </thead>
+                    <tbody>
+                      {COMPARE_FIELDS.map((field) => {
+                        const next = candidateValue(selected, field.key);
+                        const hasValue = !!next.trim();
+                        const different = normValue(field.key, next) !== normValue(field.key, form[field.key]);
+                        return (
+                          <tr key={field.key}
+                            className={`${picked[field.key] ? 'is-picked' : ''}${different ? ' is-diff' : ''}`}>
+                            <td>
+                              <input type="checkbox" checked={!!picked[field.key]} disabled={!hasValue}
+                                onChange={(e) => setPicked({ ...picked, [field.key]: e.target.checked })}
+                                aria-label={`Use ${field.label}`} />
+                            </td>
+                            <td className="meta-compare-label">{field.label}</td>
+                            <td>
+                              {field.key === 'cover_url' ? (
+                                form.cover_url.trim()
+                                  ? <Cover url={form.cover_url} title={form.title || book.title} size="sm" />
+                                  : <span className="muted">—</span>
+                              ) : form[field.key].trim() ? (
+                                <span className="meta-cell-text">{form[field.key]}</span>
+                              ) : <span className="muted">—</span>}
+                            </td>
+                            <td>
+                              {field.key === 'cover_url' ? (
+                                hasValue
+                                  ? <Cover url={next} title={selected.title} size="sm" />
+                                  : <span className="muted">—</span>
+                              ) : hasValue ? (
+                                <span className="meta-cell-text meta-new">{next}</span>
+                              ) : <span className="muted">—</span>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="meta-compare-actions">
+                  <span className="muted small">
+                    {pickedCount ? `${pickedCount} field${pickedCount === 1 ? '' : 's'} selected` : 'Tick at least one field'}
+                  </span>
+                  <button className="btn btn-primary btn-sm" type="button" onClick={applyCandidate}
+                    disabled={!pickedCount}>
+                    {pickedCount ? `Update form (${pickedCount})` : 'Update form'}
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <section className="meta-panel meta-compare-empty">
+                <div className="meta-compare-empty-mark">◫</div>
+                <h3>Pick a result to compare</h3>
+                <p className="muted small">
+                  Choose a result on the left to see its fields beside your current metadata.
+                  Tick what you want and press Update form.
+                </p>
+              </section>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="meta-editor">
+          <aside className="meta-cover-col">
+            <section className="meta-cover-card">
+              <div className="meta-cover-frame">
+                <Cover url={form.cover_url} title={form.title || book.title} size="lg" />
+              </div>
+              <div className="meta-cover-actions">
+                <button className="btn btn-sm" type="button" onClick={openSearch}>
+                  Find cover
+                </button>
+                <button className="btn btn-sm btn-ghost" type="button"
+                  onClick={() => setField('cover_url', '')} disabled={!form.cover_url}>
+                  Remove
+                </button>
                 {isChanged('cover_url') && (
-                  <button className="btn btn-xs btn-ghost" type="button"
+                  <button className="btn btn-sm btn-ghost" type="button"
                     onClick={() => setField('cover_url', initial.cover_url)}>
-                    Restore current cover
+                    Restore
                   </button>
                 )}
               </div>
-            </div>
-
-            <div className="form-grid meta-form-grid">
-              <label className="field field-full">
-                <span>Title</span>
-                <input className={inputClass('title')} value={form.title}
-                  onChange={(e) => setField('title', e.target.value)} />
+              <label className="field meta-cover-url">
+                <span>Cover URL</span>
+                <input className={inputClass('cover_url')} value={form.cover_url}
+                  onChange={(e) => setField('cover_url', e.target.value)}
+                  placeholder="https://…" />
               </label>
-              <label className="field">
-                <span>Title sort</span>
-                <input className={inputClass('sort_title')} value={form.sort_title}
-                  onChange={(e) => setField('sort_title', e.target.value)} placeholder="Title without a leading article" />
-              </label>
-              <label className="field">
-                <span>Author</span>
-                <input className={inputClass('author_name')} value={form.author_name}
-                  onChange={(e) => setField('author_name', e.target.value)} />
-              </label>
-              <label className="field">
-                <span>Series</span>
-                <input className={inputClass('series')} value={form.series}
-                  onChange={(e) => setField('series', e.target.value)} placeholder="No series" />
-              </label>
-              <label className="field">
-                <span>Series index</span>
-                <input className={inputClass('series_index')} value={form.series_index}
-                  onChange={(e) => setField('series_index', e.target.value)} placeholder="1" />
-              </label>
-              <label className="field">
-                <span>Publisher</span>
-                <input className={inputClass('publisher')} value={form.publisher}
-                  onChange={(e) => setField('publisher', e.target.value)} />
-              </label>
-              <label className="field">
-                <span>Published</span>
-                <input className={inputClass('release_date')} type="date" value={form.release_date}
-                  onChange={(e) => setField('release_date', e.target.value)} />
-              </label>
-              <label className="field">
-                <span>Pages</span>
-                <input className={inputClass('page_count')} type="number" min={1} value={form.page_count}
-                  onChange={(e) => setField('page_count', e.target.value)} placeholder="0" />
-              </label>
-              <label className="field">
-                <span>Language</span>
-                <input className={inputClass('language')} value={form.language}
-                  onChange={(e) => setField('language', e.target.value)} placeholder="en" list="meta-language-options" />
-                <datalist id="meta-language-options">
-                  {['en', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'sv', 'no', 'da', 'pl', 'cs', 'ja', 'zh', 'ru'].map((code) => (
-                    <option key={code} value={code} />
-                  ))}
-                </datalist>
-              </label>
-              <label className="field field-full">
-                <span>ISBN</span>
-                <input className={inputClass('isbn')} value={form.isbn}
-                  onChange={(e) => setField('isbn', e.target.value)} placeholder="ISBN-10 or ISBN-13" />
-              </label>
-              <label className="field field-full">
-                <span>Tags</span>
-                <input className={inputClass('tags')} value={form.tags}
-                  onChange={(e) => setField('tags', e.target.value)} placeholder="fantasy, magic, adventure" />
-                <small className="muted">Separate tags with commas.</small>
-              </label>
-              <label className="field field-full">
-                <span>Comments</span>
-                <textarea className={`${inputClass('overview')} meta-textarea`} rows={6} value={form.overview}
-                  onChange={(e) => setField('overview', e.target.value)} placeholder="Book description…" />
-              </label>
-            </div>
-
-            <label className="field checkline meta-lock">
-              <input type="checkbox" checked={lockEdits} onChange={(e) => setLockEdits(e.target.checked)} />
-              <span>Protect my edits — refreshes will not overwrite them</span>
-            </label>
-          </section>
-
-          <section className="meta-panel">
-            <div className="meta-panel-head meta-panel-head-row">
-              <h3>Changes to save</h3>
-              {changed.length > 0 && <span className="chip chip-accent">{changed.length}</span>}
-            </div>
-            {changed.length === 0 ? (
-              <p className="muted small">
-                Nothing changed yet. Edit a field on the left, or pick a search result and copy its fields.
-              </p>
-            ) : (
-              <div className="meta-diff-list">
-                {DIFF_FIELDS.filter((field) => changed.includes(field.key)).map((field) => (
-                  <div key={field.key} className="meta-diff-row">
-                    <span className="meta-diff-label">{field.label}</span>
-                    <div className="meta-diff-values">
-                      <span className="meta-diff-pair">
-                        <span className="meta-diff-tag">Current</span>
-                        <span className="meta-old" title={initial[field.key]}>
-                          {shortValue(initial[field.key]) || '—'}
-                        </span>
-                      </span>
-                      <span className="meta-diff-pair">
-                        <span className="meta-diff-tag">New</span>
-                        <span className="meta-new" title={form[field.key]}>
-                          {shortValue(form[field.key]) || '—'}
-                        </span>
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
-
-        <div className="meta-col">
-          <section className="meta-panel">
-            <div className="meta-panel-head">
-              <h3>Search metadata</h3>
-              <p className="muted small">
-                Search like Calibre: by title, author, ISBN-10/13, ASIN or Goodreads ID, across every source you turn
-                on. Nothing changes until you copy fields into the form and save.
-              </p>
-            </div>
-
-            {sourcesLoading ? (
-              <Loading label="Reading metadata sources…" />
-            ) : (
-              <div className="meta-sources">
-                {sources.map((source) => (
-                  <label key={source.id} className={`meta-source${source.enabled ? '' : ' is-disabled'}`}
-                    title={source.enabled ? '' : source.hint}>
-                    <input type="checkbox" checked={!!checkedSources[source.id]} disabled={!source.enabled}
-                      onChange={(e) => setCheckedSources({ ...checkedSources, [source.id]: e.target.checked })} />
-                    <span>{source.label}</span>
-                    {!source.enabled && <span className="chip chip-muted">Needs key</span>}
-                  </label>
-                ))}
-              </div>
-            )}
-            {sources.some((source) => !source.enabled) && (
-              <p className="muted small meta-source-hint">
-                {sources.filter((source) => !source.enabled)
-                  .map((source) => `${source.label}: ${source.hint}`).join(' ')}
-              </p>
-            )}
-
-            <form className="meta-search-form" onSubmit={runSearch}>
-              <label className="field">
-                <span>Title</span>
-                <input className="input" value={searchTitle} onChange={(e) => setSearchTitle(e.target.value)}
-                  placeholder="Book title" />
-              </label>
-              <label className="field">
-                <span>Author</span>
-                <input className="input" value={searchAuthor} onChange={(e) => setSearchAuthor(e.target.value)}
-                  placeholder="Author name" />
-              </label>
-              <label className="field">
-                <span>ISBN / ASIN / Goodreads ID</span>
-                <input className="input" value={searchIdentifier} onChange={(e) => setSearchIdentifier(e.target.value)}
-                  placeholder="978…, 0441…, B0… or 12345" />
-                <small className="muted">ISBN-10 or ISBN-13, ASIN, Goodreads ID or a link.</small>
-              </label>
-              <div className="meta-search-actions">
-                <button className="btn btn-primary" type="submit" disabled={searching || sourcesLoading}>
-                  {searching ? 'Searching…' : 'Search sources'}
-                </button>
-                <button className="btn btn-ghost" type="button" onClick={resetSearchTerms} disabled={searching}>
-                  Use current book
-                </button>
-              </div>
-            </form>
-
-            {searchError && <div className="alert alert-error small">{searchError}</div>}
-            {searching && <Loading label="Looking in the selected sources…" />}
-
-            {search && !searching && (
-              <>
-                {search.errors?.length > 0 && (
-                  <div className="alert alert-warn small">
-                    {search.errors.map((error) => `${error.label}: ${error.error}`).join(' · ')}
-                  </div>
-                )}
-                {search.skipped && search.skipped.length > 0 && (
-                  <p className="muted small meta-source-hint">
-                    {search.skipped.map((entry) => `${entry.label} was not searched: ${entry.reason}`).join(' ')}
-                  </p>
-                )}
-                {results.length === 0 ? (
-                  <p className="muted small">
-                    No results for “{search.query}”. Try fewer words, or check the ISBN, ASIN or Goodreads ID.
-                  </p>
-                ) : (
-                  <>
-                    <div className="meta-source-tabs">
-                      <button type="button" className={`meta-source-tab${resultSource === 'all' ? ' active' : ''}`}
-                        onClick={() => setResultSource('all')}>
-                        All <span>{results.length}</span>
-                      </button>
-                      {sourceCounts.map(([id, count]) => {
-                        const label = search.sources?.find((source) => source.id === id)?.label
-                          || results.find((row) => row.source === id)?.sourceLabel || id;
-                        return (
-                          <button key={id} type="button"
-                            className={`meta-source-tab${resultSource === id ? ' active' : ''}`}
-                            onClick={() => setResultSource(id)}>
-                            {label} <span>{count}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="meta-results">
-                      {shown.map((candidate) => {
-                        const active = selected?.source === candidate.source
-                          && selected?.foreignId === candidate.foreignId;
-                        return (
-                          <button key={`${candidate.source}-${candidate.foreignId}`} type="button"
-                            className={`meta-result${active ? ' is-active' : ''}`}
-                            onClick={() => selectCandidate(candidate)}>
-                            <Cover url={candidate.coverUrl} title={candidate.title} size="sm" />
-                            <span className="meta-result-main">
-                              <span className="meta-result-title">{candidate.title}</span>
-                              <span className="muted small">
-                                {candidate.authorName || 'Unknown author'}
-                                {candidate.releaseDate ? ` · ${yearOf(candidate.releaseDate)}` : ''}
-                                {candidate.publisher ? ` · ${candidate.publisher}` : ''}
-                                {candidate.series
-                                  ? ` · ${candidate.series}${candidate.seriesIndex ? ` #${candidate.seriesIndex}` : ''}`
-                                  : ''}
-                              </span>
-                              <span className="meta-result-tags">
-                                <span className="chip">{candidate.sourceLabel}</span>
-                                {candidate.current && <span className="chip chip-accent">current record</span>}
-                                {candidate.tags?.length > 0 && (
-                                  <span className="muted small">{candidate.tags.slice(0, 3).join(', ')}</span>
-                                )}
-                              </span>
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </>
-                )}
-              </>
-            )}
-          </section>
-
-          {selected && (
-            <section className="meta-panel meta-compare-panel">
-              <div className="meta-panel-head meta-panel-head-row">
-                <div>
-                  <h3>Review “{selected.title}”</h3>
-                  <p className="muted small">
-                    {selected.sourceLabel} · tick the fields to copy into the form, then press Update form.
-                  </p>
-                </div>
-                <button className="icon-btn" type="button" onClick={() => setSelected(null)} aria-label="Close preview">
-                  ×
-                </button>
-              </div>
-              <div className="meta-compare-wrap">
-                <table className="meta-compare">
-                  <thead>
-                    <tr><th>Use</th><th>Field</th><th>Current</th><th>New</th></tr>
-                  </thead>
-                  <tbody>
-                    {COMPARE_FIELDS.map((field) => {
-                      const next = candidateValue(selected, field.key);
-                      const hasValue = !!next.trim();
-                      const different = normValue(field.key, next) !== normValue(field.key, form[field.key]);
-                      return (
-                        <tr key={field.key}
-                          className={`${picked[field.key] ? 'is-picked' : ''}${different ? ' is-diff' : ''}`}>
-                          <td>
-                            <input type="checkbox" checked={!!picked[field.key]} disabled={!hasValue}
-                              onChange={(e) => setPicked({ ...picked, [field.key]: e.target.checked })}
-                              aria-label={`Use ${field.label}`} />
-                          </td>
-                          <td className="meta-compare-label">{field.label}</td>
-                          <td>
-                            {field.key === 'cover_url' ? (
-                              form.cover_url.trim()
-                                ? <Cover url={form.cover_url} title={form.title || book.title} size="sm" />
-                                : <span className="muted">—</span>
-                            ) : form[field.key].trim() ? (
-                              <span className="meta-cell-text">{form[field.key]}</span>
-                            ) : <span className="muted">—</span>}
-                          </td>
-                          <td>
-                            {field.key === 'cover_url' ? (
-                              hasValue
-                                ? <Cover url={next} title={selected.title} size="sm" />
-                                : <span className="muted">—</span>
-                            ) : hasValue ? (
-                              <span className="meta-cell-text meta-new">{next}</span>
-                            ) : <span className="muted">—</span>}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <div className="meta-compare-actions">
-                <span className="muted small">
-                  {pickedCount ? `${pickedCount} field${pickedCount === 1 ? '' : 's'} selected` : 'Tick at least one field'}
-                </span>
-                <button className="btn btn-primary btn-sm" type="button" onClick={applyCandidate}
-                  disabled={!pickedCount}>
-                  {pickedCount ? `Update form (${pickedCount})` : 'Update form'}
-                </button>
-              </div>
             </section>
-          )}
+
+            <section className="meta-panel meta-changes">
+              <div className="meta-panel-head meta-panel-head-row">
+                <h3>Changes to save</h3>
+                {changed.length > 0 && <span className="chip chip-accent">{changed.length}</span>}
+              </div>
+              {changed.length === 0 ? (
+                <p className="muted small">
+                  No changes yet. Edit a field, or use Download metadata to copy values from a source.
+                </p>
+              ) : (
+                <div className="meta-diff-list">
+                  {DIFF_FIELDS.filter((field) => changed.includes(field.key)).map((field) => (
+                    <div key={field.key} className="meta-diff-row">
+                      <span className="meta-diff-label">{field.label}</span>
+                      <div className="meta-diff-values">
+                        <span className="meta-diff-pair">
+                          <span className="meta-diff-tag">Current</span>
+                          <span className="meta-old" title={initial[field.key]}>
+                            {shortValue(initial[field.key]) || '—'}
+                          </span>
+                        </span>
+                        <span className="meta-diff-pair">
+                          <span className="meta-diff-tag">New</span>
+                          <span className="meta-new" title={form[field.key]}>
+                            {shortValue(form[field.key]) || '—'}
+                          </span>
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </aside>
+
+          <div className="meta-main-col">
+            <section className="meta-panel meta-fields-panel">
+              <div className="meta-panel-head">
+                <h3>Book metadata</h3>
+                <p className="muted small">
+                  Current values for this book. Changed fields are highlighted in amber.
+                </p>
+              </div>
+
+              <div className="meta-field-grid">
+                <label className="field field-full">
+                  <span>Title</span>
+                  <input className={inputClass('title')} value={form.title}
+                    onChange={(e) => setField('title', e.target.value)} />
+                </label>
+                <label className="field">
+                  <span>Author</span>
+                  <input className={inputClass('author_name')} value={form.author_name}
+                    onChange={(e) => setField('author_name', e.target.value)} />
+                </label>
+                <label className="field">
+                  <span>Title sort</span>
+                  <input className={inputClass('sort_title')} value={form.sort_title}
+                    onChange={(e) => setField('sort_title', e.target.value)} placeholder="Title without a leading article" />
+                </label>
+                <label className="field">
+                  <span>Series</span>
+                  <input className={inputClass('series')} value={form.series}
+                    onChange={(e) => setField('series', e.target.value)} placeholder="No series" />
+                </label>
+                <label className="field">
+                  <span>Series index</span>
+                  <input className={inputClass('series_index')} value={form.series_index}
+                    onChange={(e) => setField('series_index', e.target.value)} placeholder="1" />
+                </label>
+                <label className="field">
+                  <span>Publisher</span>
+                  <input className={inputClass('publisher')} value={form.publisher}
+                    onChange={(e) => setField('publisher', e.target.value)} />
+                </label>
+                <label className="field">
+                  <span>Published</span>
+                  <input className={inputClass('release_date')} type="date" value={form.release_date}
+                    onChange={(e) => setField('release_date', e.target.value)} />
+                </label>
+                <label className="field">
+                  <span>Pages</span>
+                  <input className={inputClass('page_count')} type="number" min={1} value={form.page_count}
+                    onChange={(e) => setField('page_count', e.target.value)} placeholder="0" />
+                </label>
+                <label className="field">
+                  <span>Language</span>
+                  <input className={inputClass('language')} value={form.language}
+                    onChange={(e) => setField('language', e.target.value)} placeholder="en" list="meta-language-options" />
+                  <datalist id="meta-language-options">
+                    {['en', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'sv', 'no', 'da', 'pl', 'cs', 'ja', 'zh', 'ru'].map((code) => (
+                      <option key={code} value={code} />
+                    ))}
+                  </datalist>
+                </label>
+                <label className="field field-full">
+                  <span>Tags</span>
+                  <input className={inputClass('tags')} value={form.tags}
+                    onChange={(e) => setField('tags', e.target.value)} placeholder="fantasy, magic, adventure" />
+                  <small className="muted">Separate tags with commas.</small>
+                </label>
+                <label className="field field-full">
+                  <span>ISBN</span>
+                  <input className={inputClass('isbn')} value={form.isbn}
+                    onChange={(e) => setField('isbn', e.target.value)} placeholder="ISBN-10 or ISBN-13" />
+                </label>
+              </div>
+
+              <label className="field checkline meta-lock">
+                <input type="checkbox" checked={lockEdits} onChange={(e) => setLockEdits(e.target.checked)} />
+                <span>Protect my edits — refreshes will not overwrite them</span>
+              </label>
+
+              <button className="btn meta-download-btn" type="button" onClick={openSearch}>
+                Download metadata
+              </button>
+            </section>
+          </div>
+
+          <div className="meta-comments-col">
+            <section className="meta-panel meta-comments-panel">
+              <div className="meta-comments-head">
+                <div>
+                  <h3>Comments</h3>
+                  <p className="muted small">Shown on the book page. Markdown is supported.</p>
+                </div>
+                <div className="meta-comment-tabs" role="tablist" aria-label="Comments view">
+                  <button type="button" role="tab" aria-selected={commentTab === 'edit'}
+                    className={`meta-comment-tab${commentTab === 'edit' ? ' active' : ''}`}
+                    onClick={() => setCommentTab('edit')}>
+                    Markdown
+                  </button>
+                  <button type="button" role="tab" aria-selected={commentTab === 'preview'}
+                    className={`meta-comment-tab${commentTab === 'preview' ? ' active' : ''}`}
+                    onClick={() => setCommentTab('preview')}>
+                    Preview
+                  </button>
+                </div>
+              </div>
+
+              {commentTab === 'edit' ? (
+                <>
+                  <div className="meta-comment-toolbar" role="toolbar" aria-label="Comment formatting">
+                    <button className="meta-format-btn" type="button" title="Bold" aria-label="Bold"
+                      onClick={() => formatComment('bold')}>
+                      <strong>B</strong>
+                    </button>
+                    <button className="meta-format-btn" type="button" title="Italic" aria-label="Italic"
+                      onClick={() => formatComment('italic')}>
+                      <em>I</em>
+                    </button>
+                    <button className="meta-format-btn" type="button" title="Quote" aria-label="Quote"
+                      onClick={() => formatComment('quote')}>
+                      ❝
+                    </button>
+                    <button className="meta-format-btn" type="button" title="Link" aria-label="Insert link"
+                      onClick={() => formatComment('link')}>
+                      Link
+                    </button>
+                  </div>
+                  <textarea ref={commentRef} className={`${inputClass('overview')} meta-textarea meta-comment-box`}
+                    value={form.overview} onChange={(e) => setField('overview', e.target.value)}
+                    placeholder="Book description…" />
+                </>
+              ) : (
+                <div className="meta-comment-preview">
+                  <Markdown text={form.overview} />
+                </div>
+              )}
+            </section>
+          </div>
         </div>
-      </div>
+      )}
     </Modal>
   );
 }
