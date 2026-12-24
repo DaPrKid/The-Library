@@ -219,6 +219,9 @@ ensureColumn('books', 'language', 'language TEXT');
 // Set when a person edits a book by hand: refreshes must not undo their work.
 ensureColumn('books', 'metadata_locked', 'metadata_locked INTEGER NOT NULL DEFAULT 0');
 
+// Tags (Calibre calls them tags; some sources call them subjects or genres).
+ensureColumn('books', 'tags', 'tags TEXT');
+
 // A local copy of the jacket, so the grid is not a dozen third-party requests
 // and the shelf still renders when Open Library is slow. NULL means "not tried",
 // '' means "tried and gave up", a filename means the file is under /data/covers.

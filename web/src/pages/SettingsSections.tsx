@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, formatBytes, relativeTime, systemBackupUrl } from '../lib/api';
 import type {
-  ApiToken, BackfillState, BackupCheck, DuplicateGroup, RefreshAllState, ScanResult, SeriesGap, SeriesRepairResult,
-  Settings, SystemStatus, UserAccount,
+  ApiToken, BackfillState, BackupCheck, ConversionFile, DuplicateGroup, RefreshAllState, ScanResult, SeriesGap,
+  SeriesRepairResult, Settings, SystemStatus, UserAccount,
 } from '../lib/api';
 import { Loading, toast, useApi } from '../components/ui';
 
@@ -203,6 +203,252 @@ export function ApiKeysSettings() {
   );
 }
 
+/**
+ * Conversions & metadata: convert files across the shelf and run the two
+ * library-wide metadata jobs, with progress and recent activity in one place.
+ */
+export function ConversionSettings() {
+  const overview = useApi(() => api.conversions(), []);
+  const [backfill, setBackfill] = useState<BackfillState | null>(null);
+  const [refreshAll, setRefreshAll] = useState<RefreshAllState | null>(null);
+  const [busy, setBusy] = useState('');
+  const [converting, setConverting] = useState('');
+  const [query, setQuery] = useState('');
+  const [sourceFormat, setSourceFormat] = useState('');
+
+  // The jobs live in the database. Read them once on open so a job started
+  // before this page loaded still shows its progress.
+  useEffect(() => {
+    api.backfillState().then(setBackfill).catch(() => {});
+    api.refreshAllState().then(setRefreshAll).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!backfill?.running) return;
+    const timer = setInterval(() => {
+      api.backfillState()
+        .then((next) => {
+          setBackfill(next);
+          if (!next.running) overview.reload();
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [backfill?.running]);
+
+  useEffect(() => {
+    if (!refreshAll?.running) return;
+    const timer = setInterval(() => {
+      api.refreshAllState()
+        .then((next) => {
+          setRefreshAll(next);
+          if (!next.running) overview.reload();
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [refreshAll?.running]);
+
+  const runBackfill = async () => {
+    setBusy('backfill');
+    try {
+      setBackfill(await api.backfill());
+      toast('Rewriting metadata in every book file — progress is below', 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const cancelBackfill = async () => {
+    try {
+      setBackfill(await api.cancelBackfill());
+      toast('Stopping after the current file', 'info');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const runRefreshAll = async () => {
+    setBusy('refreshAll');
+    try {
+      const next = await api.refreshAll();
+      setRefreshAll(next);
+      toast(next.skipped || 'Refreshing every book — progress is below', next.skipped ? 'info' : 'success');
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const stopRefreshAll = async () => {
+    try {
+      setRefreshAll(await api.cancelRefreshAll());
+      toast('Stopping after the current book', 'info');
+    } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const convertFile = async (file: ConversionFile, target: string) => {
+    setConverting(`${file.fileId}-${target}`);
+    try {
+      const result = await api.convertBook(file.bookId, file.fileId, target);
+      toast(`Converted to ${result.format.toUpperCase()} — ${result.name} added`, 'success');
+      overview.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setConverting(''); }
+  };
+
+  const formats = overview.data?.formats || {};
+  const formatNames = Object.keys(formats).sort();
+  const files = (overview.data?.files || []).filter((file) => {
+    if (sourceFormat && file.format !== sourceFormat) return false;
+    const needle = query.trim().toLowerCase();
+    if (!needle) return true;
+    return `${file.title} ${file.author} ${file.name}`.toLowerCase().includes(needle);
+  });
+  const recent = overview.data?.recent || [];
+  const eventLabel = (type: string) => (type === 'converted'
+    ? 'Converted'
+    : type === 'metadataFailed' ? 'Metadata failed' : 'Metadata');
+
+  return (
+    <div className="settings-form">
+      <section className="panel">
+        <div className="panel-title">
+          <h2>Conversions</h2>
+          <p className="muted small">
+            Convert a book file to another format. The new file is added beside the original, and the original
+            stays as it is. Text and images are kept; scripts and styling are dropped. EPUB, MOBI, AZW3, PDF, FB2,
+            TXT, Markdown, HTML and CBZ files can be read without an external tool.
+          </p>
+        </div>
+        {formatNames.length > 0 && (
+          <p className="small muted">
+            Library formats: {formatNames.map((name) => `${name.toUpperCase()} (${formats[name]})`).join(' · ')}
+          </p>
+        )}
+        <div className="conversion-filters">
+          <label className="field"><span>Find a file</span>
+            <input className="input" value={query} onChange={(e) => setQuery(e.target.value)}
+              placeholder="Title, author or file name" />
+          </label>
+          <label className="field"><span>Source format</span>
+            <select className="input" value={sourceFormat} onChange={(e) => setSourceFormat(e.target.value)}>
+              <option value="">All formats</option>
+              {formatNames.map((name) => <option key={name} value={name}>{name.toUpperCase()}</option>)}
+            </select>
+          </label>
+        </div>
+        {overview.loading && !overview.data && <Loading />}
+        {overview.error && <div className="alert alert-error">{overview.error}</div>}
+        {overview.data && files.length === 0 && (
+          <p className="muted small">
+            {formatNames.length === 0
+              ? 'No book files are on the shelf yet.'
+              : (overview.data.files || []).length === 0
+                ? 'Every file on the shelf already has the formats it can be converted to.'
+                : 'No files match this filter.'}
+          </p>
+        )}
+        {files.length > 0 && (
+          <div className="table-wrap">
+            <table className="table conversion-table">
+              <thead><tr><th>Book</th><th>File</th><th>Size</th><th>Convert to</th></tr></thead>
+              <tbody>
+                {files.map((file) => (
+                  <tr key={file.fileId}>
+                    <td className="cell-title">
+                      <div className="cell-strong">{file.title}</div>
+                      <div className="muted small">{file.author}</div>
+                    </td>
+                    <td className="muted small">{file.format.toUpperCase()} · {file.name}</td>
+                    <td className="muted">{formatBytes(file.size)}</td>
+                    <td>
+                      <span className="conversion-targets">
+                        {file.targets.map((target) => (
+                          <button key={target} className="btn btn-xs btn-ghost" type="button"
+                            disabled={!!converting}
+                            onClick={() => convertFile(file, target)}>
+                            {converting === `${file.fileId}-${target}` ? 'Converting…' : target.toUpperCase()}
+                          </button>
+                        ))}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="panel">
+        <div className="panel-title">
+          <h2>Metadata</h2>
+          <p className="muted small">
+            Rewrite metadata writes the library's title, author, series, date and description into every file
+            that supports it. Refresh all metadata looks every book up again from the metadata sources. Both
+            jobs can be cancelled and continue after a container restart.
+          </p>
+        </div>
+        <div className="form-actions">
+          <button className="btn" type="button" onClick={runBackfill} disabled={!!busy || backfill?.running}>
+            {backfill?.running ? 'Rewriting metadata…' : 'Rewrite metadata in all files'}
+          </button>
+          {backfill?.running && (
+            <button className="btn btn-danger-ghost" type="button" onClick={cancelBackfill}
+              disabled={backfill.cancelRequested}>
+              {backfill.cancelRequested ? 'Stopping…' : 'Cancel'}
+            </button>
+          )}
+          <button className="btn" type="button" onClick={runRefreshAll}
+            disabled={!!busy || refreshAll?.running || backfill?.running}>
+            {refreshAll?.running ? 'Refreshing books…' : 'Refresh all metadata'}
+          </button>
+          {refreshAll?.running && (
+            <button className="btn btn-danger-ghost" type="button" onClick={stopRefreshAll}
+              disabled={refreshAll.cancelRequested}>
+              {refreshAll.cancelRequested ? 'Stopping…' : 'Cancel'}
+            </button>
+          )}
+        </div>
+        {backfill && (backfill.running || backfill.total > 0) && (
+          <p className="small muted">
+            Metadata rewrite: {backfill.done}/{backfill.total} done · {backfill.embedded} written · {backfill.failed} failed
+            {backfill.state && backfill.state !== 'running' ? ` · ${backfill.state}` : ''}
+            {backfill.lastError ? ` · ${backfill.lastError}` : ''}
+          </p>
+        )}
+        {refreshAll && (refreshAll.running || refreshAll.total > 0) && (
+          <p className="small muted">
+            Book refresh: {refreshAll.done}/{refreshAll.total} done · {refreshAll.updated} refreshed ·{' '}
+            {refreshAll.failed} failed
+            {refreshAll.state && refreshAll.state !== 'running' ? ` · ${refreshAll.state}` : ''}
+            {refreshAll.lastError ? ` · ${refreshAll.lastError}` : ''}
+          </p>
+        )}
+      </section>
+
+      <section className="panel">
+        <h2>Recent activity</h2>
+        <p className="muted small">The latest conversions and metadata jobs.</p>
+        {overview.loading && !overview.data && <Loading />}
+        {overview.data && recent.length === 0 && <p className="muted small">No conversions or metadata jobs yet.</p>}
+        {recent.length > 0 && (
+          <div className="history-list">
+            {recent.map((item) => (
+              <div key={item.id} className="history-row">
+                <span className={`history-dot history-${item.event_type}`} />
+                <div className="history-main">
+                  <div>
+                    <span className="link-strong">{eventLabel(item.event_type)}</span>{' '}
+                    <span className="muted small">{item.title}{item.message ? ` · ${item.message}` : ''}</span>
+                  </div>
+                </div>
+                <span className="muted small">{relativeTime(item.created_at)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
 export function MaintenanceSettings() {
   const settings = useApi(() => api.settings(), []);
   const status = useApi(() => api.systemStatus(), []);
@@ -216,8 +462,6 @@ export function MaintenanceSettings() {
   const [busy, setBusy] = useState('');
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [createMissing, setCreateMissing] = useState(true);
-  const [backfill, setBackfill] = useState<BackfillState | null>(null);
-  const [refreshAll, setRefreshAll] = useState<RefreshAllState | null>(null);
   const [seriesResult, setSeriesResult] = useState<SeriesRepairResult | null>(null);
   const [token, setToken] = useState('');
   const [backupForm, setBackupForm] = useState({ backupFolder: '', backupKeep: '7', backupIntervalHours: '24' });
@@ -232,39 +476,8 @@ export function MaintenanceSettings() {
     });
   }, [settings.data]);
 
-  // Poll only while a backfill is actually running, and stop when it is done or
-  // cancelled — the state lives in the database, so a restart does not confuse it.
-  useEffect(() => {
-    if (!backfill?.running) return;
-    const timer = setInterval(() => {
-      api.backfillState()
-        .then((next) => {
-          setBackfill(next);
-          if (!next.running) { status.reload(); backups.reload(); }
-        })
-        .catch(() => {});
-    }, 1500);
-    return () => clearInterval(timer);
-  }, [backfill?.running]);
-
-  // Same pattern as the backfill: the job lives in the database, so polling only
-  // while it runs is enough to show progress across a page reload.
-  useEffect(() => {
-    if (!refreshAll?.running) return;
-    const timer = setInterval(() => {
-      api.refreshAllState()
-        .then((next) => {
-          setRefreshAll(next);
-          if (!next.running) status.reload();
-        })
-        .catch(() => {});
-    }, 1500);
-    return () => clearInterval(timer);
-  }, [refreshAll?.running]);
-
   if (settings.loading && !settings.data) return <Loading />;
   const info: SystemStatus | null = status.data;
-  const progress = backfill ?? info?.backfill ?? null;
 
   const checkPaths = async () => {
     const targets = [settings.data?.rootFolder, settings.data?.downloadsFolder]
@@ -298,39 +511,6 @@ export function MaintenanceSettings() {
       status.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
     finally { setBusy(''); }
-  };
-
-  const runBackfill = async () => {
-    setBusy('backfill');
-    try {
-      setBackfill(await api.backfill());
-      toast('Rewriting metadata for every EPUB — progress is below', 'success');
-    } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setBusy(''); }
-  };
-
-  const cancelBackfill = async () => {
-    try {
-      setBackfill(await api.cancelBackfill());
-      toast('Stopping after the current file', 'info');
-    } catch (err) { toast((err as Error).message, 'error'); }
-  };
-
-  const runRefreshAll = async () => {
-    setBusy('refreshAll');
-    try {
-      const next = await api.refreshAll();
-      setRefreshAll(next);
-      toast(next.skipped || 'Refreshing every book — progress is below', next.skipped ? 'info' : 'success');
-    } catch (err) { toast((err as Error).message, 'error'); }
-    finally { setBusy(''); }
-  };
-
-  const stopRefreshAll = async () => {
-    try {
-      setRefreshAll(await api.cancelRefreshAll());
-      toast('Stopping after the current book', 'info');
-    } catch (err) { toast((err as Error).message, 'error'); }
   };
 
   const repairSeries = async () => {
@@ -490,7 +670,8 @@ export function MaintenanceSettings() {
         <h2>Library files</h2>
         <p className="muted small">
           Scan adopts books that are already in the library folder, and can create unmonitored rows for files it has
-          never seen. Rename applies the naming template to every file on the shelf.
+          never seen. Rename applies the naming template to every file on the shelf. Metadata rewrite and refresh
+          are in Conversions &amp; metadata.
         </p>
         <label className="field checkline">
           <input type="checkbox" checked={createMissing} onChange={(e) => setCreateMissing(e.target.checked)} />
@@ -503,26 +684,7 @@ export function MaintenanceSettings() {
           <button className="btn" type="button" onClick={runOrganise} disabled={!!busy}>
             {busy === 'organise' ? 'Renaming…' : 'Rename all files'}
           </button>
-          <button className="btn" type="button" onClick={runBackfill} disabled={!!busy || progress?.running}>
-            {progress?.running ? 'Rewriting metadata…' : 'Rewrite metadata in all EPUBs'}
-          </button>
-          {progress?.running && (
-            <button className="btn btn-danger-ghost" type="button" onClick={cancelBackfill}
-              disabled={progress.cancelRequested}>
-              {progress.cancelRequested ? 'Stopping…' : 'Cancel'}
-            </button>
-          )}
-          <button className="btn" type="button" onClick={runRefreshAll}
-            disabled={!!busy || refreshAll?.running || progress?.running}>
-            {refreshAll?.running ? 'Refreshing books…' : 'Refresh all metadata'}
-          </button>
-          {refreshAll?.running && (
-            <button className="btn btn-danger-ghost" type="button" onClick={stopRefreshAll}
-              disabled={refreshAll.cancelRequested}>
-              {refreshAll.cancelRequested ? 'Stopping…' : 'Cancel'}
-            </button>
-          )}
-          <button className="btn" type="button" onClick={repairSeries} disabled={!!busy || refreshAll?.running}
+          <button className="btn" type="button" onClick={repairSeries} disabled={!!busy}
             title="Ask about every author that still has a book without a series">
             {busy === 'series' ? 'Finding series…' : 'Find series'}
           </button>
@@ -531,21 +693,6 @@ export function MaintenanceSettings() {
           <p className="small">
             Scanned {scan.scanned} file{scan.scanned === 1 ? '' : 's'}: {scan.adopted} adopted, {scan.created} new,{' '}
             {scan.skipped} already known, {scan.unmatched.length} unmatched.
-          </p>
-        )}
-        {progress && (progress.running || progress.total > 0) && (
-          <p className="small muted">
-            Metadata: {progress.done}/{progress.total} done · {progress.embedded} written · {progress.failed} failed
-            {progress.state && progress.state !== 'running' ? ` · ${progress.state}` : ''}
-            {progress.lastError ? ` · ${progress.lastError}` : ''}
-          </p>
-        )}
-        {refreshAll && (refreshAll.running || refreshAll.total > 0) && (
-          <p className="small muted">
-            Book refresh: {refreshAll.done}/{refreshAll.total} done · {refreshAll.updated} refreshed ·{' '}
-            {refreshAll.failed} failed
-            {refreshAll.state && refreshAll.state !== 'running' ? ` · ${refreshAll.state}` : ''}
-            {refreshAll.lastError ? ` · ${refreshAll.lastError}` : ''}
           </p>
         )}
         {seriesResult && (

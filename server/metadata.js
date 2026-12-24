@@ -86,18 +86,23 @@ function findsQuery(query, results) {
   });
 }
 
-async function searchOpenLibrary(query) {
-  const url = `${OPEN_LIBRARY}/search.json?q=${encodeURIComponent(query)}&limit=15&fields=key,title,author_name,author_key,first_publish_year,cover_i,subject,edition_count`;
+/** Open Library search on its own, with subjects as tags, for the metadata editor. */
+export async function searchOpenLibraryBooks(query, { limit = 15 } = {}) {
+  const url = `${OPEN_LIBRARY}/search.json?q=${encodeURIComponent(query)}&limit=${limit}&fields=key,title,author_name,author_key,first_publish_year,cover_i,subject,edition_count`;
   const data = await fetchJson(url);
   return (data.docs || []).map((d) => ({
     foreignId: (d.key || '').replace(/^\/works\//, ''),
     title: clean(d.title),
     authorKey: d.author_key?.[0] || '',
-    authorName: clean(d.author_name?.[0] || ''),      releaseDate: d.first_publish_year ? `${d.first_publish_year}-01-01` : null,
+    authorName: clean(d.author_name?.[0] || ''),
+    releaseDate: d.first_publish_year ? `${d.first_publish_year}-01-01` : null,
     coverUrl: d.cover_i ? `${COVERS}/b/id/${d.cover_i}-L.jpg` : '',
     overview: '',
+    tags: (Array.isArray(d.subject) ? d.subject : []).map(clean).filter(Boolean).slice(0, 20),
   })).filter((b) => b.foreignId && b.title);
 }
+
+const searchOpenLibrary = (query) => searchOpenLibraryBooks(query);
 
 export async function searchBooks(query) {
   if (hardcoverEnabled()) {

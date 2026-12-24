@@ -7,7 +7,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { all, getSettings } from './db.js';
 
-export const BOOK_EXTENSIONS = ['.epub', '.mobi', '.azw3', '.pdf', '.cbz'];
+export const BOOK_EXTENSIONS = ['.epub', '.mobi', '.azw3', '.pdf', '.cbz', '.fb2'];
 // Audiobooks are a folder of tracks as often as a single file, so every track
 // format counts as a book file; the importer decides what to do with the set.
 export const AUDIO_EXTENSIONS = ['.mp3', '.m4b', '.m4a', '.flac', '.ogg', '.opus'];

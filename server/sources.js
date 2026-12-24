@@ -170,6 +170,45 @@ export async function googleBookInfo(title, authorName = '') {
 }
 
 /**
+ * Google Books search with every field the metadata editor can copy: title,
+ * authors, publisher, pages, ISBN, language, categories as tags and a cover.
+ * Empty without a key, like the other Google calls.
+ */
+export async function searchGoogleBooksVolumes(query, { max = 8 } = {}) {
+  const apiKey = googleBooksApiKey();
+  const q = clean(query);
+  if (!apiKey || !q) return [];
+  const limit = Math.min(Math.max(Number(max) || 8, 1), 20);
+  const url = `${GOOGLE_BOOKS}?q=${encodeURIComponent(q)}&maxResults=${limit}&key=${encodeURIComponent(apiKey)}`;
+  const data = await getJson(url).catch(() => null);
+  const items = Array.isArray(data?.items) ? data.items : [];
+  return items.map((item) => {
+    const info = item?.volumeInfo || {};
+    const title = clean(info.title);
+    if (!title) return null;
+    const identifiers = Array.isArray(info.industryIdentifiers) ? info.industryIdentifiers : [];
+    const isbn = clean(
+      identifiers.find((row) => row?.type === 'ISBN_13')?.identifier
+      || identifiers.find((row) => row?.type === 'ISBN_10')?.identifier
+      || ''
+    );
+    return {
+      foreignId: `${GOOGLE_BOOK_ID_PREFIX}${item.id || title.toLowerCase().replace(/\s+/g, '-')}`,
+      title,
+      authorName: (Array.isArray(info.authors) ? info.authors : []).map(clean).filter(Boolean).join(', '),
+      publishedDate: clean(info.publishedDate || ''),
+      overview: clean(info.description || ''),
+      coverUrl: (info.imageLinks?.thumbnail || info.imageLinks?.smallThumbnail || '').replace(/^http:/, 'https:'),
+      publisher: clean(info.publisher || ''),
+      pageCount: Number(info.pageCount) || null,
+      isbn,
+      language: clean(info.language || '').slice(0, 2).toLowerCase(),
+      tags: (Array.isArray(info.categories) ? info.categories : []).map(clean).filter(Boolean).slice(0, 12),
+    };
+  }).filter(Boolean);
+}
+
+/**
  * The author's bibliography from Google Books, for the titles Open Library does
  * not hold. Google answers 40 editions per page, so the pages are walked and one
  * title is kept once. Empty without a key, like the other Google calls.

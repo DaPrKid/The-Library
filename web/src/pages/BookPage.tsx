@@ -4,6 +4,7 @@ import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
 import type { Book, BookFile, MatchCandidate } from '../lib/api';
 import { Cover, Loading, Markdown, Modal, StatusBadge, Toggle, toast, useApi, useAutoRefresh } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
+import { MetadataEditor } from '../components/MetadataEditor';
 
 export default function BookPage() {
   const { id } = useParams();
@@ -13,6 +14,7 @@ export default function BookPage() {
   // the status, series and file appear without a manual refresh.
   useAutoRefresh(reload, 20_000);
   const [searching, setSearching] = useState(false);
+  const [editingMetadata, setEditingMetadata] = useState(false);
   const [matching, setMatching] = useState(false);
   const [busy, setBusy] = useState(false);
   const [filling, setFilling] = useState(false);
@@ -145,6 +147,7 @@ export default function BookPage() {
             <p className="muted small">Filling in the description, cover and series — this page updates itself.</p>
           )}
           <div className="book-detail-actions">
+            <button className="btn btn-sm btn-primary" onClick={() => setEditingMetadata(true)}>Edit metadata</button>
             <button className="btn btn-sm" onClick={() => setSearching(true)}>Search releases</button>
             <button className="btn btn-sm btn-ghost" onClick={() => setMatching(true)}>Fix match</button>
             <button className="btn btn-sm btn-ghost" onClick={fetchDetails} disabled={busy}>Refresh</button>
@@ -187,6 +190,7 @@ export default function BookPage() {
             {data.page_count ? <div><dt>Pages</dt><dd>{data.page_count}</dd></div> : null}
             {data.isbn && <div><dt>ISBN</dt><dd>{data.isbn}</dd></div>}
             {data.language && <div><dt>Language</dt><dd>{data.language}</dd></div>}
+            {data.tags && data.tags.length > 0 && <div><dt>Tags</dt><dd>{data.tags.join(', ')}</dd></div>}
             <div><dt>Monitored</dt><dd>{data.monitored ? 'Yes' : 'No'}</dd></div>
             {data.file && <div><dt>Format</dt><dd>{(data.file.format || '').toUpperCase() || '—'}</dd></div>}
             {data.file && <div><dt>Size</dt><dd>{formatBytes(data.file.size)}</dd></div>}
@@ -203,6 +207,10 @@ export default function BookPage() {
       {searching && (
         <ReleaseSearch bookId={data.id} bookTitle={data.title}
           onClose={() => { setSearching(false); reload(); }} />
+      )}
+      {editingMetadata && (
+        <MetadataEditor book={data} onClose={() => setEditingMetadata(false)}
+          onSaved={() => { setEditingMetadata(false); reload(); }} />
       )}
       {matching && <MatchModal book={data} onClose={() => setMatching(false)} onMatched={reload} />}
     </div>
@@ -394,7 +402,9 @@ function SeriesPanel({ book }: { book: Book }) {
 function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) {
   const profiles = useApi(() => api.qualityProfiles(), []);
   const releaseProfiles = useApi(() => api.releaseProfiles(), []);
+  const convertOptions = useApi(() => api.convertTargets(book.id), [book.id]);
   const files = book.files && book.files.length ? book.files : (book.file ? [book.file] : []);
+  const [converting, setConverting] = useState('');
 
   const save = async (patch: Record<string, unknown>) => {
     try {
@@ -414,22 +424,49 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
     } catch (err) { toast((err as Error).message, 'error'); }
   };
 
+  const convertFile = async (file: BookFile, format: string) => {
+    if (!file.id) return;
+    setConverting(`${file.id}-${format}`);
+    try {
+      const result = await api.convertBook(book.id, file.id, format);
+      toast(`Converted to ${result.format.toUpperCase()} — ${result.name} added`, 'success');
+      convertOptions.reload();
+      onChanged();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setConverting(''); }
+  };
+
   return (
     <section className="panel">
       <h2>Files</h2>
       {files.length === 0 && <p className="muted small">No file on the shelf yet.</p>}
       <div className="detail-list">
-        {files.map((file, index) => (
-          <div key={file.id ?? `${file.path}-${index}`}>
-            <dt>{(file.format || '').toUpperCase()} · {formatBytes(file.size)}</dt>
-            <dd className="file-actions">
-              <a className="btn btn-xs" href={bookFileUrl(book.id, file.id)}>Download</a>
-              <button className="btn btn-xs btn-danger-ghost" type="button" onClick={() => removeFile(file)}>
-                Delete
-              </button>
-            </dd>
-          </div>
-        ))}
+        {files.map((file, index) => {
+          const targets = (convertOptions.data || []).find((option) => option.fileId === file.id)?.targets || [];
+          return (
+            <div key={file.id ?? `${file.path}-${index}`}>
+              <dt>{(file.format || '').toUpperCase()} · {formatBytes(file.size)}</dt>
+              <dd className="file-actions">
+                <a className="btn btn-xs" href={bookFileUrl(book.id, file.id)}>Download</a>
+                <button className="btn btn-xs btn-danger-ghost" type="button" onClick={() => removeFile(file)}>
+                  Delete
+                </button>
+                {targets.length > 0 && (
+                  <span className="convert-actions">
+                    <span className="muted small">Convert to</span>
+                    {targets.map((target) => (
+                      <button key={target} className="btn btn-xs btn-ghost" type="button"
+                        disabled={!!converting}
+                        onClick={() => convertFile(file, target)}>
+                        {converting === `${file.id}-${target}` ? 'Converting…' : target.toUpperCase()}
+                      </button>
+                    ))}
+                  </span>
+                )}
+              </dd>
+            </div>
+          );
+        })}
       </div>
 
       <h2 className="section-title">Book settings</h2>

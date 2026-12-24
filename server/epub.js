@@ -20,18 +20,18 @@ const decoder = new TextDecoder('utf-8');
 const encoder = new TextEncoder();
 
 /** OPF documents are usually UTF-8, occasionally UTF-16; both are handled. */
-function decodeText(bytes) {
+export function decodeText(bytes) {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
   return decoder.decode(bytes);
 }
 
-function packagePath(files) {
+export function packagePath(files) {
   const container = files['META-INF/container.xml'];
   if (!container) throw new Error('not an EPUB (no META-INF/container.xml)');
-  const match = /<rootfile[^>]*full-path="([^"]+)"/i.exec(decodeText(container));
+  const match = /<rootfile[^>]*full-path=(?:"([^"]+)"|'([^']+)')/i.exec(decodeText(container));
   if (!match) throw new Error('not an EPUB (container has no rootfile)');
-  const opf = match[1];
+  const opf = match[1] ?? match[2];
   if (!files[opf]) throw new Error(`package document ${opf} is missing`);
   return opf;
 }
@@ -88,6 +88,9 @@ function stripFields(metadata, meta = {}) {
       /<meta\b[^>]*schema:numberOfPages[^>]*>[\s\S]*?<\/meta>/gi
     );
   }
+  if (meta.tags) {
+    drop.push(/<dc:subject\b[^>]*\/>/gi, /<dc:subject\b[^>]*>[\s\S]*?<\/dc:subject>/gi);
+  }
   return drop.reduce((text, pattern) => text.replace(pattern, ''), metadata);
 }
 
@@ -136,6 +139,8 @@ export function writeEpubMetadata(filePath, meta = {}, cover = null) {
 
   const fields = [];
   const parts = [];
+  const subjectTags = (Array.isArray(meta.tags) ? meta.tags : String(meta.tags || '').split(','))
+    .map((tag) => String(tag).trim()).filter(Boolean);
   if (meta.title) {
     parts.push(`<dc:title>${escapeXml(meta.title)}</dc:title>`);
     fields.push('title');
@@ -186,6 +191,10 @@ export function writeEpubMetadata(filePath, meta = {}, cover = null) {
     }
     fields.push('series');
   }
+  for (const subject of subjectTags) {
+    parts.push(`<dc:subject>${escapeXml(subject)}</dc:subject>`);
+  }
+  if (subjectTags.length) fields.push('tags');
 
   // Keep existing identifiers (ISBN etc.); mint a stable one only when absent so
   // the book still has an identity after the rewrite.

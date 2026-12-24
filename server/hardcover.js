@@ -592,6 +592,71 @@ export async function hardcoverBookIdsByIsbn(isbns, { batchSize = 100 } = {}) {
   return result;
 }
 
+const EDITIONS_BY_ASIN_QUERY = `
+  query ShelfarrEditionsByAsin($asins: [String!]!) {
+    editions(where: { asin: { _in: $asins } }, limit: 20) {
+      book_id
+      asin
+    }
+  }
+`;
+
+const cleanAsin = (value) => String(value || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+
+/** Map ASIN values to their Hardcover book (work) id. */
+export async function hardcoverBookIdsByAsin(asins) {
+  const cleaned = [...new Set((Array.isArray(asins) ? asins : [asins])
+    .map(cleanAsin).filter((value) => value.length === 10))];
+  const result = new Map();
+  if (!cleaned.length || !hardcoverEnabled()) return result;
+  const data = await graphql(EDITIONS_BY_ASIN_QUERY, { asins: cleaned });
+  for (const row of (Array.isArray(data?.editions) ? data.editions : [])) {
+    const bookId = positiveId(row?.book_id);
+    if (!bookId) continue;
+    const workId = `${HARDCOVER_ID_PREFIX}${bookId}`;
+    const key = cleanAsin(row?.asin);
+    if (key && !result.has(key)) result.set(key, workId);
+  }
+  return result;
+}
+
+// Hardcover's platform catalogue numbers Goodreads as 1 (see the official SDK Platform enum).
+const GOODREADS_PLATFORM_ID = 1;
+const BOOK_MAPPINGS_QUERY = `
+  query ShelfarrBookMappings($platformId: Int!, $externalIds: [String!]!) {
+    book_mappings(
+      where: {
+        platform_id: { _eq: $platformId }
+        external_id: { _in: $externalIds }
+        book: { book_status_id: { _eq: 1 } }
+      }
+      order_by: { id: asc }
+    ) {
+      book_id
+      external_id
+    }
+  }
+`;
+
+/** Map external book ids (Goodreads by default) to their Hardcover book (work) id. */
+export async function hardcoverBookIdsByExternalId(ids, { platformId = GOODREADS_PLATFORM_ID } = {}) {
+  const cleaned = [...new Set((Array.isArray(ids) ? ids : [ids])
+    .map((value) => String(value ?? '').trim()).filter((value) => /^\d+$/.test(value)))].slice(0, 100);
+  const result = new Map();
+  if (!cleaned.length || !hardcoverEnabled()) return result;
+  const data = await graphql(BOOK_MAPPINGS_QUERY, { platformId, externalIds: cleaned });
+  for (const row of (Array.isArray(data?.book_mappings) ? data.book_mappings : [])) {
+    const bookId = positiveId(row?.book_id);
+    const externalId = String(row?.external_id ?? '').trim();
+    if (!bookId || !externalId) continue;
+    if (!result.has(externalId)) result.set(externalId, `${HARDCOVER_ID_PREFIX}${bookId}`);
+  }
+  return result;
+}
+
+/** Map Goodreads book ids to their Hardcover book (work) id. */
+export const hardcoverBookIdsByGoodreads = (ids) => hardcoverBookIdsByExternalId(ids);
+
 const BOOKS_QUERY = `
   query ShelfarrBooks($ids: [Int!]!) {
     books(where: { id: { _in: $ids } }) {

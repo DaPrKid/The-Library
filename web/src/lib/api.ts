@@ -41,6 +41,7 @@ export interface Book {
   author_id: number;
   author_name: string;
   title: string;
+  sort_title?: string;
   release_date: string | null;
   overview?: string;
   cover_url?: string;
@@ -53,6 +54,7 @@ export interface Book {
   page_count?: number | null;
   isbn?: string | null;
   language?: string | null;
+  tags?: string[];
   metadata_locked?: number | boolean;
   monitored: boolean;
   status: 'wanted' | 'downloading' | 'available' | 'missing';
@@ -435,6 +437,73 @@ export interface OrganizeResult {
   to: string;
 }
 
+export interface ConversionFile {
+  bookId: number;
+  fileId: number;
+  title: string;
+  author: string;
+  format: string;
+  name: string;
+  size: number;
+  targets: string[];
+}
+
+export interface ConversionOverview {
+  formats: Record<string, number>;
+  files: ConversionFile[];
+  /** Recent conversions and metadata jobs from the history. */
+  recent: HistoryItem[];
+}
+
+/** One metadata source the editor can search, and whether it has its key. */
+export interface MetadataSourceInfo {
+  id: string;
+  label: string;
+  enabled: boolean;
+  hint: string;
+  /** Identifier kinds this source can search: isbn10, isbn13, asin, goodreads. */
+  identifiers?: string[];
+}
+
+/** The identifier the server recognised in the editor search box. */
+export interface MetadataIdentifier {
+  type: 'isbn10' | 'isbn13' | 'asin' | 'goodreads';
+  value: string;
+  label: string;
+}
+
+/** One candidate book returned by a metadata source, with every field. */
+export interface MetadataCandidate {
+  source: string;
+  sourceLabel: string;
+  foreignId: string;
+  title: string;
+  authorName: string;
+  authorKey?: string;
+  releaseDate: string | null;
+  coverUrl: string;
+  overview: string;
+  series: string;
+  seriesIndex: string;
+  publisher: string;
+  pageCount: number | null;
+  isbn: string;
+  language: string;
+  tags: string[];
+  current?: boolean;
+}
+
+export interface MetadataSearchResponse {
+  query: string;
+  identifier?: MetadataIdentifier | null;
+  terms?: { title: string; author: string; isbn: string; asin: string; goodreadsId: string };
+  sources: MetadataSourceInfo[];
+  /** Enabled sources that cannot use this identifier, so they were not called. */
+  skipped?: { source: string; label: string; reason: string }[];
+  results: MetadataCandidate[];
+  errors: { source: string; label: string; error: string }[];
+}
+
 export interface BackfillState {
   running: boolean;
   state?: 'idle' | 'running' | 'done' | 'cancelled' | 'failed';
@@ -663,6 +732,12 @@ export const api = {
   refreshBook: (id: number) => request<Book>(`/books/${id}/refresh`, { method: 'POST' }),
   deleteBookFile: (id: number, fileId?: number) =>
     request<{ ok: boolean }>(`/books/${id}/file${fileId ? `?fileId=${fileId}` : ''}`, { method: 'DELETE' }),
+  convertTargets: (id: number) =>
+    request<{ fileId: number; format: string; targets: string[] }[]>(`/books/${id}/convert`),
+  convertBook: (id: number, fileId: number, format: string) =>
+    request<{ ok: boolean; from: string; format: string; fileId: number; path: string; size: number; name: string }>(
+      `/books/${id}/convert`, { method: 'POST', body: JSON.stringify({ fileId, format }) }
+    ),
   deleteBook: (id: number, deleteFiles = false) =>
     request<{ ok: boolean }>(`/books/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
   releases: (id: number, q?: string) =>
@@ -695,6 +770,7 @@ export const api = {
     ),
   scanLibrary: (createMissing = false) =>
     request<ScanResult>('/library/scan', { method: 'POST', body: JSON.stringify({ createMissing }) }),
+  conversions: () => request<ConversionOverview>('/library/conversions'),
   backfill: () => request<BackfillState>('/library/backfill', { method: 'POST' }),
   backfillState: () => request<BackfillState>('/library/backfill'),
   cancelBackfill: () => request<BackfillState>('/library/backfill/cancel', { method: 'POST' }),
@@ -710,6 +786,21 @@ export const api = {
     ),
   matchCandidates: (id: number, q?: string) =>
     request<MatchCandidate[]>(`/books/${id}/matches${qs({ q }) }`),
+  /** Calibre-style metadata lookup across the selected sources. Makes no changes. */
+  searchBookMetadata: (id: number, params: {
+    title?: string; author?: string; identifier?: string; isbn?: string;
+    asin?: string; goodreads_id?: string; q?: string; sources?: string[];
+  } = {}) =>
+    request<MetadataSearchResponse>(`/books/${id}/metadata-search${qs({
+      title: params.title,
+      author: params.author,
+      identifier: params.identifier,
+      isbn: params.isbn,
+      asin: params.asin,
+      goodreads_id: params.goodreads_id,
+      q: params.q,
+      source: params.sources?.length ? params.sources.join(',') : undefined,
+    })}`),
   matchBook: (id: number, foreignId: string) =>
     request<Book>(`/books/${id}/match`, { method: 'POST', body: JSON.stringify({ foreignId }) }),
   backups: () => request<BackupReport>('/system/backups'),

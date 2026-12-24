@@ -85,6 +85,42 @@ test('an empty title is refused', async () => {
   assert.equal(status, 400);
 });
 
+test('the metadata editor saves tags, sort title and a new author', async () => {
+  const updated = await call(`/api/books/${bookId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ tags: ['fantasy', 'Magic', 'fantasy'], sort_title: 'long earth, the', metadata_locked: true }),
+  });
+  assert.equal(updated.status, 200);
+  assert.deepEqual(updated.body.tags, ['fantasy', 'Magic']);
+  assert.equal(updated.body.sort_title, 'long earth, the');
+
+  const authorId = get('SELECT author_id FROM books WHERE id = ?', bookId).author_id;
+  const tempBookId = Number(run(
+    'INSERT INTO books(author_id, foreign_id, title, sort_title, added_at) VALUES(?,?,?,?,?)',
+    authorId, 'OL-TEMP-AUTHOR', 'Temp Author Book', 'temp author book', now()
+  ).lastInsertRowid);
+  const moved = await call(`/api/books/${tempBookId}`, {
+    method: 'PUT', body: JSON.stringify({ author_name: 'Ursula K. Le Guin' }),
+  });
+  assert.equal(moved.status, 200);
+  assert.equal(moved.body.author_name, 'Ursula K. Le Guin');
+  assert.ok(moved.body.author_id !== authorId, 'a new author row is made');
+  run('DELETE FROM books WHERE id = ?', tempBookId);
+  run('DELETE FROM authors WHERE name = ?', 'Ursula K. Le Guin');
+
+  const search = await call(`/api/books/${bookId}/metadata-search`);
+  assert.equal(search.status, 200);
+  assert.ok(Array.isArray(search.body.sources));
+  assert.ok(search.body.sources.some((source) => source.id === 'openlibrary' && source.enabled));
+  assert.deepEqual(search.body.results, []);
+
+  const byGoodreads = await call(`/api/books/${bookId}/metadata-search?identifier=6383507&source=google`);
+  assert.equal(byGoodreads.status, 200);
+  assert.equal(byGoodreads.body.query, 'goodreads:6383507');
+  assert.equal(byGoodreads.body.identifier?.type, 'goodreads');
+  assert.deepEqual(byGoodreads.body.results, []);
+});
+
 test('settings hide the SMTP password and no longer offer grabDelay', async () => {
   const { body } = await call('/api/settings');
   assert.equal(Object.hasOwn(body, 'grabDelay'), false);

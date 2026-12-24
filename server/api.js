@@ -37,6 +37,8 @@ import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './
 import { grabRelease } from './grab.js';
 import { runAutoSearch, automationState } from './autosearch.js';
 import { embedBookMetadata } from './embed.js';
+import { convertBookFile, conversionTargets, conversionOverview } from './convert.js';
+import { searchBookMetadata, splitTags, normalizeTags } from './metaedit.js';
 import { listBlocked, blockRelease, unblock } from './blocklist.js';
 import {
   scanLibrary, organizeBook, organizeAll, startBackfill, backfillStatus, cancelBackfill,
@@ -103,6 +105,7 @@ function bookRow(book) {
   // format on the shelf, which is what an upgraded library actually holds.
   return {
     ...book,
+    tags: splitTags(book.tags),
     monitored: !!book.monitored,
     // The UI shows the local copy when there is one; the remote URL stays on the
     // row as `cover_source_url` so editing never saves the proxy path.
@@ -136,6 +139,7 @@ function booksWithFiles(rows) {
     const list = byBook.get(book.id) || [];
     return {
       ...book,
+      tags: splitTags(book.tags),
       monitored: !!book.monitored,
       cover_source_url: book.cover_url || '',
       cover_url: coverUrlFor(book),
@@ -568,6 +572,29 @@ api.put('/books/:id', adminOnly, wrap(async (req, res) => {
     changes.title = title;
     changes.sort_title = sortTitleOf(title);
   }
+  if (body.sort_title !== undefined) {
+    const sortTitle = text(body.sort_title);
+    if (sortTitle) changes.sort_title = sortTitle;
+  }
+  // The author is a row of its own, so a new name finds or makes one first.
+  const requestedAuthor = body.author_name !== undefined
+    ? text(body.author_name)
+    : (body.authorName !== undefined ? text(body.authorName) : undefined);
+  if (requestedAuthor !== undefined) {
+    if (!requestedAuthor) return res.status(400).json({ error: 'Author cannot be empty' });
+    const currentAuthor = get('SELECT name FROM authors WHERE id = ?', book.author_id);
+    if (!currentAuthor || currentAuthor.name !== requestedAuthor) {
+      let author = get('SELECT id FROM authors WHERE name = ? COLLATE NOCASE', requestedAuthor);
+      if (!author) {
+        const info = run(
+          'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
+          `local-${Date.now()}-${Math.floor(Math.random() * 10000)}`, requestedAuthor, sortName(requestedAuthor), '', '', 0, '', now()
+        );
+        author = { id: Number(info.lastInsertRowid) };
+      }
+      changes.author_id = author.id;
+    }
+  }
   if (body.series !== undefined) changes.series = text(body.series);
   if (body.series_index !== undefined) changes.series_index = text(body.series_index);
   if (body.release_date !== undefined) changes.release_date = normalizeDate(text(body.release_date));
@@ -582,6 +609,10 @@ api.put('/books/:id', adminOnly, wrap(async (req, res) => {
   if (body.publisher !== undefined) changes.publisher = text(body.publisher);
   if (body.language !== undefined) changes.language = text(body.language);
   if (body.isbn !== undefined) changes.isbn = text(body.isbn);
+  if (body.tags !== undefined) {
+    const tags = normalizeTags(body.tags);
+    changes.tags = tags.length ? tags.join(', ') : null;
+  }
   if (body.page_count !== undefined) {
     const pages = Number(body.page_count);
     changes.page_count = Number.isFinite(pages) && pages > 0 ? Math.round(pages) : null;
@@ -600,6 +631,24 @@ api.put('/books/:id', adminOnly, wrap(async (req, res) => {
     fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
   }
   res.json(bookRow(fresh));
+}));
+
+/**
+ * Calibre-style metadata search for the editor: every configured source can be
+ * asked by title, author, ISBN or free text. Nothing is saved here.
+ */
+api.get('/books/:id/metadata-search', adminOnly, wrap(async (req, res) => {
+  const book = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+  const sources = req.query.source
+    ? String(req.query.source).split(',').map((value) => value.trim()).filter(Boolean)
+    : null;
+  res.json(await searchBookMetadata(book, {
+    title: req.query.title, author: req.query.author,
+    identifier: req.query.identifier, isbn: req.query.isbn,
+    asin: req.query.asin, goodreads_id: req.query.goodreads_id ?? req.query.goodreads,
+    q: req.query.q, sources,
+  }));
 }));
 
 /** Monitor or unmonitor a whole series without one request per book. */
@@ -1328,7 +1377,34 @@ api.post('/books/:id/organize', adminOnly, wrap(async (req, res) => {
   res.json(await organizeBook(Number(req.params.id)));
 }));
 
-/** Rewrites embedded metadata for every EPUB already on the shelf. */
+/** Which files of this book can be converted, and to which formats. */
+api.get('/books/:id/convert', wrap(async (req, res) => {
+  const book = get('SELECT id FROM books WHERE id = ?', Number(req.params.id));
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+  const files = all('SELECT * FROM book_files WHERE book_id = ? ORDER BY id ASC', book.id);
+  const present = new Set(files.map((file) => String(file.format || path.extname(file.path).slice(1)).toLowerCase()));
+  res.json(files.map((file) => ({
+    fileId: file.id,
+    format: file.format,
+    targets: conversionTargets(file.format || path.extname(file.path).slice(1)).filter((target) => !present.has(target)),
+  })));
+}));
+
+/** Converts one file of a book into another format and adds it beside the original. */
+api.post('/books/:id/convert', adminOnly, wrap(async (req, res) => {
+  const result = await convertBookFile(Number(req.params.id), {
+    fileId: req.body?.fileId === undefined || req.body?.fileId === null ? null : Number(req.body.fileId),
+    target: String(req.body?.format || ''),
+  });
+  res.json(result);
+}));
+
+/** Files that can still be converted, format counts and recent conversion and metadata activity. */
+api.get('/library/conversions', (_req, res) => {
+  res.json(conversionOverview());
+});
+
+/** Rewrites embedded metadata for every supported book file on the shelf. */
 api.post('/library/backfill', adminOnly, wrap(async (_req, res) => {
   res.json(startBackfill());
 }));

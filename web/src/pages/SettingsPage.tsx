@@ -5,10 +5,10 @@ import type {
   PathMapping, QualityProfile, RootFolder, Settings,
 } from '../lib/api';
 import { Loading, Modal, Toggle, toast, useApi } from '../components/ui';
-import { ApiKeysSettings, MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
+import { ApiKeysSettings, ConversionSettings, MaintenanceSettings, NotificationSettings, UserSettings } from './SettingsSections';
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<'general' | 'maintenance' | 'notifications' | 'indexers' | 'clients' | 'users'>('general');
+  const [tab, setTab] = useState<'general' | 'conversions' | 'maintenance' | 'notifications' | 'indexers' | 'clients' | 'users'>('general');
   const me = useApi(() => api.me(), []);
 
   if (me.data && me.data.user.role !== 'admin') {
@@ -38,6 +38,7 @@ export default function SettingsPage() {
 
       <div className="tabs">
         <button className={tab === 'general' ? 'tab active' : 'tab'} onClick={() => setTab('general')}>General</button>
+        <button className={tab === 'conversions' ? 'tab active' : 'tab'} onClick={() => setTab('conversions')}>Conversions &amp; metadata</button>
         <button className={tab === 'maintenance' ? 'tab active' : 'tab'} onClick={() => setTab('maintenance')}>Maintenance</button>
         <button className={tab === 'notifications' ? 'tab active' : 'tab'} onClick={() => setTab('notifications')}>Notifications</button>
         <button className={tab === 'indexers' ? 'tab active' : 'tab'} onClick={() => setTab('indexers')}>Indexers</button>
@@ -54,6 +55,7 @@ export default function SettingsPage() {
           <ImportLists />
         </>
       )}
+      {tab === 'conversions' && <ConversionSettings />}
       {tab === 'maintenance' && <MaintenanceSettings />}
       {tab === 'notifications' && (
         <>

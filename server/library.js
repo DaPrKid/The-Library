@@ -16,7 +16,7 @@ import { listRootPaths } from './roots.js';
 import { normTitle } from './sources.js';
 import { isSeriesVolume } from './seriescatalogue.js';
 import { embedBookMetadata } from './embed.js';
-import { readEpubMetadata } from './epub.js';
+import { canReadMetadata, readEmbeddedMetadata, WRITABLE_FORMATS } from './formats.js';
 import { normalizeDate } from './metadata.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -27,6 +27,11 @@ const MIME_BY_FORMAT = {
   mobi: 'application/x-mobipocket-ebook',
   azw3: 'application/vnd.amazon.ebook',
   cbz: 'application/vnd.comicbook+zip',
+  fb2: 'application/x-fictionbook+xml',
+  txt: 'text/plain; charset=utf-8',
+  html: 'text/html; charset=utf-8',
+  htm: 'text/html; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
   mp3: 'audio/mpeg',
   m4b: 'audio/mp4',
   m4a: 'audio/mp4',
@@ -185,11 +190,11 @@ export async function scanLibrary({ createMissing = false } = {}) {
       // inside it. Reading that is what lets a flat Calibre-style folder arrive
       // with real metadata instead of a filename guess.
       let embedded = null;
-      if (!book && parsed.format === 'epub' && opfReads < OPF_LIMIT) {
+      if (!book && canReadMetadata(parsed.format) && opfReads < OPF_LIMIT) {
         opfReads += 1;
         // A corrupt or DRM-protected file is not a scan failure; it just has no
         // metadata to offer.
-        try { embedded = readEpubMetadata(filePath); } catch { embedded = null; }
+        try { embedded = readEmbeddedMetadata(filePath); } catch { embedded = null; }
                   if (embedded) {
             if (embedded.isbn) book = byIsbn.get(normaliseIsbn(embedded.isbn)) || null;
             if (!book && usableTitle(embedded.title)) {
@@ -371,8 +376,9 @@ function backfillQuery() {
   return all(
     `SELECT b.*, a.name AS author_name, a.sort_name AS author_sort, f.path AS file_path
      FROM books b JOIN authors a ON a.id = b.author_id JOIN book_files f ON f.book_id = b.id
-     WHERE lower(f.path) LIKE '%.epub' AND f.format = 'epub'
-     ORDER BY f.book_id ASC`
+     WHERE f.format IN (${WRITABLE_FORMATS.map(() => '?').join(', ')})
+     ORDER BY f.book_id ASC, f.id ASC`,
+    ...WRITABLE_FORMATS
   );
 }
 
@@ -418,8 +424,9 @@ export function cancelBackfill() {
 }
 
 /**
- * Rewrites the embedded metadata of every EPUB already in the library, in the
- * background. `resume` continues an interrupted run from its saved offset.
+ * Rewrites the embedded metadata of every supported book file already in the
+ * library, in the background. `resume` continues an interrupted run from its
+ * saved offset.
  */
 export function startBackfill({ resume = false } = {}) {
   const existing = get('SELECT * FROM jobs WHERE id = ?', BACKFILL);
@@ -480,7 +487,7 @@ export function startBackfill({ resume = false } = {}) {
       saveJob({ state: 'done', finished_at: now(), last_error: backfillStatus().lastError });
       const final = backfillStatus();
       logEvent('metadata', 'Library',
-        `Rewrote metadata in ${final.embedded} of ${final.total} EPUB file${final.total === 1 ? '' : 's'}`);
+        `Rewrote metadata in ${final.embedded} of ${final.total} file${final.total === 1 ? '' : 's'}`);
     } catch (err) {
       saveJob({ state: 'failed', finished_at: now(), last_error: err.message });
       logEvent('metadataFailed', 'Library', `Metadata rewrite failed: ${err.message}`);

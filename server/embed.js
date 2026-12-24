@@ -1,7 +1,7 @@
 // Stamps what the library knows into the file it just imported.
 import fs from 'node:fs';
 import path from 'node:path';
-import { writeEpubMetadata } from './epub.js';
+import { canWriteCover, canWriteMetadata, writeEmbeddedMetadata } from './formats.js';
 import { logEvent } from './db.js';
 
 const COVER_LIMIT = 8 * 1024 * 1024;
@@ -29,13 +29,15 @@ async function fetchCover(url) {
 
 /**
  * Writes title, author, series, date, description and cover into the imported
- * file. `book` is a row from the books table, optionally carrying author_name
- * and author_sort. Never throws: an import must not fail over a stubborn file.
+ * file, in whichever format the file is. `book` is a row from the books table,
+ * optionally carrying author_name and author_sort. Never throws: an import must
+ * not fail over a stubborn file.
  */
 export async function embedBookMetadata(book, filePath, { log = true } = {}) {
   if (!embeddingEnabled()) return { embedded: false, reason: 'embedding disabled' };
   if (!book || !filePath) return { embedded: false, reason: 'no file' };
-  if (!/\.epub$/i.test(filePath)) return { embedded: false, reason: 'only EPUB files carry embedded metadata' };
+  const format = path.extname(filePath).slice(1).toLowerCase();
+  if (!canWriteMetadata(format)) return { embedded: false, reason: `no metadata writer for ${format ? `.${format}` : 'this'} files` };
   if (!fs.existsSync(filePath)) return { embedded: false, reason: 'file is missing on disk' };
   // A hard-linked file is the download itself. Rewriting it would either change
   // the bytes a torrent is seeding or replace the link with a second copy.
@@ -43,9 +45,9 @@ export async function embedBookMetadata(book, filePath, { log = true } = {}) {
   try { links = fs.statSync(filePath).nlink; } catch { links = 1; }
   if (links > 1) return { embedded: false, reason: 'file is hard-linked to a download; left unchanged' };
 
-  const cover = await fetchCover(book.cover_url);
+  const cover = canWriteCover(format) ? await fetchCover(book.cover_url) : null;
   try {
-    const result = writeEpubMetadata(filePath, {
+    const result = writeEmbeddedMetadata(filePath, {
       title: book.title,
       author: book.author_name || book.author,
       authorSort: book.author_sort,
@@ -57,6 +59,7 @@ export async function embedBookMetadata(book, filePath, { log = true } = {}) {
       publisher: book.publisher,
       isbn: book.isbn,
       pageCount: book.page_count,
+      tags: book.tags,
       identifier: book.foreign_id,
     }, cover);
     if (log) {
