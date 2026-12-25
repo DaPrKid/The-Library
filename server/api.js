@@ -32,13 +32,17 @@ import { queueMetadata, queueOwnedMetadata, booksNeedingMetadata, metadataStatus
 import { refreshBook, applyEditionFields } from './bookrefresh.js';
 import { startRefreshAll, cancelRefreshAll, refreshAllStatus } from './refreshall.js';
 import { pendingReview, dismissReview, scanDownloadsForReview, autoImportDownloads } from './review.js';
-import { coverFilePath, coverUrlFor } from './covercache.js';
+import { coverFilePath, coverUrlFor, storeUploadedCover } from './covercache.js';
 import { fetchEditions, applyEdition as pinEdition, preferredLanguage } from './editions.js';
 import { grabRelease } from './grab.js';
 import { runAutoSearch, automationState } from './autosearch.js';
 import { embedBookMetadata } from './embed.js';
-import { convertBookFile, conversionTargets, conversionOverview } from './convert.js';
+import { convertBookFile, availableTargets, conversionOverview, calibreAvailable, CALIBRE_OUTPUTS } from './convert.js';
 import { searchBookMetadata, splitTags, normalizeTags } from './metaedit.js';
+import { applyBookChanges, metadataOptions } from './bookedit.js';
+import { createRevision, listRevisions, restoreRevision } from './bookhistory.js';
+import { batchEditBooks, mergeDuplicateBooks } from './bulkbooks.js';
+import { searchBookCovers } from './coversearch.js';
 import { listBlocked, blockRelease, unblock } from './blocklist.js';
 import {
   scanLibrary, organizeBook, organizeAll, startBackfill, backfillStatus, cancelBackfill,
@@ -141,7 +145,7 @@ function booksWithFiles(rows) {
       ...book,
       tags: splitTags(book.tags),
       monitored: !!book.monitored,
-      cover_source_url: book.cover_url || '',
+      cover_source_url: book.cover_url || (book.cover_local ? coverUrlFor(book) : ''),
       cover_url: coverUrlFor(book),
       file: list[0] || null,
       files: list,
@@ -539,98 +543,22 @@ api.post('/books/:id/refresh', adminOnly, wrap(async (req, res) => {
 
 /** Any field a person can fix by hand, plus the lock that protects those fixes. */
 api.put('/books/:id', adminOnly, wrap(async (req, res) => {
-  const book = get('SELECT * FROM books WHERE id = ?', req.params.id);
+  const result = await applyBookChanges(Number(req.params.id), req.body || {});
+  res.json(bookRow(result.book));
+}));
+
+/** Recent metadata edits for one book, with the files kept for undo. */
+api.get('/books/:id/revisions', (req, res) => {
+  const book = get('SELECT id FROM books WHERE id = ?', req.params.id);
   if (!book) return res.status(404).json({ error: 'Book not found' });
-  const body = req.body || {};
-  const text = (value) => (value === null || value === undefined || String(value).trim() === '' ? null : String(value).trim());
+  res.json(listRevisions(book.id, Number(req.query.limit) || 20));
+});
 
-  if (body.monitored !== undefined) run('UPDATE books SET monitored = ? WHERE id = ?', bool(body.monitored), book.id);
-  if (body.metadata_locked !== undefined) run('UPDATE books SET metadata_locked = ? WHERE id = ?', bool(body.metadata_locked), book.id);
-  // Per-book overrides: the profile to hunt in, the shelf it lives on, and
-  // whether it is an ebook or an audiobook.
-  if (body.quality_profile_id !== undefined) {
-    run('UPDATE books SET quality_profile_id = ? WHERE id = ?',
-      body.quality_profile_id ? Number(body.quality_profile_id) : null, book.id);
-  }
-  if (body.root_folder_id !== undefined) {
-    run('UPDATE books SET root_folder_id = ? WHERE id = ?',
-      body.root_folder_id ? Number(body.root_folder_id) : null, book.id);
-  }
-  if (body.release_profile_id !== undefined) {
-    run('UPDATE books SET release_profile_id = ? WHERE id = ?',
-      body.release_profile_id ? Number(body.release_profile_id) : null, book.id);
-  }
-  if (body.media_type !== undefined) {
-    run('UPDATE books SET media_type = ? WHERE id = ?',
-      body.media_type === 'audiobook' ? 'audiobook' : 'ebook', book.id);
-  }
-
-  const changes = {};
-  if (body.title !== undefined) {
-    const title = text(body.title);
-    if (!title) return res.status(400).json({ error: 'Title cannot be empty' });
-    changes.title = title;
-    changes.sort_title = sortTitleOf(title);
-  }
-  if (body.sort_title !== undefined) {
-    const sortTitle = text(body.sort_title);
-    if (sortTitle) changes.sort_title = sortTitle;
-  }
-  // The author is a row of its own, so a new name finds or makes one first.
-  const requestedAuthor = body.author_name !== undefined
-    ? text(body.author_name)
-    : (body.authorName !== undefined ? text(body.authorName) : undefined);
-  if (requestedAuthor !== undefined) {
-    if (!requestedAuthor) return res.status(400).json({ error: 'Author cannot be empty' });
-    const currentAuthor = get('SELECT name FROM authors WHERE id = ?', book.author_id);
-    if (!currentAuthor || currentAuthor.name !== requestedAuthor) {
-      let author = get('SELECT id FROM authors WHERE name = ? COLLATE NOCASE', requestedAuthor);
-      if (!author) {
-        const info = run(
-          'INSERT INTO authors(foreign_id, name, sort_name, description, image_url, monitored, folder, added_at) VALUES(?,?,?,?,?,?,?,?)',
-          `local-${Date.now()}-${Math.floor(Math.random() * 10000)}`, requestedAuthor, sortName(requestedAuthor), '', '', 0, '', now()
-        );
-        author = { id: Number(info.lastInsertRowid) };
-      }
-      changes.author_id = author.id;
-    }
-  }
-  if (body.series !== undefined) changes.series = text(body.series);
-  if (body.series_index !== undefined) changes.series_index = text(body.series_index);
-  if (body.release_date !== undefined) changes.release_date = normalizeDate(text(body.release_date));
-  if (body.overview !== undefined) changes.overview = text(body.overview) || '';
-  if (body.cover_url !== undefined) {
-    changes.cover_url = text(body.cover_url) || '';
-    // Chosen by hand, so the cover resolver must leave it alone — and the local
-    // copy belongs to the old jacket.
-    changes.cover_checked = 2;
-    changes.cover_local = null;
-  }
-  if (body.publisher !== undefined) changes.publisher = text(body.publisher);
-  if (body.language !== undefined) changes.language = text(body.language);
-  if (body.isbn !== undefined) changes.isbn = text(body.isbn);
-  if (body.tags !== undefined) {
-    const tags = normalizeTags(body.tags);
-    changes.tags = tags.length ? tags.join(', ') : null;
-  }
-  if (body.page_count !== undefined) {
-    const pages = Number(body.page_count);
-    changes.page_count = Number.isFinite(pages) && pages > 0 ? Math.round(pages) : null;
-  }
-
-  if (Object.keys(changes).length) {
-    const assignments = Object.keys(changes).map((key) => `${key} = ?`).join(', ');
-    run(`UPDATE books SET ${assignments} WHERE id = ?`, ...Object.values(changes), book.id);
-    logEvent('bookEdited', changes.title || book.title, `Edited ${Object.keys(changes).join(', ')} by hand`, book.id);
-  }
-
-  // The file should match the corrected record, not the other way round.
-  let fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
-  if (fresh?.file_path && Object.keys(changes).length) {
-    await embedBookMetadata(fresh, fresh.file_path);
-    fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
-  }
-  res.json(bookRow(fresh));
+/** Roll a book back to the values and files of one earlier edit. */
+api.post('/books/:id/revisions/:revId/restore', adminOnly, wrap(async (req, res) => {
+  const result = await restoreRevision(Number(req.params.id), Number(req.params.revId));
+  const fresh = get(`${bookWithFile} WHERE b.id = ?`, req.params.id);
+  res.json({ ...result, book: bookRow(fresh) });
 }));
 
 /**
@@ -664,6 +592,11 @@ api.post('/books/monitor', requesterOrAdmin, (req, res) => {
 });
 
 /** Remove many books in one request; their files only when asked. */
+/** Edit many books in one request: same patch, file rewrite and/or conversion. */
+api.post('/books/batch', adminOnly, wrap(async (req, res) => {
+  res.json(await batchEditBooks(req.body?.ids, req.body || {}));
+}));
+
 api.post('/books/remove', adminOnly, wrap(async (req, res) => {
   const ids = Array.isArray(req.body?.ids)
     ? req.body.ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)
@@ -721,6 +654,39 @@ api.delete('/books/:id/file', adminOnly, wrap(async (req, res) => {
   if (!left) run("UPDATE books SET status = ? WHERE id = ?", book.monitored ? 'wanted' : 'missing', book.id);
   logEvent('fileDeleted', null, `Deleted ${path.basename(file.path)}`, Number(book.id));
   res.json({ ok: true, remaining: left });
+}));
+
+/** Upload a cover image for a book; the old local file stays for undo. */
+api.post('/books/:id/cover', adminOnly,
+  express.raw({ type: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], limit: '8mb' }),
+  wrap(async (req, res) => {
+    const book = get('SELECT * FROM books WHERE id = ?', Number(req.params.id));
+    if (!book) return res.status(404).json({ error: 'Book not found' });
+    const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const revision = createRevision(book.id, { summary: 'Uploaded a new cover', backupFiles: false });
+    let stored;
+    try {
+      stored = storeUploadedCover(book.id, req.body, mime);
+    } catch (err) {
+      run('DELETE FROM book_revisions WHERE id = ?', revision.id);
+      throw err;
+    }
+    logEvent('bookEdited', book.title, 'Uploaded a new cover by hand', book.id, revision.id);
+    const fresh = get(`${bookWithFile} WHERE b.id = ?`, book.id);
+    res.json({ ...stored, revisionId: revision.id, book: bookRow(fresh) });
+  }));
+
+/** Candidate jacket images for a book, by title/author, ISBN or free text. */
+api.get('/books/:id/cover-search', wrap(async (req, res) => {
+  const book = get('SELECT id, title, author_id, isbn FROM books WHERE id = ?', Number(req.params.id));
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+  const author = get('SELECT name FROM authors WHERE id = ?', book.author_id)?.name || '';
+  res.json(await searchBookCovers({
+    title: req.query.title !== undefined ? String(req.query.title) : book.title,
+    author: req.query.author !== undefined ? String(req.query.author) : author,
+    isbn: req.query.isbn !== undefined ? String(req.query.isbn) : (book.isbn || ''),
+    q: req.query.q ? String(req.query.q) : '',
+  }));
 }));
 
 api.get('/books/:id/file', (req, res) => {
@@ -1386,7 +1352,7 @@ api.get('/books/:id/convert', wrap(async (req, res) => {
   res.json(files.map((file) => ({
     fileId: file.id,
     format: file.format,
-    targets: conversionTargets(file.format || path.extname(file.path).slice(1)).filter((target) => !present.has(target)),
+    targets: availableTargets(file.format || path.extname(file.path).slice(1)).filter((target) => !present.has(target)),
   })));
 }));
 
@@ -1420,6 +1386,28 @@ api.get('/library/backfill', (_req, res) => {
 /** Books that exist twice — usually a double add or a re-scan under a new title. */
 api.get('/library/duplicates', (_req, res) => {
   res.json(findDuplicates());
+});
+
+/** Merge duplicate rows into one kept book, bringing files and blank fields over. */
+api.post('/library/duplicates/merge', adminOnly, wrap(async (req, res) => {
+  const body = req.body || {};
+  res.json(await mergeDuplicateBooks({
+    keepId: body.keepId,
+    mergeIds: body.mergeIds,
+    fillMissing: body.fillMissing !== false,
+    keepExtraFiles: body.keepExtraFiles !== false,
+    deleteFiles: body.deleteFiles === true,
+  }));
+}));
+
+/** Values already in the library, for autocomplete in the metadata editor. */
+api.get('/library/metadata-options', (_req, res) => {
+  res.json(metadataOptions());
+});
+
+/** Whether optional external tools such as Calibre are installed. */
+api.get('/library/conversion-tools', (_req, res) => {
+  res.json({ calibre: calibreAvailable(), outputs: CALIBRE_OUTPUTS });
 });
 
 /** Series on the shelf, with the volume numbers missing between what is owned. */

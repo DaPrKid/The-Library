@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, bookFileUrl, formatBytes, formatDate, yearOf } from '../lib/api';
-import type { Book, BookFile, MatchCandidate } from '../lib/api';
+import { api, bookFileUrl, formatBytes, formatDate, relativeTime, yearOf } from '../lib/api';
+import type { Book, BookFile, BookRevision, MatchCandidate } from '../lib/api';
 import { Cover, Loading, Markdown, Modal, StatusBadge, Toggle, toast, useApi, useAutoRefresh } from '../components/ui';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { MetadataEditor } from '../components/MetadataEditor';
@@ -14,7 +14,8 @@ export default function BookPage() {
   // the status, series and file appear without a manual refresh.
   useAutoRefresh(reload, 20_000);
   const [searching, setSearching] = useState(false);
-  const [editingMetadata, setEditingMetadata] = useState(false);
+  const [editBook, setEditBook] = useState<Book | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [matching, setMatching] = useState(false);
   const [busy, setBusy] = useState(false);
   const [filling, setFilling] = useState(false);
@@ -147,7 +148,8 @@ export default function BookPage() {
             <p className="muted small">Filling in the description, cover and series — this page updates itself.</p>
           )}
           <div className="book-detail-actions">
-            <button className="btn btn-sm btn-primary" onClick={() => setEditingMetadata(true)}>Edit metadata</button>
+            <button className="btn btn-sm btn-primary" onClick={() => setEditBook(data)}>Edit metadata</button>
+            <button className="btn btn-sm btn-ghost" onClick={() => setHistoryOpen(true)}>Metadata history</button>
             <button className="btn btn-sm" onClick={() => setSearching(true)}>Search releases</button>
             <button className="btn btn-sm btn-ghost" onClick={() => setMatching(true)}>Fix match</button>
             <button className="btn btn-sm btn-ghost" onClick={fetchDetails} disabled={busy}>Refresh</button>
@@ -180,10 +182,19 @@ export default function BookPage() {
             : <p className="muted small">No description available for this book yet.</p>}
         </section>
 
+        {data.notes && (
+          <section className="panel">
+            <h2>Notes</h2>
+            <p className="book-notes" style={{ whiteSpace: 'pre-wrap' }}>{data.notes}</p>
+          </section>
+        )}
+
         <section className="panel">
           <h2>Details</h2>
           <dl className="detail-list">
             <div><dt>Status</dt><dd><StatusBadge status={status} /></dd></div>
+            <div><dt>Reading status</dt><dd>{readingLabel(data.read_status)}</dd></div>
+            <div><dt>Rating</dt><dd>{data.rating ? `${data.rating} / 5` : '—'}</dd></div>
             <div><dt>Released</dt><dd>{data.release_date ? formatDate(data.release_date) : '—'}</dd></div>
             {data.series && <div><dt>Series</dt><dd>{data.series}{data.series_index ? ` #${data.series_index}` : ''}</dd></div>}
             {data.publisher && <div><dt>Publisher</dt><dd>{data.publisher}</dd></div>}
@@ -208,12 +219,75 @@ export default function BookPage() {
         <ReleaseSearch bookId={data.id} bookTitle={data.title}
           onClose={() => { setSearching(false); reload(); }} />
       )}
-      {editingMetadata && (
-        <MetadataEditor book={data} onClose={() => setEditingMetadata(false)}
-          onSaved={() => { setEditingMetadata(false); reload(); }} />
+      {editBook && (
+        <MetadataEditor key={editBook.id} book={editBook}
+          onClose={() => { setEditBook(null); reload(); }}
+          onSaved={() => { setEditBook(null); reload(); }}
+          onChanged={reload}
+          onNavigate={(next: Book) => setEditBook(next)} />
+      )}
+      {historyOpen && (
+        <MetadataHistory book={data} onRestored={reload}
+          onClose={() => { setHistoryOpen(false); reload(); }} />
       )}
       {matching && <MatchModal book={data} onClose={() => setMatching(false)} onMatched={reload} />}
     </div>
+  );
+}
+
+const readingLabel = (status?: string) => {
+  const label = String(status || 'unread').toLowerCase();
+  return label.charAt(0).toUpperCase() + label.slice(1);
+};
+
+/** Every saved metadata edit for this book, with a way to put an old one back. */
+function MetadataHistory({ book, onClose, onRestored }: {
+  book: Book; onClose: () => void; onRestored: () => void;
+}) {
+  const { data, error, loading, reload } = useApi(() => api.bookRevisions(book.id), [book.id]);
+  const [restoring, setRestoring] = useState(0);
+
+  const restore = async (rev: BookRevision) => {
+    if (!confirm('Restore metadata from this edit? The current state is backed up first.')) return;
+    setRestoring(rev.id);
+    try {
+      await api.restoreRevision(book.id, rev.id);
+      toast('Metadata restored', 'success');
+      onRestored();
+      reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setRestoring(0); }
+  };
+
+  return (
+    <Modal title={`Metadata history — ${book.title}`} onClose={onClose} wide
+      footer={<button className="btn" type="button" onClick={onClose}>Close</button>}>
+      <p className="muted small">
+        Every saved metadata edit keeps the old values and a copy of the file. Restore puts both back.
+      </p>
+      {loading && !data && <Loading />}
+      {error && <div className="alert alert-error">{error}</div>}
+      {data && data.length === 0 && <p className="muted small">No metadata edits recorded yet.</p>}
+      <div className="history-list">
+        {(data || []).map((rev) => (
+          <div key={rev.id} className="history-row">
+            <span className={`history-dot history-${rev.kind === 'undo' ? 'metadataRestored' : 'bookEdited'}`} />
+            <div className="history-main">
+              <div><span className="link-strong">{rev.summary || 'Metadata edit'}</span></div>
+              <div className="muted small">
+                {relativeTime(rev.createdAt)} · {formatDate(rev.createdAt)}
+                {rev.changed?.length ? ` · ${rev.changed.join(', ')}` : ''}
+                {rev.files ? ` · ${rev.files} file backup${rev.files === 1 ? '' : 's'}` : ''}
+              </div>
+            </div>
+            <button className="btn btn-sm" type="button" disabled={restoring === rev.id}
+              onClick={() => restore(rev)}>
+              {restoring === rev.id ? 'Restoring…' : 'Restore'}
+            </button>
+          </div>
+        ))}
+      </div>
+    </Modal>
   );
 }
 
@@ -403,6 +477,7 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
   const profiles = useApi(() => api.qualityProfiles(), []);
   const releaseProfiles = useApi(() => api.releaseProfiles(), []);
   const convertOptions = useApi(() => api.convertTargets(book.id), [book.id]);
+  const tools = useApi(() => api.conversionTools(), []);
   const files = book.files && book.files.length ? book.files : (book.file ? [book.file] : []);
   const [converting, setConverting] = useState('');
 
@@ -439,6 +514,11 @@ function BookExtras({ book, onChanged }: { book: Book; onChanged: () => void }) 
   return (
     <section className="panel">
       <h2>Files</h2>
+      {tools.data && !tools.data.calibre && (
+        <p className="muted small">
+          Calibre (ebook-convert) is not installed, so PDF, MOBI and AZW3 output is off. Built-in formats still work.
+        </p>
+      )}
       {files.length === 0 && <p className="muted small">No file on the shelf yet.</p>}
       <div className="detail-list">
         {files.map((file, index) => {

@@ -222,6 +222,27 @@ ensureColumn('books', 'metadata_locked', 'metadata_locked INTEGER NOT NULL DEFAU
 // Tags (Calibre calls them tags; some sources call them subjects or genres).
 ensureColumn('books', 'tags', 'tags TEXT');
 
+// Reading progress and notes are personal data, separate from the file's metadata.
+ensureColumn('books', 'read_status', "read_status TEXT NOT NULL DEFAULT 'unread'");
+ensureColumn('books', 'rating', 'rating INTEGER');
+ensureColumn('books', 'notes', 'notes TEXT');
+
+// Which history row a metadata undo belongs to, and the snapshots that make an
+// edit reversible: old field values plus a copy of each rewritten book file.
+db.exec(`
+CREATE TABLE IF NOT EXISTS book_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'edit',
+  snapshot TEXT NOT NULL,
+  files TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_book_revisions_book ON book_revisions(book_id, id DESC);
+`);
+ensureColumn('history', 'revision_id', 'revision_id INTEGER');
+
 // A local copy of the jacket, so the grid is not a dozen third-party requests
 // and the shelf still renders when Open Library is slow. NULL means "not tried",
 // '' means "tried and gave up", a filename means the file is under /data/covers.
@@ -520,11 +541,12 @@ export function setSettings(patch) {
   return getSettings();
 }
 
-export function logEvent(eventType, title, message, bookId = null) {
+export function logEvent(eventType, title, message, bookId = null, revisionId = null) {
   run(
-    'INSERT INTO history(book_id, event_type, title, message, created_at) VALUES(?,?,?,?,?)',
-    bookId, eventType, title || '', message || '', now()
+    'INSERT INTO history(book_id, event_type, title, message, revision_id, created_at) VALUES(?,?,?,?,?,?)',
+    bookId, eventType, title || '', message || '', revisionId, now()
   );
+  return Number(get('SELECT last_insert_rowid() AS id').id);
 }
 
 // ---------- users and sessions ----------

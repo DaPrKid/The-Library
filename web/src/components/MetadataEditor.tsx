@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, yearOf } from '../lib/api';
-import type { Book, MetadataCandidate, MetadataSearchResponse, MetadataSourceInfo } from '../lib/api';
+import type { Book, MetadataCandidate, MetadataOptions, MetadataSearchResponse, MetadataSourceInfo } from '../lib/api';
 import { Cover, Loading, Markdown, Modal, toast } from './ui';
+import { CoverPicker } from './CoverPicker';
 
 type FieldKey =
   | 'title' | 'sort_title' | 'author_name' | 'series' | 'series_index' | 'publisher'
-  | 'release_date' | 'page_count' | 'language' | 'isbn' | 'tags' | 'overview' | 'cover_url';
+  | 'release_date' | 'page_count' | 'language' | 'isbn' | 'tags' | 'overview' | 'cover_url'
+  | 'read_status' | 'rating' | 'notes';
 
 type FormState = Record<FieldKey, string>;
 
@@ -23,10 +25,17 @@ const DIFF_FIELDS: { key: FieldKey; label: string }[] = [
   { key: 'tags', label: 'Tags' },
   { key: 'overview', label: 'Comments' },
   { key: 'cover_url', label: 'Cover' },
+  { key: 'read_status', label: 'Reading status' },
+  { key: 'rating', label: 'Rating' },
+  { key: 'notes', label: 'Notes' },
 ];
 
-// Search results carry no title-sort value, so that field is edited by hand.
-const COMPARE_FIELDS = DIFF_FIELDS.filter((field) => field.key !== 'sort_title');
+// Search results carry no title-sort or reading values, so those are edited by hand.
+const COMPARE_FIELDS = DIFF_FIELDS.filter((field) =>
+  !['sort_title', 'read_status', 'rating', 'notes'].includes(field.key));
+
+const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+const LANGUAGE_CODES = ['en', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'sv', 'no', 'da', 'pl', 'cs', 'ja', 'zh', 'ru'];
 
 function formFromBook(book: Book): FormState {
   return {
@@ -43,7 +52,17 @@ function formFromBook(book: Book): FormState {
     tags: (book.tags || []).join(', '),
     overview: book.overview || '',
     cover_url: book.cover_source_url || book.cover_url || '',
+    read_status: book.read_status || 'unread',
+    rating: book.rating ? String(book.rating) : '',
+    notes: book.notes || '',
   };
+}
+
+/** Human value for one diff row. */
+function displayValue(key: FieldKey, value: string): string {
+  if (key === 'rating') return value ? `${value} / 5` : '';
+  if (key === 'read_status') return value ? `${value.charAt(0).toUpperCase()}${value.slice(1)}` : '';
+  return shortValue(value);
 }
 
 /** The same rule as the server: drop a leading article and lower-case it. */
@@ -85,19 +104,33 @@ function candidateValue(candidate: MetadataCandidate, key: FieldKey): string {
  * changes on the left, metadata fields in the middle, and comments on the
  * right. Download metadata opens the source search and comparison workspace.
  */
-export function MetadataEditor({ book, onClose, onSaved }: {
+export function MetadataEditor({ book, onClose, onSaved, onChanged, onNavigate }: {
   book: Book;
   onClose: () => void;
   onSaved: (book: Book) => void;
+  /** Called after an immediate change such as a cover upload. */
+  onChanged?: () => void;
+  /** When given, the editor offers "Save and next" and passes the next full book. */
+  onNavigate?: (book: Book) => void;
 }) {
   // The shelf auto-refreshes; keep the values from the moment the dialog opened
   // as the baseline so the change list stays correct.
-  const [initial] = useState<FormState>(() => formFromBook(book));
+  const [initial, setInitial] = useState<FormState>(() => formFromBook(book));
   const [form, setForm] = useState<FormState>(initial);
-  const [lockEdits, setLockEdits] = useState(true);
+  const [initialLock] = useState<boolean>(book.metadata_locked === undefined || book.metadata_locked === null
+    ? true : Boolean(book.metadata_locked));
+  const [lockEdits, setLockEdits] = useState(initialLock);
   const [saving, setSaving] = useState(false);
   const [commentTab, setCommentTab] = useState<'edit' | 'preview'>('edit');
   const commentRef = useRef<HTMLTextAreaElement>(null);
+  const [options, setOptions] = useState<MetadataOptions>({ authors: [], series: [], tags: [], publishers: [], languages: [] });
+  const [nextBook, setNextBook] = useState<Book | null>(null);
+  const [coverPickerOpen, setCoverPickerOpen] = useState(false);
+  const [coverOverride, setCoverOverride] = useState<string | null>(null);
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const coverFileRef = useRef<HTMLInputElement>(null);
+  const savedRef = useRef(false);
+  const saveRef = useRef<(mode?: 'stay' | 'next') => Promise<void>>(async () => {});
 
   const [sources, setSources] = useState<MetadataSourceInfo[]>([]);
   const [checkedSources, setCheckedSources] = useState<Record<string, boolean>>({});
@@ -128,11 +161,72 @@ export function MetadataEditor({ book, onClose, onSaved }: {
     return () => { alive = false; };
   }, [book.id]);
 
+  // Existing library values power autocomplete; a failed read still leaves free typing.
+  useEffect(() => {
+    let alive = true;
+    api.metadataOptions()
+      .then((result) => { if (alive) setOptions(result); })
+      .catch(() => { /* suggestions are optional */ });
+    return () => { alive = false; };
+  }, []);
+
+  // Next book in series order when the book belongs to a series, else title order
+  // within the same author, for the "Save and next" workflow.
+  useEffect(() => {
+    let alive = true;
+    api.books().then((list) => {
+      if (!alive) return;
+      const series = (book.series || '').trim();
+      let ordered: Book[];
+      if (series) {
+        ordered = list.filter((item) => (item.series || '').trim().toLowerCase() === series.toLowerCase());
+        ordered.sort((a, b) => {
+          const aRaw = Number.parseFloat(a.series_index || '');
+          const bRaw = Number.parseFloat(b.series_index || '');
+          const aPos = Number.isFinite(aRaw) ? aRaw : Number.MAX_SAFE_INTEGER;
+          const bPos = Number.isFinite(bRaw) ? bRaw : Number.MAX_SAFE_INTEGER;
+          if (aPos !== bPos) return aPos - bPos;
+          return byName.compare(a.title, b.title);
+        });
+      } else {
+        ordered = list.filter((item) => item.author_id === book.author_id);
+        ordered.sort((a, b) => byName.compare(a.title, b.title));
+      }
+      const index = ordered.findIndex((item) => item.id === book.id);
+      setNextBook(index >= 0 && index < ordered.length - 1 ? ordered[index + 1] : null);
+    }).catch(() => { if (alive) setNextBook(null); });
+    return () => { alive = false; };
+  }, [book.id, book.series, book.author_id]);
+
   const changed = useMemo(() => DIFF_FIELDS
     .filter((field) => normValue(field.key, form[field.key]) !== normValue(field.key, initial[field.key]))
     .map((field) => field.key), [form, initial]);
+  const lockChanged = lockEdits !== initialLock;
+  const dirty = changed.length > 0 || lockChanged;
   const isChanged = (key: FieldKey) => normValue(key, form[key]) !== normValue(key, initial[key]);
   const setField = (key: FieldKey, value: string) => setForm((prev) => ({ ...prev, [key]: value }));
+
+  const tagSuggestions = useMemo(() => {
+    const current = new Set(form.tags.split(',').map((tag) => tag.trim().toLowerCase()).filter(Boolean));
+    return options.tags.filter((tag) => !current.has(tag.toLowerCase())).slice(0, 12);
+  }, [form.tags, options.tags]);
+
+  const languageOptions = useMemo(
+    () => [...new Set([...options.languages, ...LANGUAGE_CODES])],
+    [options.languages],
+  );
+
+  // Ctrl/Cmd+S saves. Escape is handled by Modal, which calls closeDialog below.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        if (dirty && !saving) void saveRef.current('stay');
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [dirty, saving]);
 
   const results = search?.results || [];
   const shown = resultSource === 'all' ? results : results.filter((row) => row.source === resultSource);
@@ -147,6 +241,8 @@ export function MetadataEditor({ book, onClose, onSaved }: {
 
   const resetForm = () => {
     setForm(initial);
+    setLockEdits(initialLock);
+    setCoverOverride(null);
     setSelected(null);
   };
 
@@ -226,6 +322,7 @@ export function MetadataEditor({ book, onClose, onSaved }: {
         next.sort_title = sortTitleOf(newTitle);
       }
     }
+    if (picked.cover_url) setCoverOverride(null);
     setForm(next);
     setSelected(null);
     setSearchOpen(false);
@@ -269,8 +366,8 @@ export function MetadataEditor({ book, onClose, onSaved }: {
     });
   };
 
-  const save = async () => {
-    if (!changed.length) return;
+  const save = async (mode: 'stay' | 'next' = 'stay') => {
+    if (!dirty || saving) return;
     setSaving(true);
     try {
       const body: Record<string, unknown> = { metadata_locked: lockEdits };
@@ -281,6 +378,10 @@ export function MetadataEditor({ book, onClose, onSaved }: {
           body.page_count = form.page_count.trim() ? Number(form.page_count) : null;
         } else if (key === 'release_date') {
           body.release_date = form.release_date || null;
+        } else if (key === 'rating') {
+          body.rating = form.rating.trim() ? Number(form.rating) : null;
+        } else if (key === 'read_status') {
+          body.read_status = form.read_status || 'unread';
         } else if (key === 'cover_url') {
           body.cover_url = form.cover_url.trim();
         } else if (key === 'sort_title') {
@@ -290,31 +391,112 @@ export function MetadataEditor({ book, onClose, onSaved }: {
         }
       }
       const updated = await api.updateBook(book.id, body);
-      toast(`Saved ${changed.length} metadata change${changed.length === 1 ? '' : 's'}`, 'success');
+      savedRef.current = true;
+      toast(changed.length
+        ? `Saved ${changed.length} metadata change${changed.length === 1 ? '' : 's'}${lockChanged ? ' and the edit lock' : ''}`
+        : 'Edit lock saved', 'success');
+      if (mode === 'next' && onNavigate && nextBook) {
+        try {
+          const next = await api.book(nextBook.id);
+          setSaving(false);
+          onNavigate(next);
+          return;
+        } catch (err) {
+          toast(`Saved, but could not open the next book: ${(err as Error).message}`, 'error');
+        }
+      }
+      setSaving(false);
       onSaved(updated);
     } catch (err) {
       toast((err as Error).message, 'error');
-    } finally {
       setSaving(false);
     }
   };
+  saveRef.current = save;
+
+  const addTag = (tag: string) => {
+    const current = form.tags.split(',').map((part) => part.trim()).filter(Boolean);
+    if (current.some((part) => part.toLowerCase() === tag.toLowerCase())) return;
+    setField('tags', [...current, tag].join(', '));
+  };
+
+  const pickCover = (url: string) => {
+    setCoverOverride(null);
+    setField('cover_url', url);
+    setCoverPickerOpen(false);
+  };
+
+  const handleCoverFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    // Reset first so picking the same file again still fires a change event.
+    event.target.value = '';
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+      toast('Choose a PNG, JPEG, WebP or GIF image', 'error');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      toast('The image is larger than 8 MB', 'error');
+      return;
+    }
+    setUploadingCover(true);
+    try {
+      const result = await api.uploadCover(book.id, file);
+      const url = result.book?.cover_url || result.coverUrl;
+      // The cover route allows a long cache; a query makes the new jacket show now.
+      setCoverOverride(`${url}${url.includes('?') ? '&' : '?'}v=${Date.now()}`);
+      setForm((prev) => ({ ...prev, cover_url: url }));
+      setInitial((prev) => ({ ...prev, cover_url: url }));
+      savedRef.current = false;
+      toast('Cover uploaded', 'success');
+      onChanged?.();
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setUploadingCover(false);
+    }
+  };
+
+  const requestClose = () => {
+    if (dirty && !savedRef.current && !confirm('Discard unsaved metadata changes?')) return;
+    onClose();
+  };
+
+  // The parent Modal closes on Escape; while the cover picker is open, Escape
+  // closes only the picker and never asks to discard the metadata form.
+  const closeDialog = () => {
+    if (coverPickerOpen) {
+      setCoverPickerOpen(false);
+      return;
+    }
+    requestClose();
+  };
 
   const inputClass = (key: FieldKey) => `input${isChanged(key) ? ' meta-input-changed' : ''}`;
+  const unsavedLabel = changed.length
+    ? `${changed.length} unsaved change${changed.length === 1 ? '' : 's'}${lockChanged ? ' + lock' : ''}`
+    : (lockChanged ? 'Unsaved edit lock change' : 'No unsaved changes');
 
   return (
-    <Modal title={`Edit metadata — ${initial.title || book.title}`} onClose={onClose} wide tall
+    <>
+    <Modal title={`Edit metadata — ${initial.title || book.title}`} onClose={closeDialog} wide tall
       footer={<>
         <span className="muted small meta-save-note">
-          {changed.length
-            ? `${changed.length} unsaved change${changed.length === 1 ? '' : 's'}`
-            : 'No unsaved changes'}
-          {' · '}Saving also rewrites the book file.
+          {unsavedLabel}
+          {' · '}Saving backs up the old file, then rewrites it.
         </span>
-        <button className="btn" type="button" onClick={resetForm} disabled={!changed.length || saving}>
+        <button className="btn" type="button" onClick={resetForm} disabled={!dirty || saving}>
           Revert
         </button>
-        <button className="btn" type="button" onClick={onClose} disabled={saving}>Cancel</button>
-        <button className="btn btn-primary" type="button" onClick={save} disabled={!changed.length || saving}>
+        <button className="btn" type="button" onClick={requestClose} disabled={saving}>Cancel</button>
+        {onNavigate && nextBook && (
+          <button className="btn" type="button" onClick={() => void save('next')}
+            disabled={!dirty || saving} title={`Save and edit ${nextBook.title}`}>
+            {saving ? 'Saving…' : 'Save and next'}
+          </button>
+        )}
+        <button className="btn btn-primary" type="button" onClick={() => void save('stay')}
+          disabled={!dirty || saving}>
           {saving ? 'Saving…' : 'Save changes'}
         </button>
       </>}>
@@ -549,19 +731,30 @@ export function MetadataEditor({ book, onClose, onSaved }: {
           <aside className="meta-cover-col">
             <section className="meta-cover-card">
               <div className="meta-cover-frame">
-                <Cover url={form.cover_url} title={form.title || book.title} size="lg" />
+                <Cover url={coverOverride || form.cover_url} title={form.title || book.title} size="lg" />
               </div>
               <div className="meta-cover-actions">
                 <button className="btn btn-sm" type="button" onClick={openSearch}>
                   Find cover
                 </button>
+                <button className="btn btn-sm" type="button" onClick={() => setCoverPickerOpen(true)}>
+                  Search covers
+                </button>
+                <button className="btn btn-sm" type="button" onClick={() => coverFileRef.current?.click()}
+                  disabled={uploadingCover}>
+                  {uploadingCover ? 'Uploading…' : 'Upload cover'}
+                </button>
+                <input ref={coverFileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif"
+                  className="meta-cover-file" aria-label="Upload cover file"
+                  style={{ display: 'none' }} onChange={handleCoverFile} />
                 <button className="btn btn-sm btn-ghost" type="button"
-                  onClick={() => setField('cover_url', '')} disabled={!form.cover_url}>
+                  onClick={() => { setCoverOverride(null); setField('cover_url', ''); }}
+                  disabled={!form.cover_url && !coverOverride}>
                   Remove
                 </button>
                 {isChanged('cover_url') && (
                   <button className="btn btn-sm btn-ghost" type="button"
-                    onClick={() => setField('cover_url', initial.cover_url)}>
+                    onClick={() => { setCoverOverride(null); setField('cover_url', initial.cover_url); }}>
                     Restore
                   </button>
                 )}
@@ -569,8 +762,8 @@ export function MetadataEditor({ book, onClose, onSaved }: {
               <label className="field meta-cover-url">
                 <span>Cover URL</span>
                 <input className={inputClass('cover_url')} value={form.cover_url}
-                  onChange={(e) => setField('cover_url', e.target.value)}
-                  placeholder="https://…" />
+                  onChange={(e) => { setCoverOverride(null); setField('cover_url', e.target.value); }}
+                  placeholder="https://… or upload a file" />
               </label>
             </section>
 
@@ -592,13 +785,13 @@ export function MetadataEditor({ book, onClose, onSaved }: {
                         <span className="meta-diff-pair">
                           <span className="meta-diff-tag">Current</span>
                           <span className="meta-old" title={initial[field.key]}>
-                            {shortValue(initial[field.key]) || '—'}
+                            {displayValue(field.key, initial[field.key]) || '—'}
                           </span>
                         </span>
                         <span className="meta-diff-pair">
                           <span className="meta-diff-tag">New</span>
                           <span className="meta-new" title={form[field.key]}>
-                            {shortValue(form[field.key]) || '—'}
+                            {displayValue(field.key, form[field.key]) || '—'}
                           </span>
                         </span>
                       </div>
@@ -627,7 +820,11 @@ export function MetadataEditor({ book, onClose, onSaved }: {
                 <label className="field">
                   <span>Author</span>
                   <input className={inputClass('author_name')} value={form.author_name}
+                    list="meta-author-options" placeholder="Pick an author or type a new one"
                     onChange={(e) => setField('author_name', e.target.value)} />
+                  <datalist id="meta-author-options">
+                    {options.authors.slice(0, 300).map((name) => <option key={name} value={name} />)}
+                  </datalist>
                 </label>
                 <label className="field">
                   <span>Title sort</span>
@@ -636,8 +833,11 @@ export function MetadataEditor({ book, onClose, onSaved }: {
                 </label>
                 <label className="field">
                   <span>Series</span>
-                  <input className={inputClass('series')} value={form.series}
+                  <input className={inputClass('series')} value={form.series} list="meta-series-options"
                     onChange={(e) => setField('series', e.target.value)} placeholder="No series" />
+                  <datalist id="meta-series-options">
+                    {options.series.slice(0, 300).map((name) => <option key={name} value={name} />)}
+                  </datalist>
                 </label>
                 <label className="field">
                   <span>Series index</span>
@@ -646,8 +846,11 @@ export function MetadataEditor({ book, onClose, onSaved }: {
                 </label>
                 <label className="field">
                   <span>Publisher</span>
-                  <input className={inputClass('publisher')} value={form.publisher}
+                  <input className={inputClass('publisher')} value={form.publisher} list="meta-publisher-options"
                     onChange={(e) => setField('publisher', e.target.value)} />
+                  <datalist id="meta-publisher-options">
+                    {options.publishers.slice(0, 200).map((name) => <option key={name} value={name} />)}
+                  </datalist>
                 </label>
                 <label className="field">
                   <span>Published</span>
@@ -664,7 +867,7 @@ export function MetadataEditor({ book, onClose, onSaved }: {
                   <input className={inputClass('language')} value={form.language}
                     onChange={(e) => setField('language', e.target.value)} placeholder="en" list="meta-language-options" />
                   <datalist id="meta-language-options">
-                    {['en', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'sv', 'no', 'da', 'pl', 'cs', 'ja', 'zh', 'ru'].map((code) => (
+                    {languageOptions.map((code) => (
                       <option key={code} value={code} />
                     ))}
                   </datalist>
@@ -673,13 +876,57 @@ export function MetadataEditor({ book, onClose, onSaved }: {
                   <span>Tags</span>
                   <input className={inputClass('tags')} value={form.tags}
                     onChange={(e) => setField('tags', e.target.value)} placeholder="fantasy, magic, adventure" />
-                  <small className="muted">Separate tags with commas.</small>
+                  {tagSuggestions.length > 0 && (
+                    <span className="meta-tags-suggest" aria-label="Tag suggestions">
+                      {tagSuggestions.map((tag) => (
+                        <button key={tag} type="button" className="chip meta-tag-suggest"
+                          onClick={() => addTag(tag)}>
+                          {tag}
+                        </button>
+                      ))}
+                    </span>
+                  )}
+                  <small className="muted">Separate tags with commas. Pick a suggestion or type a new tag.</small>
                 </label>
                 <label className="field field-full">
                   <span>ISBN</span>
                   <input className={inputClass('isbn')} value={form.isbn}
                     onChange={(e) => setField('isbn', e.target.value)} placeholder="ISBN-10 or ISBN-13" />
                 </label>
+              </div>
+
+              <div className="meta-reading">
+                <div className="meta-panel-head meta-reading-head">
+                  <h3>Reading</h3>
+                  <p className="muted small">Private to your library. Not written into the book file.</p>
+                </div>
+                <div className="meta-reading-grid">
+                  <label className="field">
+                    <span>Reading status</span>
+                    <select className={inputClass('read_status')} value={form.read_status}
+                      onChange={(e) => setField('read_status', e.target.value)}>
+                      <option value="unread">Unread</option>
+                      <option value="reading">Reading</option>
+                      <option value="read">Read</option>
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Rating</span>
+                    <select className={inputClass('rating')} value={form.rating}
+                      onChange={(e) => setField('rating', e.target.value)}>
+                      <option value="">No rating</option>
+                      {[1, 2, 3, 4, 5].map((value) => (
+                        <option key={value} value={String(value)}>{'★'.repeat(value)} ({value})</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field field-full">
+                    <span>Notes</span>
+                    <textarea className={`${inputClass('notes')} meta-textarea meta-notes`} rows={2}
+                      value={form.notes} onChange={(e) => setField('notes', e.target.value)}
+                      placeholder="Private notes about this book…" />
+                  </label>
+                </div>
               </div>
 
               <label className="field checkline meta-lock">
@@ -748,5 +995,10 @@ export function MetadataEditor({ book, onClose, onSaved }: {
         </div>
       )}
     </Modal>
+    {coverPickerOpen && (
+      <CoverPicker book={book} currentUrl={form.cover_url} onPick={pickCover}
+        onClose={() => setCoverPickerOpen(false)} />
+    )}
+    </>
   );
 }

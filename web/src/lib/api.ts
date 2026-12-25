@@ -55,6 +55,9 @@ export interface Book {
   isbn?: string | null;
   language?: string | null;
   tags?: string[];
+  read_status?: 'unread' | 'reading' | 'read';
+  rating?: number | null;
+  notes?: string | null;
   metadata_locked?: number | boolean;
   monitored: boolean;
   status: 'wanted' | 'downloading' | 'available' | 'missing';
@@ -176,7 +179,77 @@ export interface HistoryItem {
   event_type: string;
   title: string;
   message: string;
+  revision_id?: number | null;
   created_at: string;
+}
+
+export type ReadStatus = 'unread' | 'reading' | 'read';
+
+export interface BookRevision {
+  id: number;
+  bookId: number;
+  createdAt: string;
+  summary: string;
+  kind: string;
+  changed: string[];
+  files: number;
+  canRestore: boolean;
+}
+
+export interface MetadataOptions {
+  authors: string[];
+  series: string[];
+  tags: string[];
+  publishers: string[];
+  languages: string[];
+}
+
+export interface CoverCandidate {
+  url: string;
+  source: string;
+  label: string;
+}
+
+export interface CoverSearchResult {
+  query: string;
+  results: CoverCandidate[];
+  errors: string[];
+}
+
+export interface UploadCoverResult {
+  ok: boolean;
+  cover_local: string;
+  coverUrl: string;
+  size: number;
+  revisionId: number;
+  book: Book;
+}
+
+export interface BatchBooksResult {
+  ok: boolean;
+  ids: number[];
+  updated: number;
+  refreshed?: number;
+  rewritten: number;
+  embedded: number;
+  converted: number;
+  skipped: number;
+  failed: number;
+  errors: string[];
+}
+
+export interface MergeDuplicatesResult {
+  ok: boolean;
+  keepId: number;
+  merged: number;
+  movedFiles: number;
+  deletedFiles: number;
+  leftOnDisk: number;
+}
+
+export interface ConversionTools {
+  calibre: boolean;
+  outputs: string[];
 }
 
 export interface Indexer {
@@ -721,6 +794,16 @@ export const api = {
   ),
   updateBook: (id: number, body: Record<string, unknown>) =>
     request<Book>(`/books/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  bookRevisions: (id: number, limit = 20) =>
+    request<BookRevision[]>(`/books/${id}/revisions${qs({ limit })}`),
+  restoreRevision: (id: number, revisionId: number) =>
+    request<{ ok: boolean; bookId: number; restoredFrom: number; undoRevisionId: number; book: Book }>(
+      `/books/${id}/revisions/${revisionId}/restore`, { method: 'POST' }
+    ),
+  batchEditBooks: (body: {
+    ids: number[]; fields?: Record<string, unknown>; tagsMode?: 'replace' | 'add';
+    rewrite?: boolean; refresh?: boolean; convert?: string;
+  }) => request<BatchBooksResult>('/books/batch', { method: 'POST', body: JSON.stringify(body) }),
   monitorBooks: (ids: number[], monitored: boolean) =>
     request<{ ids: number[]; monitored: boolean; updated: number }>(
       '/books/monitor', { method: 'POST', body: JSON.stringify({ ids, monitored }) }
@@ -738,6 +821,7 @@ export const api = {
     request<{ ok: boolean; from: string; format: string; fileId: number; path: string; size: number; name: string }>(
       `/books/${id}/convert`, { method: 'POST', body: JSON.stringify({ fileId, format }) }
     ),
+  conversionTools: () => request<ConversionTools>('/library/conversion-tools'),
   deleteBook: (id: number, deleteFiles = false) =>
     request<{ ok: boolean }>(`/books/${id}${qs({ deleteFiles: String(deleteFiles) })}`, { method: 'DELETE' }),
   releases: (id: number, q?: string) =>
@@ -775,6 +859,13 @@ export const api = {
   backfillState: () => request<BackfillState>('/library/backfill'),
   cancelBackfill: () => request<BackfillState>('/library/backfill/cancel', { method: 'POST' }),
   duplicates: () => request<DuplicateGroup[]>('/library/duplicates'),
+  mergeDuplicates: (body: {
+    keepId: number; mergeIds: number[]; fillMissing?: boolean;
+    keepExtraFiles?: boolean; deleteFiles?: boolean;
+  }) => request<MergeDuplicatesResult>('/library/duplicates/merge', {
+    method: 'POST', body: JSON.stringify(body),
+  }),
+  metadataOptions: () => request<MetadataOptions>('/library/metadata-options'),
   seriesGaps: () => request<SeriesGap[]>('/library/series'),
   searchSeries: (name: string, author: string) =>
     request<{ series: string; checked: number; grabbed: number; notFound: number; errors: string[] }>(
@@ -803,6 +894,25 @@ export const api = {
     })}`),
   matchBook: (id: number, foreignId: string) =>
     request<Book>(`/books/${id}/match`, { method: 'POST', body: JSON.stringify({ foreignId }) }),
+  coverSearch: (id: number, params: { q?: string; title?: string; author?: string; isbn?: string } = {}) =>
+    request<CoverSearchResult>(`/books/${id}/cover-search${qs({
+      q: params.q, title: params.title, author: params.author, isbn: params.isbn,
+    })}`),
+  uploadCover: async (id: number, file: Blob) => {
+    const res = await fetch(`${BASE}/books/${id}/cover`, {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: file,
+    });
+    if (res.status === 401) {
+      window.location.href = '/login';
+      throw new Error('Sign in to continue');
+    }
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!res.ok) throw new Error(data?.error || `Request failed (${res.status})`);
+    return data as UploadCoverResult;
+  },
   backups: () => request<BackupReport>('/system/backups'),
   runBackup: () => request<{ ok?: boolean; skipped?: string; file?: string; size?: number; removed?: string[] }>(
     '/system/backups/run', { method: 'POST' }

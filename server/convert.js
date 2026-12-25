@@ -11,8 +11,14 @@
 //   FB2   -> EPUB, TXT, HTML
 //   TXT/Markdown/HTML -> EPUB, TXT, HTML, FB2
 // Cell text and images keep their text content; scripts and styling are dropped.
+//
+// When Calibre's `ebook-convert` is installed (or CALIBRE_CONVERTER points at
+// it), PDF, MOBI and AZW3 output are offered as well. The built-in converter
+// stays the default for every format it can write without an external tool.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { unzipSync, zipSync, strToU8 } from 'fflate';
 import { all, get, run, now, logEvent } from './db.js';
 import { buildImportPath, availablePath, isInside, libraryRoot } from './paths.js';
@@ -41,8 +47,67 @@ const MATRIX = {
   cbz: ['epub'],
 };
 
-/** Target formats a file in `format` can be converted to. */
+const execFileAsync = promisify(execFile);
+
+/** Formats Calibre's ebook-convert can write when it is installed. */
+export const CALIBRE_OUTPUTS = Object.freeze(['epub', 'mobi', 'azw3', 'pdf']);
+
+/** Inputs the external converter can read; audiobook containers are left out. */
+const CALIBRE_INPUTS = new Set([
+  'epub', 'mobi', 'azw3', 'azw', 'pdf', 'fb2', 'txt', 'html', 'htm', 'xhtml',
+  'md', 'markdown', 'docx', 'rtf', 'odt', 'cbz', 'cbr',
+]);
+
+const isExecutable = (file) => {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** The binary used for external conversions, or '' when Calibre is absent. */
+function resolveCalibreConverter() {
+  if (String(process.env.CALIBRE_DISABLE || '') === '1') return '';
+  const configured = String(process.env.CALIBRE_CONVERTER || '').trim();
+  // An explicit path is the whole answer: a wrong one must not fall back to
+  // whatever else happens to be on PATH.
+  if (configured) return isExecutable(configured) ? configured : '';
+  const names = process.platform === 'win32'
+    ? ['ebook-convert.exe', 'ebook-convert.cmd', 'ebook-convert.bat', 'ebook-convert']
+    : ['ebook-convert'];
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (isExecutable(candidate)) return candidate;
+    }
+  }
+  return '';
+}
+
+/** Whether Calibre's ebook-convert is available for extra output formats. */
+export const calibreAvailable = () => !!resolveCalibreConverter();
+
+/** Target formats a file in `format` can be converted to by the built-in writer. */
 export const conversionTargets = (format) => MATRIX[String(format || '').toLowerCase()] || [];
+
+/**
+ * Every target the app can offer right now: the built-in list, plus PDF, MOBI,
+ * AZW3 and EPUB from Calibre when its converter is installed. The pure
+ * `conversionTargets` stays free of machine state for the format matrix.
+ */
+export function availableTargets(format) {
+  const from = String(format || '').toLowerCase();
+  const targets = [...conversionTargets(from)];
+  if (!CALIBRE_INPUTS.has(from) || !calibreAvailable()) return targets;
+  for (const target of CALIBRE_OUTPUTS) {
+    if (target !== from && !targets.includes(target)) targets.push(target);
+  }
+  return targets;
+}
 
 /** Turns an HTML/XHTML fragment into clean paragraph HTML that is safe XML. */
 export function sanitizeBlocks(raw) {
@@ -305,6 +370,35 @@ function writeEpubDocument(filePath, doc, meta, cover) {
   writeEpubMetadata(filePath, meta, cover);
 }
 
+/** Runs Calibre's ebook-convert and returns the size of the file it wrote. */
+async function convertWithCalibre(converter, sourcePath, outputPath, meta, target) {
+  const args = [sourcePath, outputPath, '--title', meta.title || 'Untitled', '--authors', meta.author || 'Unknown'];
+  if (meta.authorSort) args.push('--author-sort', meta.authorSort);
+  if (meta.language) args.push('--language', String(meta.language).slice(0, 12));
+  if (meta.publisher) args.push('--publisher', meta.publisher);
+  if (meta.isbn) args.push('--isbn', meta.isbn);
+  if (meta.series) {
+    args.push('--series', meta.series);
+    if (meta.seriesIndex) args.push('--series-index', String(meta.seriesIndex));
+  }
+  if (meta.description) {
+    const comments = String(meta.description).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (comments) args.push('--comments', comments);
+  }
+  const timeout = Math.max(1000, Number(process.env.CALIBRE_TIMEOUT_MS || 300000));
+  try {
+    await execFileAsync(converter, args, { timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+  } catch (err) {
+    const detail = String(err.stderr || err.stdout || err.message || '')
+      .trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' ').slice(0, 500);
+    throw new Error(`Calibre could not convert to ${target.toUpperCase()}${err.killed ? ' (timed out)' : ''}${detail ? `: ${detail}` : ''}`);
+  }
+  if (!fs.existsSync(outputPath)) throw new Error(`Calibre did not write a ${target.toUpperCase()} file`);
+  const size = fs.statSync(outputPath).size;
+  if (!size) throw new Error(`Calibre wrote an empty ${target.toUpperCase()} file`);
+  return size;
+}
+
 function writeConverted(filePath, target, doc, meta, cover) {
   if (target === 'epub') {
     writeEpubDocument(filePath, doc, meta, cover);
@@ -343,8 +437,19 @@ export async function convertBookFile(bookId, { fileId = null, target = '' } = {
   const from = String(source.format || path.extname(source.path).slice(1)).toLowerCase();
   const to = String(target || '').toLowerCase();
   if (!to) throw fail(400, 'Pick a format to convert to');
-  if (!conversionTargets(from).includes(to)) {
-    throw fail(400, `Converting ${from.toUpperCase() || 'this'} to ${to.toUpperCase()} is not supported`);
+  const builtInTargets = conversionTargets(from);
+  const usesBuiltIn = builtInTargets.includes(to);
+  let converter = '';
+  if (!usesBuiltIn) {
+    const calibreTarget = CALIBRE_INPUTS.has(from) && CALIBRE_OUTPUTS.includes(to) && to !== from;
+    if (calibreTarget) {
+      converter = resolveCalibreConverter();
+      if (!converter) {
+        throw fail(400, `Calibre (ebook-convert) is not installed, so converting to ${to.toUpperCase()} is not supported and this output is not available`);
+      }
+    } else {
+      throw fail(400, `Converting ${from.toUpperCase() || 'this'} to ${to.toUpperCase()} is not supported`);
+    }
   }
   if (!fs.existsSync(source.path)) throw fail(400, 'The source file is missing on disk');
   if (get('SELECT id FROM book_files WHERE book_id = ? AND format = ?', book.id, to)) {
@@ -374,9 +479,13 @@ export async function convertBookFile(bookId, { fileId = null, target = '' } = {
   };
 
   try {
-    const sourceDoc = readSource(source.path, from);
-    const doc = { chapters: sourceDoc.chapters || [], images: sourceDoc.images || null };
-    writeConverted(output, to, doc, meta, sourceDoc.cover || null);
+    if (usesBuiltIn) {
+      const sourceDoc = readSource(source.path, from);
+      const doc = { chapters: sourceDoc.chapters || [], images: sourceDoc.images || null };
+      writeConverted(output, to, doc, meta, sourceDoc.cover || null);
+    } else {
+      await convertWithCalibre(converter, source.path, output, meta, to);
+    }
     const stat = fs.statSync(output);
     const info = run(
       'INSERT INTO book_files(book_id, path, size, format, quality, added_at) VALUES(?,?,?,?,?,?)',
@@ -422,7 +531,7 @@ export function conversionOverview() {
     const format = String(row.format || path.extname(row.path).slice(1)).toLowerCase();
     formats[format] = (formats[format] || 0) + 1;
     const have = present.get(row.book_id) || new Set();
-    const targets = conversionTargets(format).filter((target) => !have.has(target));
+    const targets = availableTargets(format).filter((target) => !have.has(target));
     if (!targets.length) continue;
     files.push({
       bookId: row.book_id,

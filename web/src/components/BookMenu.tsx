@@ -1,17 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { api } from '../lib/api';
-import type { Book } from '../lib/api';
+import { api, bookFileUrl } from '../lib/api';
+import type { Book, BookRevision } from '../lib/api';
 import { toast } from './ui';
 import { MetadataEditor } from './MetadataEditor';
 
 type ConversionOption = { fileId: number; format: string; targets: string[] };
 
 /**
- * The three-dot menu on a book. It offers the two file jobs that are about the
- * book as a whole: update its metadata in the Calibre-style editor, or convert
- * its file to another format. The menu is drawn over the page so a card or row
- * in a scrolling panel never cuts it off.
+ * The three-dot menu on a book. It offers the jobs that are about the book as a
+ * whole: update its metadata, undo the last metadata edit, send or download the
+ * file, or convert it to another format. The menu is drawn over the page so a
+ * card or row in a scrolling panel never cuts it off.
  */
 export function BookMenu({ book, onChanged }: { book: Book; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
@@ -20,11 +20,16 @@ export function BookMenu({ book, onChanged }: { book: Book; onChanged: () => voi
   const [loadingOptions, setLoadingOptions] = useState(false);
   const [converting, setConverting] = useState('');
   const [opening, setOpening] = useState(false);
+  const [revision, setRevision] = useState<BookRevision | null>(null);
+  const [calibre, setCalibre] = useState<boolean | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const [sending, setSending] = useState(false);
   const [editBook, setEditBook] = useState<Book | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const loadOptions = async () => {
+    api.conversionTools().then((tools) => setCalibre(tools.calibre)).catch(() => {});
     if (!book.hasFile) { setOptions([]); return; }
     setLoadingOptions(true);
     try {
@@ -37,11 +42,20 @@ export function BookMenu({ book, onChanged }: { book: Book; onChanged: () => voi
     }
   };
 
+  const loadRevision = async () => {
+    try {
+      const rows = await api.bookRevisions(book.id, 1);
+      setRevision(rows[0] || null);
+    } catch {
+      setRevision(null);
+    }
+  };
+
   const toggle = () => {
     if (open) { setOpen(false); return; }
     const rect = buttonRef.current?.getBoundingClientRect();
     if (rect) {
-      const menuHeight = 190;
+      const menuHeight = 340;
       const below = rect.bottom + 6;
       setPosition(below + menuHeight > window.innerHeight && rect.top > menuHeight
         ? { top: rect.top - menuHeight - 6, right: Math.max(8, window.innerWidth - rect.right) }
@@ -49,6 +63,7 @@ export function BookMenu({ book, onChanged }: { book: Book; onChanged: () => voi
     }
     setOpen(true);
     if (options === null && !loadingOptions) loadOptions();
+    loadRevision();
   };
 
   useEffect(() => {
@@ -79,7 +94,7 @@ export function BookMenu({ book, onChanged }: { book: Book; onChanged: () => voi
       const top = Math.max(8, button.top - menu.height - 6);
       if (top !== position.top) setPosition({ ...position, top });
     }
-  }, [open, position, options]);
+  }, [open, position, options, revision]);
 
   const openEditor = async () => {
     setOpen(false);
@@ -90,6 +105,36 @@ export function BookMenu({ book, onChanged }: { book: Book; onChanged: () => voi
       toast((err as Error).message, 'error');
     } finally {
       setOpening(false);
+    }
+  };
+
+  const undoLastChange = async () => {
+    if (!revision) return;
+    if (!confirm(`Undo the last metadata change for “${book.title}”?`)) return;
+    setUndoing(true);
+    try {
+      await api.restoreRevision(book.id, revision.id);
+      toast('Metadata restored', 'success');
+      setOpen(false);
+      setRevision(null);
+      onChanged();
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setUndoing(false);
+    }
+  };
+
+  const sendToKindle = async () => {
+    setSending(true);
+    try {
+      const result = await api.sendToKindle(book.id);
+      toast(`Sent ${result.file} to ${result.to}`, 'success');
+      setOpen(false);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -109,6 +154,10 @@ export function BookMenu({ book, onChanged }: { book: Book; onChanged: () => voi
   };
 
   const hasTargets = (options || []).some((option) => option.targets.length > 0);
+  const primaryFormat = String(
+    book.file?.format || book.files?.[0]?.format || book.file_format || ''
+  ).toLowerCase();
+  const canSendToKindle = book.hasFile && (primaryFormat === 'epub' || primaryFormat === 'pdf');
 
   return (
     <>
@@ -125,8 +174,40 @@ export function BookMenu({ book, onChanged }: { book: Book; onChanged: () => voi
             <span className="book-menu-mark" aria-hidden="true">✎</span>
             <span>{opening ? 'Opening…' : 'Update metadata'}</span>
           </button>
+          {revision && (
+            <button type="button" className="book-menu-item book-menu-item-undo" role="menuitem"
+              disabled={undoing} onClick={undoLastChange}>
+              <span className="book-menu-mark" aria-hidden="true">↺</span>
+              <span className="book-menu-item-text">
+                <span>{undoing ? 'Undoing…' : 'Undo last metadata change'}</span>
+                {revision.summary && <span className="book-menu-item-note">{revision.summary}</span>}
+              </span>
+            </button>
+          )}
           <div className="book-menu-sep" role="separator" />
+          {book.hasFile && (
+            <>
+              {canSendToKindle && (
+                <button type="button" className="book-menu-item" role="menuitem"
+                  disabled={sending} onClick={sendToKindle}>
+                  <span className="book-menu-mark" aria-hidden="true">✉</span>
+                  <span>{sending ? 'Sending…' : 'Send to Kindle'}</span>
+                </button>
+              )}
+              <a className="book-menu-item" role="menuitem" href={bookFileUrl(book.id)} download
+                onClick={() => setOpen(false)}>
+                <span className="book-menu-mark" aria-hidden="true">↓</span>
+                <span>Download</span>
+              </a>
+              <div className="book-menu-sep" role="separator" />
+            </>
+          )}
           <div className="book-menu-label">Convert file</div>
+          {calibre === false && (
+            <div className="book-menu-note">
+              Calibre is not installed, so PDF, MOBI and AZW3 output is off.
+            </div>
+          )}
           {loadingOptions && <div className="book-menu-note">Checking formats…</div>}
           {!loadingOptions && !book.hasFile && (
             <div className="book-menu-note">No file on the shelf yet.</div>
@@ -149,8 +230,11 @@ export function BookMenu({ book, onChanged }: { book: Book; onChanged: () => voi
       )}
 
       {editBook && (
-        <MetadataEditor book={editBook} onClose={() => setEditBook(null)}
-          onSaved={() => { setEditBook(null); onChanged(); }} />
+        <MetadataEditor key={editBook.id} book={editBook}
+          onClose={() => setEditBook(null)}
+          onSaved={() => { setEditBook(null); onChanged(); }}
+          onChanged={onChanged}
+          onNavigate={(next: Book) => setEditBook(next)} />
       )}
     </>
   );

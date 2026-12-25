@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api, formatBytes, relativeTime } from '../lib/api';
+import type { HistoryItem } from '../lib/api';
 import { Empty, Loading, Progress, StatusBadge, toast, useApi } from '../components/ui';
 
 export default function Activity() {
   const [tab, setTab] = useState<'queue' | 'history' | 'blocklist'>('queue');
   const [retrying, setRetrying] = useState(0);
+  const [undoing, setUndoing] = useState(0);
   const queue = useApi(() => api.queue(), []);
   const history = useApi(() => api.history(), []);
   const blocked = useApi(() => api.blocklist(), []);
@@ -45,6 +47,18 @@ export default function Activity() {
       toast('Release unblocked', 'success');
       blocked.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const undoHistory = async (item: HistoryItem) => {
+    if (!item.book_id || !item.revision_id) return;
+    if (!confirm(`Undo this metadata change for “${item.title}”?`)) return;
+    setUndoing(item.id);
+    try {
+      await api.restoreRevision(item.book_id, item.revision_id);
+      toast('Metadata restored', 'success');
+      history.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setUndoing(0); }
   };
 
   const prune = async () => {
@@ -154,6 +168,13 @@ export default function Activity() {
                 <div className="history-main">
                   <div><span className="link-strong">{item.title || item.event_type}</span> <span className="muted small">{item.message}</span></div>
                 </div>
+                {(item.event_type === 'bookEdited' || item.event_type === 'metadataRestored')
+                  && item.book_id && item.revision_id && (
+                  <button className="btn btn-xs" type="button" disabled={undoing === item.id}
+                    onClick={() => undoHistory(item)}>
+                    {undoing === item.id ? 'Undoing…' : 'Undo'}
+                  </button>
+                )}
                 <span className="muted small">{relativeTime(item.created_at)}</span>
               </div>
             ))}

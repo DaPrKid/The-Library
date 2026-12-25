@@ -6,11 +6,15 @@ import { AddAuthor } from '../components/AddAuthor';
 import { AddBook } from '../components/AddBook';
 import { ReleaseSearch } from '../components/AddAuthor';
 import { BookMenu } from '../components/BookMenu';
+import { BatchEditModal } from '../components/BatchEditModal';
 import { Cover, Empty, Loading, Modal, StatusBadge, toast, useAutoRefresh } from '../components/ui';
 import { useApi } from '../components/ui';
 
 type BookSort = 'title-asc' | 'title-desc' | 'added' | 'author' | 'series';
 type AuthorSort = 'name-asc' | 'name-desc';
+type QuickFilter = 'all' | 'missing-file' | 'no-cover' | 'no-series' | 'missing-details' | 'duplicates';
+type ReadFilter = 'all' | 'unread' | 'reading' | 'read';
+type RatingFilter = 'any' | '5' | '4' | '3' | '2' | '1';
 
 // Library order: blind to case and accents, and "Book 2" comes before "Book 10".
 const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
@@ -64,7 +68,12 @@ export default function Library() {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<number[]>([]);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [batchEditing, setBatchEditing] = useState(false);
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
+  const [readFilter, setReadFilter] = useState<ReadFilter>('all');
+  const [ratingFilter, setRatingFilter] = useState<RatingFilter>('any');
   const review = useApi(() => api.reviewQueue(), []);
+  const duplicates = useApi(() => api.duplicates(), []);
 
   const filteredAuthors = useMemo(() => {
     const list = authors.data || [];
@@ -87,19 +96,52 @@ export default function Library() {
     [books.data],
   );
 
+  const duplicateIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const group of duplicates.data || []) {
+      for (const book of group.books) ids.add(book.id);
+    }
+    return ids;
+  }, [duplicates.data]);
+
   const filteredBooks = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    // Series is part of the search: "Mistborn" should find the volumes even when
-    // the word is only in the series field.
-    return q ? shelf.filter((b) => `${b.title} ${b.author_name} ${b.series || ''}`.toLowerCase().includes(q)) : shelf;
-  }, [shelf, filter]);
+    const minRating = ratingFilter === 'any' ? 0 : Number(ratingFilter);
+    return shelf.filter((book) => {
+      if (q) {
+        const haystack = [
+          book.title, book.author_name, book.series || '', book.isbn || '', book.publisher || '',
+          (book.tags || []).join(' '), book.language || '', book.read_status || '',
+          book.release_date ? String(book.release_date).slice(0, 4) : '',
+        ].join(' ').toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      if (quickFilter === 'missing-file'
+        && !(!book.hasFile && (book.monitored || ['wanted', 'missing'].includes(book.status)))) return false;
+      if (quickFilter === 'no-cover' && book.cover_url) return false;
+      if (quickFilter === 'no-series' && seriesOf(book)) return false;
+      if (quickFilter === 'missing-details'
+        && !(book.hasFile && (!book.overview || !book.cover_url || !seriesOf(book)))) return false;
+      if (quickFilter === 'duplicates' && !duplicateIds.has(book.id)) return false;
+      if (readFilter !== 'all' && (book.read_status || 'unread') !== readFilter) return false;
+      if (minRating > 0 && (Number(book.rating) || 0) < minRating) return false;
+      return true;
+    });
+  }, [shelf, filter, quickFilter, readFilter, ratingFilter, duplicateIds]);
 
   const visibleBooks = useMemo(() => sortBooks(filteredBooks, bookSort), [filteredBooks, bookSort]);
+  const filtersActive = !!filter.trim() || quickFilter !== 'all' || readFilter !== 'all' || ratingFilter !== 'any';
+  const clearFilters = () => {
+    setFilter('');
+    setQuickFilter('all');
+    setReadFilter('all');
+    setRatingFilter('any');
+  };
 
-  const refresh = () => { authors.reload(); books.reload(); };
+  const refresh = () => { authors.reload(); books.reload(); duplicates.reload(); };
   // Authors and books grow while this screen is open (a refresh, an import, a
   // download), so the shelf reloads on its own instead of showing old counts.
-  useAutoRefresh(() => { authors.reload(); books.reload(); review.reload(); }, 30_000);
+  useAutoRefresh(() => { authors.reload(); books.reload(); review.reload(); duplicates.reload(); }, 30_000);
 
   const marked = new Set(selected);
 
@@ -143,6 +185,13 @@ export default function Library() {
     finally { setBulkBusy(false); }
   };
 
+  const finishBatchEdit = () => {
+    setBatchEditing(false);
+    setSelected([]);
+    setSelecting(false);
+    refresh();
+  };
+
   const stats = useMemo(() => ({
     books: shelf.length,
     available: shelf.filter((b) => b.hasFile).length,
@@ -154,10 +203,17 @@ export default function Library() {
       <header className="page-header">
         <div>
           <h1>Library</h1>
-          <p className="muted small">{stats.books} books · {stats.available} available · {stats.missing} missing</p>
+          <p className="muted small">
+            {tab === 'books' && filtersActive
+              ? `${filteredBooks.length} of ${stats.books} books`
+              : `${stats.books} books`}
+            {' · '}{stats.available} available · {stats.missing} missing
+          </p>
         </div>
         <div className="page-actions">
-          <input className="input input-search" placeholder="Filter library" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <input className="input input-search"
+            placeholder={tab === 'books' ? 'Search title, author, ISBN, tags, publisher…' : 'Filter library'}
+            value={filter} onChange={(e) => setFilter(e.target.value)} />
           {tab === 'authors' ? (
             <select className="input input-sort" aria-label="Sort authors" value={authorSort}
               onChange={(e) => setAuthorSort(e.target.value as AuthorSort)}>
@@ -173,6 +229,35 @@ export default function Library() {
               <option value="author">Author A–Z</option>
               <option value="series">Series</option>
             </select>
+          )}
+          {tab === 'books' && (
+            <div className="book-filters">
+              <select className="input input-sort book-filter" aria-label="Quick filter" value={quickFilter}
+                onChange={(e) => setQuickFilter(e.target.value as QuickFilter)}>
+                <option value="all">All books</option>
+                <option value="missing-file">Missing file</option>
+                <option value="no-cover">No cover</option>
+                <option value="no-series">No series</option>
+                <option value="missing-details">Missing details</option>
+                <option value="duplicates">Duplicates</option>
+              </select>
+              <select className="input input-sort book-filter" aria-label="Reading status" value={readFilter}
+                onChange={(e) => setReadFilter(e.target.value as ReadFilter)}>
+                <option value="all">Any status</option>
+                <option value="unread">Unread</option>
+                <option value="reading">Reading</option>
+                <option value="read">Read</option>
+              </select>
+              <select className="input input-sort book-filter" aria-label="Minimum rating" value={ratingFilter}
+                onChange={(e) => setRatingFilter(e.target.value as RatingFilter)}>
+                <option value="any">Any rating</option>
+                <option value="5">5 stars</option>
+                <option value="4">4+ stars</option>
+                <option value="3">3+ stars</option>
+                <option value="2">2+ stars</option>
+                <option value="1">1+ star</option>
+              </select>
+            </div>
           )}
           {tab === 'books' && (
             <button className={selecting ? 'btn btn-primary' : 'btn'} onClick={startSelecting}
@@ -209,6 +294,8 @@ export default function Library() {
             onClick={() => setSelected(visibleBooks.map((book) => book.id))}>Select all</button>
           <button className="btn btn-xs" disabled={!selected.length} onClick={() => setSelected([])}>Clear</button>
           <div className="bulk-actions">
+            <button className="btn btn-sm btn-primary" disabled={!selected.length || bulkBusy}
+              onClick={() => setBatchEditing(true)}>Edit metadata</button>
             <button className="btn btn-sm" disabled={!selected.length || bulkBusy}
               onClick={() => bulkMonitor(true)}>Monitor</button>
             <button className="btn btn-sm" disabled={!selected.length || bulkBusy}
@@ -236,8 +323,13 @@ export default function Library() {
 
       {tab === 'books' && !books.loading && (
         filteredBooks.length === 0 ? (
-          <Empty title="Nothing on the shelf" hint="Books you own or monitor appear here. Add an author to import their bibliography, or add a single book."
-            action={<button className="btn btn-primary" onClick={() => setAddingBook(true)}>+ Add a book</button>} />
+          filtersActive ? (
+            <Empty title="No books match these filters" hint="Try a different search or clear the filters."
+              action={<button className="btn" onClick={clearFilters}>Clear filters</button>} />
+          ) : (
+            <Empty title="Nothing on the shelf" hint="Books you own or monitor appear here. Add an author to import their bibliography, or add a single book."
+              action={<button className="btn btn-primary" onClick={() => setAddingBook(true)}>+ Add a book</button>} />
+          )
         ) : (
           <div className="book-grid">
             {visibleBooks.map((book) => (
@@ -280,6 +372,10 @@ export default function Library() {
         )
       )}
 
+      {batchEditing && (
+        <BatchEditModal ids={selected}
+          onClose={() => setBatchEditing(false)} onDone={finishBatchEdit} />
+      )}
       {adding && <AddAuthor onClose={() => setAdding(false)} onAdded={refresh} />}
       {addingBook && <AddBook onClose={() => setAddingBook(false)} onAdded={refresh} />}
       {searching && <ReleaseSearch bookId={searching.id} bookTitle={searching.title} onClose={() => { setSearching(null); refresh(); }} />}

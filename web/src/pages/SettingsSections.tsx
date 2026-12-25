@@ -215,6 +215,7 @@ export function ConversionSettings() {
   const [converting, setConverting] = useState('');
   const [query, setQuery] = useState('');
   const [sourceFormat, setSourceFormat] = useState('');
+  const tools = useApi(() => api.conversionTools(), []);
 
   // The jobs live in the database. Read them once on open so a job started
   // before this page loaded still shows its progress.
@@ -315,6 +316,15 @@ export function ConversionSettings() {
             stays as it is. Text and images are kept; scripts and styling are dropped. EPUB, MOBI, AZW3, PDF, FB2,
             TXT, Markdown, HTML and CBZ files can be read without an external tool.
           </p>
+          {tools.data && !tools.data.calibre && (
+            <p className="muted small">
+              Calibre is not installed. Built-in conversion is on; install Calibre (ebook-convert) to add PDF,
+              MOBI and AZW3 output.
+            </p>
+          )}
+          {tools.data?.calibre && (
+            <p className="muted small">Calibre is installed: extra output formats are on.</p>
+          )}
         </div>
         {formatNames.length > 0 && (
           <p className="small muted">
@@ -465,6 +475,10 @@ export function MaintenanceSettings() {
   const [seriesResult, setSeriesResult] = useState<SeriesRepairResult | null>(null);
   const [token, setToken] = useState('');
   const [backupForm, setBackupForm] = useState({ backupFolder: '', backupKeep: '7', backupIntervalHours: '24' });
+  const [mergePrefs, setMergePrefs] = useState<Record<string, {
+    keepId: number; fillMissing: boolean; keepExtraFiles: boolean; deleteFiles: boolean;
+  }>>({});
+  const [mergingKey, setMergingKey] = useState('');
 
   useEffect(() => {
     if (!settings.data) return;
@@ -597,6 +611,55 @@ export function MaintenanceSettings() {
       duplicates.reload();
       status.reload();
     } catch (err) { toast((err as Error).message, 'error'); }
+  };
+
+  const prefsFor = (group: DuplicateGroup) => {
+    const saved = mergePrefs[group.key];
+    return {
+      keepId: saved?.keepId ?? group.keepId,
+      fillMissing: saved?.fillMissing ?? true,
+      keepExtraFiles: saved?.keepExtraFiles ?? true,
+      deleteFiles: saved?.deleteFiles ?? false,
+    };
+  };
+
+  const updateMerge = (group: DuplicateGroup, patch: Partial<{
+    keepId: number; fillMissing: boolean; keepExtraFiles: boolean; deleteFiles: boolean;
+  }>) => {
+    setMergePrefs((prev) => {
+      const saved = prev[group.key];
+      const current = {
+        keepId: saved?.keepId ?? group.keepId,
+        fillMissing: saved?.fillMissing ?? true,
+        keepExtraFiles: saved?.keepExtraFiles ?? true,
+        deleteFiles: saved?.deleteFiles ?? false,
+      };
+      return { ...prev, [group.key]: { ...current, ...patch } };
+    });
+  };
+
+  const mergeGroup = async (group: DuplicateGroup) => {
+    const prefs = prefsFor(group);
+    const mergeIds = group.books.filter((book) => book.id !== prefs.keepId).map((book) => book.id);
+    if (!mergeIds.length) return;
+    if (!confirm(`Merge ${mergeIds.length} duplicate${mergeIds.length === 1 ? '' : 's'} into “${group.title}” (#${prefs.keepId})? Extra rows are removed; files are kept unless you choose to delete them.`)) return;
+    setMergingKey(group.key);
+    try {
+      const result = await api.mergeDuplicates({
+        keepId: prefs.keepId,
+        mergeIds,
+        fillMissing: prefs.fillMissing,
+        keepExtraFiles: prefs.keepExtraFiles,
+        deleteFiles: !prefs.keepExtraFiles && prefs.deleteFiles,
+      });
+      const parts = [`Merged ${result.merged} duplicate${result.merged === 1 ? '' : 's'}`];
+      if (result.movedFiles) parts.push(`moved ${result.movedFiles} file${result.movedFiles === 1 ? '' : 's'}`);
+      if (result.deletedFiles) parts.push(`deleted ${result.deletedFiles} file${result.deletedFiles === 1 ? '' : 's'}`);
+      toast(parts.join(' · '), 'success');
+      duplicates.reload();
+      status.reload();
+    } catch (err) { toast((err as Error).message, 'error'); }
+    finally { setMergingKey(''); }
   };
 
   const searchSeries = async (gap: SeriesGap) => {
@@ -815,27 +878,60 @@ export function MaintenanceSettings() {
         <p className="muted small">Two rows for one book, or one file claimed by two rows. Keep the row that has the file.</p>
         {duplicates.loading && <Loading />}
         {duplicates.data && duplicates.data.length === 0 && <p className="muted small">No duplicates found.</p>}
-        {duplicates.data?.map((group) => (
-          <div key={group.key} className="section-gap">
-            <div className="small">
-              <span className="link-strong">{group.title}</span> <span className="muted">· {group.author}</span>
-            </div>
-            {group.books.map((book) => (
-              <div key={book.id} className="history-row">
-                <span className="muted small">#{book.id}</span>
-                <div className="history-main small">
-                  {book.hasFile ? <span className="text-ok">has file</span> : <span className="muted">no file</span>}
-                  {book.path && <span className="muted"> · {book.path}</span>}
-                </div>
-                {book.id !== group.keepId && (
-                  <button className="btn btn-sm btn-danger-ghost" onClick={() => removeDuplicate(book.id)}>
-                    Remove row
-                  </button>
-                )}
+        {duplicates.data?.map((group) => {
+          const prefs = prefsFor(group);
+          return (
+            <div key={group.key} className="section-gap duplicate-group">
+              <div className="small">
+                <span className="link-strong">{group.title}</span> <span className="muted">· {group.author}</span>
               </div>
-            ))}
-          </div>
-        ))}
+              {group.books.map((book) => (
+                <div key={book.id} className="history-row duplicate-row">
+                  <input type="radio" name={`keep-${group.key}`} checked={prefs.keepId === book.id}
+                    onChange={() => updateMerge(group, { keepId: book.id })}
+                    aria-label={`Keep book #${book.id}`} />
+                  <span className="muted small">#{book.id}</span>
+                  <div className="history-main small">
+                    {book.id === prefs.keepId && <span className="link-strong">Keep</span>}{' '}
+                    {book.hasFile ? <span className="text-ok">has file</span> : <span className="muted">no file</span>}
+                    {book.format && <span className="muted"> · {book.format.toUpperCase()}</span>}
+                    {book.path && <span className="muted"> · {book.path}</span>}
+                  </div>
+                  {book.id !== group.keepId && book.id !== prefs.keepId && (
+                    <button className="btn btn-sm btn-danger-ghost" type="button"
+                      onClick={() => removeDuplicate(book.id)}>
+                      Remove row
+                    </button>
+                  )}
+                </div>
+              ))}
+              <div className="duplicate-merge-options">
+                <label className="checkline small">
+                  <input type="checkbox" checked={prefs.fillMissing}
+                    onChange={(e) => updateMerge(group, { fillMissing: e.target.checked })} />
+                  <span>Fill blank fields from the other book</span>
+                </label>
+                <label className="checkline small">
+                  <input type="checkbox" checked={prefs.keepExtraFiles}
+                    onChange={(e) => updateMerge(group, { keepExtraFiles: e.target.checked })} />
+                  <span>Keep extra files and formats</span>
+                </label>
+                {!prefs.keepExtraFiles && (
+                  <label className="checkline small">
+                    <input type="checkbox" checked={prefs.deleteFiles}
+                      onChange={(e) => updateMerge(group, { deleteFiles: e.target.checked })} />
+                    <span>Delete files that are not kept</span>
+                  </label>
+                )}
+                <button className="btn btn-sm btn-primary" type="button"
+                  disabled={mergingKey === group.key || group.books.length < 2}
+                  onClick={() => mergeGroup(group)}>
+                  {mergingKey === group.key ? 'Merging…' : `Merge into #${prefs.keepId}`}
+                </button>
+              </div>
+            </div>
+          );
+        })}
       </section>
 
       <section className="panel">
