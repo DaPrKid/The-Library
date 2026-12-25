@@ -3,8 +3,9 @@
 #
 #   docker compose up -d --build      build from this checkout
 #   docker compose pull && docker compose up -d
-#                                     use the published image (private: run
-#                                     `docker login ghcr.io` first)
+#                                     use the published image (if the
+#                                     package is private: run `docker login
+#                                     ghcr.io` first)
 #
 # The database, settings and library all live in the three volumes below, so
 # recreating the container keeps everything: `docker compose up -d --force-recreate`

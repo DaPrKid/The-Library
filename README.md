@@ -212,20 +212,25 @@ docker run -d --name shelfarr --restart unless-stopped -p 8787:8787 \
   shelfarr
 ```
 
-## Pulling the published image (private)
+## Pulling the published image
 
 Pushing a `v*` tag, or a manual run of the **Docker image** workflow, builds and pushes
 `ghcr.io/daprkid/the-library` for `linux/amd64` and `linux/arm64`. Tags are the bare version
 (`v1.1.0` → `1.1.0`), `latest` for tagged releases and the default branch, and
-`sha-<commit>`; pushes to `main` refresh `latest` and the commit tag only. The package
-inherits this repository's visibility, so it is **private**: an anonymous `docker pull` is
-refused, and the image is only usable by accounts you grant access to. Publishing uses the
+`sha-<commit>`; pushes to `main` refresh `latest` and the commit tag only. Publishing uses the
 workflow's own `GITHUB_TOKEN`, so no personal token is needed for that side.
 
-```bash
-# once, on the machine that runs the container; classic PAT with read:packages
-echo "<token>" | docker login ghcr.io -u DaPrKid --password-stdin
+The repository is public, but the container package has its own visibility setting. Set it
+to **public** in GitHub under **Packages → the-library → Package settings → Change
+visibility**, so any Docker host can pull without a login. If the package stays private,
+sign in on the machine that runs the container with a classic token that has
+`read:packages`:
 
+```bash
+echo "<token>" | docker login ghcr.io -u DaPrKid --password-stdin
+```
+
+```bash
 docker pull ghcr.io/daprkid/the-library:latest
 ```
 
@@ -284,15 +289,30 @@ then redirects to `/login`.
 
 ### Unraid
 
-There is a Docker template at [`unraid/shelfarr.xml`](unraid/shelfarr.xml), but the repository
-is private, so its raw URL needs a token. Install the template on the server instead:
+There is a Docker template at [`unraid/shelfarr.xml`](unraid/shelfarr.xml). Unraid reads user
+templates from the flash drive, named `my-<ContainerName>.xml`. Open a terminal on the server
+(**Tools → Terminal** or SSH) and run:
 
 ```bash
 mkdir -p /boot/config/plugins/dockerMan/templates-user
-curl -fsSL -H "Authorization: Bearer <token>" \
-  https://raw.githubusercontent.com/DaPrKid/The-Library/main/unraid/shelfarr.xml \
-  -o /boot/config/plugins/dockerMan/templates-user/shelfarr.xml
+curl -fsSL https://raw.githubusercontent.com/DaPrKid/The-Library/main/unraid/shelfarr.xml \
+  -o /boot/config/plugins/dockerMan/templates-user/my-Shelfarr.xml
 ```
+
+Then, in the Unraid web UI:
+
+1. Open the **Docker** tab and click **Add Container**.
+2. Open the **Template** dropdown and choose **Shelfarr** under **User templates**.
+3. Check the three paths and the timezone below, then click **Apply**.
+
+Unraid saves the settings as the container's template and starts it. The template uses the
+`ghcr.io/daprkid/the-library:latest` tag, so the Docker tab shows **Update available** when a
+new image is published. Click **Update** (or **Force Update** to pull again) and Unraid pulls
+the image and recreates the container with the same settings. The database and library live
+in the volumes, so the update keeps them. For automatic updates on a schedule, install an
+update plugin from **Apps**, such as **CA Application Auto Update** or **Auto Update NG**, and
+enable Shelfarr there. The container complains with "Configuration not found" only if it was
+started outside Unraid; deleting it and adding it again from this template fixes that.
 
 Only three paths need review before you hit Apply:
 
@@ -304,9 +324,10 @@ Only three paths need review before you hit Apply:
 
 **PUID=99** and **PGID=100** (Unraid's `nobody:users`) are the template defaults, so imported
 files stay writable from other containers and shares, and the timezone defaults to
-`America/New_York`. The template also runs Shelfarr on the `Gluetun` network stack, which means it
-publishes no port of its own: add `8787:8787` to the Gluetun container's ports and open
-`http://<tower-ip>:8787`.
+`America/New_York`. The template gives Shelfarr its own network and maps port `8787`; open
+`http://<tower-ip>:8787`. To route it through a VPN container instead, change **Network Type**
+to `Container` and pick your VPN container, remove the port mapping, and publish `8787:8787`
+on that VPN container.
 
 The container starts as root only to fix ownership of `/data` (recursively) and the top level
 of `/books` and `/downloads`, then runs the app as `PUID:PGID`. It does not recursively chown
@@ -341,10 +362,10 @@ docker run -d --name shelfarr --restart unless-stopped \
   ghcr.io/daprkid/the-library:latest
 ```
 
-The Unraid template ships in this mode — **Network Type** `container:Gluetun` and no port mapping
-of its own — so publish `8787:8787` on the Gluetun container instead. If your VPN container has a
-different name, set the network type to `container:<its name>`; to give Shelfarr its own network
-again, switch to `bridge` and restore the 8787 port mapping. With Compose the equivalent is
+To use this mode on Unraid, set **Network Type** to `Container` and **Container Network** to
+`Gluetun` (or your VPN container's name), remove Shelfarr's port mapping, and publish
+`8787:8787` on the VPN container instead. To give Shelfarr its own network again, switch back to
+`bridge` and restore the 8787 port mapping. With Compose the equivalent is
 `network_mode: "service:gluetun"` on the Shelfarr service (commented in `docker-compose.yml`).
 Then keep in mind:
 
